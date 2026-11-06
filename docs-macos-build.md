@@ -17,6 +17,15 @@ Deployed apps do not require Xcode. Hardware acceleration defaults off and uses
 CPU while device discovery is pending or unavailable. Intel builds remain
 CPU-only; the preference does not enable resident OCR or model hot start.
 
+For a local build without the Metal compiler, an explicitly supplied, trusted OCR
+executable can be selected with `SNOW_SHOT_OCR_PREBUILT_EXECUTABLE` and its required
+`SNOW_SHOT_OCR_PREBUILT_SHA256`. Use a worker from the matching release or source
+checkout, retaining its license notices. CMake checks its hash, runtime version,
+architecture and IPC protocol against the checked-out sources before importing it.
+It never discovers or downloads a binary automatically; omitting the executable
+keeps the normal source build. Test this selection contract with
+`python3 scripts/test-ocr-prebuilt-support.py`.
+
 ## Snow Shot Mini
 
 Apple Silicon presets build both `snow_shot` and `snow_shot_mini` from the same

@@ -394,16 +394,26 @@ if(APPLE)
         "CARGO_PROFILE_RELEASE_SPLIT_DEBUGINFO=packed"
         "CARGO_PROFILE_RELEASE_FAST_SPLIT_DEBUGINFO=packed")
 endif()
-snow_add_rust_executable(snow_ocr_process
-    PACKAGE snow-ocr-process
-    MANIFEST_DIR "${SNOW_SHOT_CAPTURE_CRATES_DIR}"
-    OUTPUT_NAME snow-ocr-process
-    PERFORMANCE_PROFILE
-    REPRODUCIBLE
-    TOOLCHAIN "${SNOW_SHOT_OCR_TOOLCHAIN}"
-    FEATURES ${SNOW_SHOT_OCR_PROCESS_FEATURES}
-    ENVIRONMENT ${SNOW_SHOT_OCR_PROCESS_ENVIRONMENT}
-)
+set(SNOW_SHOT_OCR_PREBUILT_EXECUTABLE "" CACHE FILEPATH
+    "Optional compatible macOS OCR executable; empty builds OCR from source.")
+set(SNOW_SHOT_OCR_PREBUILT_SHA256 "" CACHE STRING
+    "Required SHA-256 of the explicitly selected prebuilt OCR executable.")
+if(SNOW_SHOT_OCR_PREBUILT_EXECUTABLE)
+    include("${CMAKE_CURRENT_SOURCE_DIR}/../cmake/SnowOcrPrebuilt.cmake")
+    snow_shot_import_prebuilt_ocr(snow_ocr_process
+        "${SNOW_SHOT_OCR_PREBUILT_EXECUTABLE}" "${SNOW_SHOT_OCR_PREBUILT_SHA256}")
+else()
+    snow_add_rust_executable(snow_ocr_process
+        PACKAGE snow-ocr-process
+        MANIFEST_DIR "${SNOW_SHOT_CAPTURE_CRATES_DIR}"
+        OUTPUT_NAME snow-ocr-process
+        PERFORMANCE_PROFILE
+        REPRODUCIBLE
+        TOOLCHAIN "${SNOW_SHOT_OCR_TOOLCHAIN}"
+        FEATURES ${SNOW_SHOT_OCR_PROCESS_FEATURES}
+        ENVIRONMENT ${SNOW_SHOT_OCR_PROCESS_ENVIRONMENT}
+    )
+endif()
 
 # The MCP bridge is deliberately a small standalone process.  It only speaks
 # MCP over stdio and connects to an already running Snow Shot instance through
