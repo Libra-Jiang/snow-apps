@@ -38,10 +38,12 @@
 #endif
 
 #include <algorithm>
+#include <iterator>
 #include <optional>
 #include <mutex>
 
 namespace {
+namespace protocol = snow_shot::ocr::protocol;
 constexpr auto kManifestName = "asset-manifest.json";
 #if defined(Q_OS_MACOS) && defined(Q_PROCESSOR_ARM_64)
 constexpr auto kPlatform = "macos-arm64";
@@ -72,6 +74,7 @@ struct FileDescriptor {
 };
 
 struct ModelDescriptor {
+    bool paragraph = false;
     ScreenshotOcrModelType type = ScreenshotOcrModelType::Small;
     QString id;
     QString detector;
@@ -81,46 +84,44 @@ struct ModelDescriptor {
 };
 
 struct Descriptor {
+    QJsonObject paragraphModel;
     bool bundled = false;
     QString executable;
     QString runtimeVersion;
     QString platform;
     FileDescriptor runtimeArchive;
     QList<FileDescriptor> runtimeFiles;
-    ScreenshotOcrModelType defaultModel = ScreenshotOcrModelType::Small;
     QList<ModelDescriptor> models;
 };
 
 struct ModelContract {
+    ScreenshotOcrModelType type;
+    const char* value;
     const char* id;
     const char* detector;
     const char* recognizer;
     const char* dictionary;
 };
 
-ModelContract modelContract(ScreenshotOcrModelType type) {
-    switch (type) {
-    case ScreenshotOcrModelType::ExtraSmall:
-        return {"ppocrv6-tiny-cd609a1", "PP-OCRv6_det_tiny.onnx", "PP-OCRv6_rec_tiny.onnx",
-                "ppocrv6_tiny_dict.txt"};
-    case ScreenshotOcrModelType::Small:
-        return {"ppocrv6-small-463ea9f", "PP-OCRv6_det_small.onnx", "PP-OCRv6_rec_small.onnx",
-                "ppocrv6_dict.txt"};
-    case ScreenshotOcrModelType::Medium:
-        return {"ppocrv6-medium-f5063c6", "PP-OCRv6_det_medium.onnx", "PP-OCRv6_rec_medium.onnx",
-                "ppocrv6_dict.txt"};
-    }
-    return {};
-}
+constexpr ModelContract kModelContracts[] = {
+    {ScreenshotOcrModelType::ExtraSmall, "extra_small", "ppocrv6-tiny-cd609a1",
+     "PP-OCRv6_det_tiny.onnx", "PP-OCRv6_rec_tiny.onnx", "ppocrv6_tiny_dict.txt"},
+    {ScreenshotOcrModelType::Small, "small", "ppocrv6-small-463ea9f", "PP-OCRv6_det_small.onnx",
+     "PP-OCRv6_rec_small.onnx", "ppocrv6_dict.txt"},
+    {ScreenshotOcrModelType::Medium, "medium", "ppocrv6-medium-f5063c6", "PP-OCRv6_det_medium.onnx",
+     "PP-OCRv6_rec_medium.onnx", "ppocrv6_dict.txt"},
+    {ScreenshotOcrModelType::RussianV5, "russian_v5", "ppocrv5-eslav-bdfaaff",
+     "PP-OCRv6_det_small.onnx", "eslav_PP-OCRv5_mobile_rec.onnx", "ppocrv5_eslav_dict.txt"},
+    {ScreenshotOcrModelType::KoreanV5, "korean_v5", "ppocrv5-korean-6ec2f5c",
+     "PP-OCRv6_det_small.onnx", "korean_PP-OCRv5_mobile_rec.onnx", "ppocrv5_korean_dict.txt"},
+};
 
-std::optional<ScreenshotOcrModelType> parseModelType(const QString& value) {
-    if (value == QStringLiteral("extra_small"))
-        return ScreenshotOcrModelType::ExtraSmall;
-    if (value == QStringLiteral("small"))
-        return ScreenshotOcrModelType::Small;
-    if (value == QStringLiteral("medium"))
-        return ScreenshotOcrModelType::Medium;
-    return std::nullopt;
+const ModelContract* modelContract(const QString& value) {
+    for (const auto& model : kModelContracts) {
+        if (value == QLatin1StringView(model.value))
+            return &model;
+    }
+    return nullptr;
 }
 
 QString formatError(const QString& context, const QString& detail = {}) {
@@ -244,6 +245,7 @@ std::optional<Descriptor> loadDescriptor(const QString& root, QString* error) {
     const QJsonObject rootObject = document.object();
     const QJsonObject runtime = rootObject.value(QStringLiteral("runtime")).toObject();
     Descriptor result;
+    result.paragraphModel = rootObject.value(QStringLiteral("paragraph_model")).toObject();
     result.runtimeVersion = runtime.value(QStringLiteral("version")).toString();
     result.platform = runtime.value(QStringLiteral("platform")).toString();
 #ifdef Q_OS_MACOS
@@ -253,17 +255,23 @@ std::optional<Descriptor> loadDescriptor(const QString& root, QString* error) {
                             ? QStringLiteral("snow-ocr-process")
                             : QStringLiteral("snow-ocr-process-%1-%2.exe")
                                   .arg(result.runtimeVersion, QString::fromLatin1(kPlatform));
-    const auto defaultModel =
-        parseModelType(rootObject.value(QStringLiteral("default_model")).toString());
+    const bool currentRuntime =
+        result.runtimeVersion == QLatin1StringView(protocol::kRuntimeVersion);
+    // The previous Windows workers speak protocol 8. Only 1.5.4 lacks language-specific models.
+    const bool legacyRuntime =
+        !result.bundled &&
+        (result.runtimeVersion == QLatin1StringView(protocol::kWindowsV6OnlyRuntimeVersion) ||
+         std::ranges::any_of(protocol::kWindowsLegacyFullModelRuntimeVersions,
+                             [&result](const char* version) {
+                                 return result.runtimeVersion == QLatin1StringView(version);
+                             }));
     if (rootObject.value(QStringLiteral("schema")).toInt() != (result.bundled ? 3 : 2) ||
-        result.runtimeVersion != QString::fromLatin1(snow_shot::ocr::protocol::kRuntimeVersion) ||
-        result.platform != QString::fromLatin1(kPlatform) || !defaultModel.has_value() ||
-        *defaultModel != ScreenshotOcrModelType::Small) {
+        (!currentRuntime && !legacyRuntime) || result.platform != QString::fromLatin1(kPlatform) ||
+        rootObject.value(QStringLiteral("default_model")).toString() != QStringLiteral("small")) {
         if (error != nullptr)
             *error = QStringLiteral("unsupported OCR asset manifest version");
         return std::nullopt;
     }
-    result.defaultModel = *defaultModel;
     if (result.bundled) {
         if (runtime.value(QStringLiteral("delivery")).toString() != QStringLiteral("bundled") ||
             runtime.value(QStringLiteral("protocol")).toInt() !=
@@ -316,7 +324,7 @@ std::optional<Descriptor> loadDescriptor(const QString& root, QString* error) {
         return std::nullopt;
     }
     const QJsonArray models = rootObject.value(QStringLiteral("models")).toArray();
-    if (models.size() != 3) {
+    if (models.size() != static_cast<qsizetype>(std::size(kModelContracts))) {
         if (error != nullptr)
             *error = QStringLiteral("incomplete OCR asset manifest");
         return std::nullopt;
@@ -330,24 +338,23 @@ std::optional<Descriptor> loadDescriptor(const QString& root, QString* error) {
             return std::nullopt;
         }
         const QJsonObject object = value.toObject();
-        const auto type = parseModelType(object.value(QStringLiteral("type")).toString());
-        if (!type.has_value()) {
+        const auto* contract = modelContract(object.value(QStringLiteral("type")).toString());
+        if (!contract) {
             if (error != nullptr)
                 *error = QStringLiteral("unsupported OCR model type");
             return std::nullopt;
         }
         ModelDescriptor model;
-        model.type = *type;
+        model.type = contract->type;
         model.id = object.value(QStringLiteral("id")).toString();
         model.detector = object.value(QStringLiteral("detector")).toString();
         model.recognizer = object.value(QStringLiteral("recognizer")).toString();
         model.dictionary = object.value(QStringLiteral("dictionary")).toString();
-        const ModelContract contract = modelContract(model.type);
         if (modelTypes.contains(static_cast<int>(model.type)) || modelIds.contains(model.id) ||
-            model.id != QString::fromLatin1(contract.id) ||
-            model.detector != QString::fromLatin1(contract.detector) ||
-            model.recognizer != QString::fromLatin1(contract.recognizer) ||
-            model.dictionary != QString::fromLatin1(contract.dictionary) ||
+            model.id != QLatin1StringView(contract->id) ||
+            model.detector != QLatin1StringView(contract->detector) ||
+            model.recognizer != QLatin1StringView(contract->recognizer) ||
+            model.dictionary != QLatin1StringView(contract->dictionary) ||
             !parseFiles(object.value(QStringLiteral("files")).toArray(), true, &model.files) ||
             model.files.size() != 3 || !contains(model.files, model.detector) ||
             !contains(model.files, model.recognizer) || !contains(model.files, model.dictionary)) {
@@ -358,11 +365,6 @@ std::optional<Descriptor> loadDescriptor(const QString& root, QString* error) {
         modelTypes.insert(static_cast<int>(model.type));
         modelIds.insert(model.id);
         result.models.push_back(std::move(model));
-    }
-    if (modelTypes.size() != 3) {
-        if (error != nullptr)
-            *error = QStringLiteral("incomplete OCR asset manifest");
-        return std::nullopt;
     }
     return result;
 }
@@ -459,9 +461,13 @@ ScreenshotOcrResolvedAssets resolved(const QString& runtimeRoot, const QString& 
     result.runtimeDirectory = runtimeDirectory(runtimeRoot, descriptor);
     result.processPath = QDir(result.runtimeDirectory).filePath(descriptor.executable);
     const QString models = modelDirectory(modelRoot, model);
-    result.detectorModelPath = QDir(models).filePath(model.detector);
-    result.recognizerModelPath = QDir(models).filePath(model.recognizer);
-    result.dictionaryPath = QDir(models).filePath(model.dictionary);
+    if (model.paragraph) {
+        result.paragraphModelPath = QDir(models).filePath(model.files.front().name);
+    } else {
+        result.detectorModelPath = QDir(models).filePath(model.detector);
+        result.recognizerModelPath = QDir(models).filePath(model.recognizer);
+        result.dictionaryPath = QDir(models).filePath(model.dictionary);
+    }
     result.offline = offline;
     return result;
 }
@@ -667,8 +673,9 @@ bool downloadOnce(QNetworkAccessManager* manager, const FileDescriptor& descript
 }
 
 bool download(QNetworkAccessManager* manager, const FileDescriptor& descriptor,
-              const QString& destination, const Progress& progress, QString* error) {
-    for (int attempt = 0; attempt < 3; ++attempt) {
+              const QString& destination, const Progress& progress, QString* error,
+              int attempts = 3) {
+    for (int attempt = 0; attempt < attempts; ++attempt) {
         if (interruptionRequested()) {
             if (error != nullptr)
                 *error = QString::fromLatin1(kInterruptedError);
@@ -780,26 +787,24 @@ bool extractRuntime(const QString& archive, const QString& staging,
 } // namespace
 
 QString screenshotOcrModelTypeValue(ScreenshotOcrModelType type) {
-    switch (type) {
-    case ScreenshotOcrModelType::ExtraSmall:
-        return QStringLiteral("extra_small");
-    case ScreenshotOcrModelType::Small:
-        return QStringLiteral("small");
-    case ScreenshotOcrModelType::Medium:
-        return QStringLiteral("medium");
+    for (const auto& model : kModelContracts) {
+        if (type == model.type)
+            return QString::fromLatin1(model.value);
     }
     return QStringLiteral("small");
 }
 
 ScreenshotOcrModelType screenshotOcrModelTypeFromValue(const QString& value) {
-    const auto parsed = parseModelType(value.trimmed().toLower());
-    return parsed.value_or(ScreenshotOcrModelType::Small);
+    const auto* model = modelContract(value.trimmed().toLower());
+    return model ? model->type : ScreenshotOcrModelType::Small;
 }
 
 bool ScreenshotOcrResolvedAssets::valid() const {
     return !modelId.isEmpty() && !runtimeVersion.isEmpty() && QFileInfo(processPath).isFile() &&
-           QFileInfo(detectorModelPath).isFile() && QFileInfo(recognizerModelPath).isFile() &&
-           QFileInfo(dictionaryPath).isFile();
+           (!paragraphModelPath.isEmpty() ? QFileInfo(paragraphModelPath).isFile()
+                                          : QFileInfo(detectorModelPath).isFile() &&
+                                                QFileInfo(recognizerModelPath).isFile() &&
+                                                QFileInfo(dictionaryPath).isFile());
 }
 
 class ScreenshotOcrAssets::Impl final {
@@ -823,25 +828,28 @@ class ScreenshotOcrAssets::Impl final {
         delete m_thread;
     }
 
-    void prepare() {
+    void prepare(bool allowDownload, bool tryCachedFallback) {
         // The worker's queued finished handler exclusively owns thread cleanup.
         // A retry can arrive from failed() after the worker function returned
         // but before that handler runs, so replacing the pointer here would let
         // the old handler delete the new worker.
         if (m_thread != nullptr) {
-            m_prepareRequested = true;
+            const auto queued = m_prepareRequested.value_or(Preparation{});
+            m_prepareRequested = Preparation{queued.allowDownload || allowDownload,
+                                             queued.tryCachedFallback || tryCachedFallback};
             return;
         }
-        m_prepareRequested = false;
+        m_prepareRequested.reset();
         setStatus({ScreenshotOcrAssetPhase::Verifying, QStringLiteral("assets")});
         const Options options = m_options;
         const quint64 generation = m_generation;
         QPointer<ScreenshotOcrAssets> owner(m_owner);
-        m_thread = QThread::create(
-            snow_shot::runtime::trackRuntimeWork([this, owner, options, generation]() {
+        m_thread = QThread::create(snow_shot::runtime::trackRuntimeWork(
+            [this, owner, options, generation, allowDownload, tryCachedFallback]() {
                 QString error;
                 ScreenshotOcrResolvedAssets assets;
-                const bool success = acquire(options, generation, &assets, &error);
+                const bool success =
+                    acquire(options, generation, allowDownload, tryCachedFallback, &assets, &error);
                 if (owner == nullptr)
                     return;
                 // Networking and ZIP work above owns thread-local Qt objects.
@@ -872,8 +880,10 @@ class ScreenshotOcrAssets::Impl final {
             m_thread->wait();
             delete m_thread;
             m_thread = nullptr;
-            if (m_prepareRequested)
-                prepare();
+            if (m_prepareRequested) {
+                const auto queued = *m_prepareRequested;
+                prepare(queued.allowDownload, queued.tryCachedFallback);
+            }
         });
         snow_shot::platform::configureApplicationQoSThread(m_thread);
         m_thread->start();
@@ -888,6 +898,7 @@ class ScreenshotOcrAssets::Impl final {
             return;
         m_options.modelType = value;
         ++m_generation;
+        m_prepareRequested.reset();
         setStatus({ScreenshotOcrAssetPhase::Unchecked, QStringLiteral("assets")});
     }
 
@@ -914,8 +925,8 @@ class ScreenshotOcrAssets::Impl final {
             Qt::QueuedConnection);
     }
 
-    bool acquire(const Options& options, quint64 generation, ScreenshotOcrResolvedAssets* assets,
-                 QString* error) {
+    bool acquire(const Options& options, quint64 generation, bool allowDownload,
+                 bool tryCachedFallback, ScreenshotOcrResolvedAssets* assets, QString* error) {
         const auto cancelled = [error]() {
             if (!interruptionRequested())
                 return false;
@@ -937,8 +948,30 @@ class ScreenshotOcrAssets::Impl final {
             return false;
         }
         const ModelDescriptor* model = modelDescriptor(*descriptor, options.modelType);
+        ModelDescriptor paragraph;
+        if (options.paragraphGrouping) {
+            const auto object = descriptor->paragraphModel;
+            paragraph.id = object.value(QStringLiteral("id")).toString();
+            const auto files = object.value(QStringLiteral("files")).toArray();
+            if (paragraph.id != QStringLiteral("line2para-1-2-956253e") || files.size() != 1) {
+                *error = QStringLiteral("invalid paragraph model descriptor");
+                return false;
+            }
+            auto file = parseFile(files.first().toObject(), true, error);
+            if (!file || file->name != QStringLiteral("line2para_1_2-epoch12-signed-1.625.onnx"))
+                return false;
+            paragraph.files.push_back(std::move(*file));
+            paragraph.paragraph = true;
+            model = &paragraph;
+        }
         if (model == nullptr) {
             *error = QStringLiteral("selected OCR model is unavailable");
+            return false;
+        }
+        if (!model->paragraph && screenshotOcrModelIsLanguageSpecific(model->type) &&
+            descriptor->runtimeVersion ==
+                QLatin1StringView(protocol::kWindowsV6OnlyRuntimeVersion)) {
+            *error = QStringLiteral("ocr_model_requires_new_runtime");
             return false;
         }
         QString validationError;
@@ -973,23 +1006,65 @@ class ScreenshotOcrAssets::Impl final {
             *assets = resolved(offlineRuntimeRoot, options.offlineRoot, *descriptor, *model, true);
             return true;
         }
-        if (options.cacheRoot.trimmed().isEmpty()) {
+        const bool haveCache = !options.cacheRoot.trimmed().isEmpty();
+        if (allowDownload && !haveCache) {
             *error = QStringLiteral("OCR component storage is unavailable");
             return false;
         }
-        CacheLock lock(options.cacheRoot);
-        if (cancelled())
-            return false;
-        if (!lock.locked()) {
-            *error = QStringLiteral("timed out waiting for OCR component storage");
-            return false;
+        std::optional<CacheLock> lock;
+        if (allowDownload) {
+            lock.emplace(options.cacheRoot);
+            if (cancelled())
+                return false;
+            if (!lock->locked()) {
+                *error = QStringLiteral("timed out waiting for OCR component storage");
+                return false;
+            }
         }
-        bool cachedRuntime = !requireBundledRuntime && !descriptor->bundled &&
+        bool cachedRuntime = haveCache && !requireBundledRuntime && !descriptor->bundled &&
                              validateComponent(runtimeDirectory(options.cacheRoot, *descriptor),
                                                descriptor->runtimeFiles, descriptor->runtimeVersion,
                                                true, &validationError);
-        bool cachedModel = validateComponent(modelDirectory(options.cacheRoot, *model),
-                                             model->files, model->id, true, &validationError);
+        bool cachedModel =
+            haveCache && validateComponent(modelDirectory(options.cacheRoot, *model), model->files,
+                                           model->id, true, &validationError);
+        if (!allowDownload) {
+            if (offlineRuntime || cachedRuntime) {
+                const QString runtimeRoot = offlineRuntime ? offlineRuntimeRoot : options.cacheRoot;
+                if (offlineModel || cachedModel) {
+                    *assets = resolved(runtimeRoot,
+                                       offlineModel ? options.offlineRoot : options.cacheRoot,
+                                       *descriptor, *model, offlineRuntime && offlineModel);
+                    return !cancelled();
+                }
+                if (tryCachedFallback && !options.paragraphGrouping &&
+                    !screenshotOcrModelIsLanguageSpecific(model->type)) {
+                    for (const auto type :
+                         {ScreenshotOcrModelType::Small, ScreenshotOcrModelType::ExtraSmall,
+                          ScreenshotOcrModelType::Medium}) {
+                        const auto* candidate = modelDescriptor(*descriptor, type);
+                        if (candidate == nullptr || candidate == model || cancelled())
+                            continue;
+                        const bool offline = validateComponent(
+                            modelDirectory(options.offlineRoot, *candidate), candidate->files,
+                            candidate->id, true, &validationError);
+                        const bool cached =
+                            !offline && haveCache &&
+                            validateComponent(modelDirectory(options.cacheRoot, *candidate),
+                                              candidate->files, candidate->id, true,
+                                              &validationError);
+                        if (offline || cached) {
+                            *assets = resolved(runtimeRoot,
+                                               offline ? options.offlineRoot : options.cacheRoot,
+                                               *descriptor, *candidate, offlineRuntime && offline);
+                            return !cancelled();
+                        }
+                    }
+                }
+            }
+            *error = QStringLiteral("OCR components are unavailable locally");
+            return false;
+        }
         const QString stagingRoot = QDir(options.cacheRoot).filePath(QStringLiteral(".staging"));
         if (!QDir().mkpath(stagingRoot)) {
             *error = QStringLiteral("OCR component storage is read-only");
@@ -1064,7 +1139,7 @@ class ScreenshotOcrAssets::Impl final {
                           [this, generation](qint64 received, qint64 total) {
                               progress(generation, QStringLiteral("models"), received, total);
                           },
-                          error);
+                          error, options.paragraphGrouping ? 1 : 3);
             if (!acquired) {
                 QDir(staging).removeRecursively();
                 return false;
@@ -1111,7 +1186,7 @@ class ScreenshotOcrAssets::Impl final {
                           [this, generation](qint64 received, qint64 total) {
                               progress(generation, QStringLiteral("runtime"), received, total);
                           },
-                          error);
+                          error, options.paragraphGrouping ? 1 : 3);
         if (downloaded && interruptionRequested()) {
             if (error != nullptr)
                 *error = QString::fromLatin1(kInterruptedError);
@@ -1148,7 +1223,11 @@ class ScreenshotOcrAssets::Impl final {
     ScreenshotOcrAssetStatus m_status;
     QThread* m_thread = nullptr;
     quint64 m_generation = 0;
-    bool m_prepareRequested = false;
+    struct Preparation {
+        bool allowDownload = false;
+        bool tryCachedFallback = false;
+    };
+    std::optional<Preparation> m_prepareRequested;
 };
 
 ScreenshotOcrAssets::ScreenshotOcrAssets(Options options, QObject* parent)
@@ -1156,8 +1235,8 @@ ScreenshotOcrAssets::ScreenshotOcrAssets(Options options, QObject* parent)
 
 ScreenshotOcrAssets::~ScreenshotOcrAssets() = default;
 
-void ScreenshotOcrAssets::prepare() {
-    m_impl->prepare();
+void ScreenshotOcrAssets::prepare(bool allowDownload, bool tryCachedFallback) {
+    m_impl->prepare(allowDownload, tryCachedFallback);
 }
 void ScreenshotOcrAssets::setProxyUrl(const QString& proxyUrl) {
     m_impl->setProxyUrl(proxyUrl);

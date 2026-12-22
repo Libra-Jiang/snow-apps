@@ -17,9 +17,14 @@ void pinnedColorSwatchWindowTests() {
         std::optional<ScreenshotClipboardContentSnapshot> snapshot(qreal) override {
             return {};
         }
-        void setMimeData(std::unique_ptr<QMimeData> data) override {
+        ScreenshotClipboardCommitHandle
+        publish(QObject*, std::unique_ptr<QMimeData> data,
+                ScreenshotClipboardService::PublicationId,
+                ScreenshotClipboardService::CommitCompletion done) override {
             output = std::move(data);
             ++copies;
+            done({});
+            return {};
         }
     };
     const auto decode = [](const QString& text, qreal dpr) {
@@ -260,7 +265,7 @@ void pinnedColorSwatchWindowTests() {
                     persisted.textStyle->colorSwatchSize == QSize(342, 210),
                 "snapshot retains swatch presentation and layout");
         const auto rerendered = ScreenshotClipboardContentReader::renderOriginalText(
-            content.originalContent, dpr, {}, {}, capturePinnedColorSwatchStyle());
+            content.originalContent, dpr, {.colorSwatchStyle = capturePinnedColorSwatchStyle()});
         require(rerendered.has_value(), "restore color source");
         auto restoredConfig = configFor(*rerendered);
         restoredConfig.restorePersistentState = true;
@@ -270,8 +275,6 @@ void pinnedColorSwatchWindowTests() {
         restoredConfig.nativeGeometry = persisted.nativeGeometry;
         restoredConfig.initialWindowSize = persisted.initialWindowSize;
         restoredConfig.canvasSourceRect = persisted.canvasSourceRect;
-        restoredConfig.contentCanvasRect = persisted.contentCanvasRect;
-        restoredConfig.surfaceCanvasRect = persisted.surfaceCanvasRect;
         ScreenshotPinnedWindow restored;
         require(restored.present(restoredConfig), "restore transformed color card");
         restored.setAttribute(Qt::WA_DeleteOnClose, false);

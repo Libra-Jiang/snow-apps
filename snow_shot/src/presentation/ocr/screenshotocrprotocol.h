@@ -6,8 +6,11 @@
 
 namespace snow_shot::ocr::protocol {
 constexpr quint32 kProtocolMagic = 0x52434f53; // "SOCR" in little endian.
-constexpr quint16 kProtocolVersion = 7;
-constexpr auto kRuntimeVersion = "1.2.1";
+constexpr quint16 kProtocolVersion = 8;
+// Windows application packaging reads these full-model compatibility declarations.
+constexpr auto kRuntimeVersion = "1.5.8";
+constexpr const char* kWindowsLegacyFullModelRuntimeVersions[] = {"1.5.5", "1.5.6"};
+constexpr auto kWindowsV6OnlyRuntimeVersion = "1.5.4";
 constexpr quint16 kHello = 1;
 constexpr quint16 kReady = 2;
 constexpr quint16 kSubmit = 3;
@@ -20,6 +23,7 @@ constexpr quint16 kAttachBuffer = 12, kBufferAttached = 13;
 constexpr quint16 kRecognize = 14, kImageConsumed = 15;
 constexpr quint16 kDetachBuffer = 16, kBufferDetached = 17, kDiscardImage = 18;
 constexpr quint16 kConfigureAcceleration = 19, kAccelerationReady = 20;
+constexpr quint16 kGroupParagraphs = 21, kParagraphsComplete = 22;
 constexpr qsizetype kSlotHeaderBytes = 32;
 constexpr unsigned long kTransportStopTimeoutMilliseconds = 5000;
 constexpr qsizetype kMaximumFrameBytes = 1024LL * 1024LL;
@@ -46,6 +50,11 @@ inline void appendU32(QByteArray& bytes, quint32 value) {
 inline void appendU64(QByteArray& bytes, quint64 value) {
     for (int index = 0; index < 8; ++index)
         bytes.append(char((value >> (index * 8)) & 0xff));
+}
+inline void appendF32(QByteArray& bytes, float value) {
+    quint32 raw;
+    std::memcpy(&raw, &value, sizeof(raw));
+    appendU32(bytes, raw);
 }
 inline void appendString(QByteArray& bytes, const QString& value) {
     const QByteArray utf8 = value.toUtf8();

@@ -2,6 +2,7 @@
 #include "snow_shot/presentation/collagewindow.h"
 #include "snow_shot/presentation/collagesettingsstore.h"
 #include "snow_shot/presentation/components/collageeditorwidget.h"
+#include "snow_shot/presentation/screenshotexportartifact.h"
 #include "snow_shot/presentation/screenshotexportcoordinator.h"
 #include "snow_shot/presentation/styles/thememanager.h"
 #include "snow_shot/storage/applicationstorage.h"
@@ -11,6 +12,7 @@
 #include "widgets/modal.h"
 #include "widgets/segmented.h"
 #include "widgets/select.h"
+#include "widgets/slider.h"
 
 #include <QApplication>
 #include <QColorSpace>
@@ -30,6 +32,7 @@ using adqt::widgets::AdButton;
 using adqt::widgets::AdLineEdit;
 using adqt::widgets::AdSegmented;
 using adqt::widgets::AdSelect;
+using adqt::widgets::AdSlider;
 namespace storage = snow_shot::storage;
 
 namespace {
@@ -79,7 +82,8 @@ void prepare(ImageStitchingWindow& window) {
 QString status(ImageStitchingWindow& window) {
     auto* service = adqt::widgets::AdMessageService::instance(window.editor()->window());
     for (auto* message : service->findChildren<adqt::widgets::AdMessageHandle*>())
-        if (message->isOpen() && message->key() == QStringLiteral("collageStatus"))
+        if (message->isOpen() && (message->key() == QStringLiteral("collageStatus") ||
+                                  message->key() == QStringLiteral("collagePdfExportResult")))
             return message->content();
     return {};
 }
@@ -90,6 +94,9 @@ void choosingLocksAndCancelPreservesContent() {
     int completions = 0;
     ImageStitchingWindowServices::PdfChoice choice;
     ImageStitchingWindowServices services;
+    services.openImageEditing = [](ScreenshotExportSource) {
+        require(false, "PDF mode cannot open the image editor");
+    };
     services.choosePdfDestination = [&](QWidget*, ImageStitchingPdfExportMode mode,
                                         auto completion) {
         require(mode == ImageStitchingPdfExportMode::Combined, "combined export is the default");
@@ -110,6 +117,9 @@ void choosingLocksAndCancelPreservesContent() {
                          ++completions;
                      });
     require(!control<AdButton>(window, "collageCopy")->isVisible(), "PDF hides Copy");
+    auto* edit = control<AdButton>(window, "collageImageEditing");
+    require(edit && !edit->isVisible() && !edit->isEnabled(), "PDF hides Image editing");
+    edit->click();
     window.copy();
     require(!window.busy() && writes == 0, "programmatic Copy cannot export PDF mode");
     window.save();
@@ -131,6 +141,54 @@ void choosingLocksAndCancelPreservesContent() {
                 window.document()->items().front().id == items.front().id,
             "late chooser callbacks cannot start or duplicate canceled export");
     window.shutdown();
+}
+
+void latePdfChoicesDoNotRetainImages() {
+    QVector<ImageStitchingWindowServices::PdfChoice> choices;
+    std::atomic_int writes{0};
+    int completions = 0;
+    ImageStitchingWindowServices services;
+    services.choosePdfDestination = [&](QWidget*, ImageStitchingPdfExportMode, auto complete) {
+        choices.append(std::move(complete));
+    };
+    services.exportPdf = [&](const auto&, const auto&, const auto&, auto, auto) {
+        ++writes;
+        return ImageStitchingPdfExportResult{};
+    };
+    std::weak_ptr<void> finalImage;
+    {
+        ImageStitchingWindow window(nullptr, services);
+        prepare(window);
+        const auto firstId = window.document()->items().front().id;
+        const std::weak_ptr<void> removedImage = window.document()->items().front().resourceOwner;
+        QObject::connect(&window, &ImageStitchingWindow::pdfExportFinished, &window,
+                         [&](const auto& result) {
+                             require(result.cancelled && result.totalCount == 2,
+                                     "cancellation reports the original PDF snapshot page count");
+                             ++completions;
+                         });
+        window.save();
+        require(choices.size() == 1 && window.busy() && window.document()->remove(firstId) &&
+                    !removedImage.expired(),
+                "the pending chooser owns the immutable export snapshot");
+        window.requestClose();
+        require(!window.busy() && window.modal()->isOpen() && completions == 1,
+                "canceling the chooser keeps the editing session open");
+        waitUntil([&] { return removedImage.expired(); },
+                  "the canceled chooser releases removed pixels before its callback finishes");
+
+        finalImage = window.document()->items().front().resourceOwner;
+        window.save();
+        require(choices.size() == 2 && window.busy(), "a fresh destination request can start");
+        window.shutdown();
+    }
+    waitUntil([&] { return finalImage.expired(); },
+              "window destruction releases pending PDF imagery with detached callbacks retained");
+    for (auto& choice : choices)
+        choice(ImageStitchingPdfDestination{QStringLiteral("late.pdf"), false});
+    flush();
+    require(writes.load() == 0 && completions == 1,
+            "late destination callbacks cannot open a writer or finish the export again");
 }
 
 void pendingClearConfirmationBlocksExport() {
@@ -248,7 +306,10 @@ void partialFailureReportsAndRetryCloses() {
     QObject::connect(&window, &ImageStitchingWindow::pdfExportFinished, &window,
                      [&](const auto&) { ++completed; });
     window.save();
-    waitUntil([&] { return !window.busy(); }, "partial export completes");
+    QTemporaryDir directory;
+    window.addFiles({directory.filePath(QStringLiteral("missing.png"))}, true);
+    waitUntil([&] { return !window.busy() && !window.loading(); },
+              "partial export and deferred import complete");
     require(window.modal()->isOpen() && completed == 1 && window.document()->items().size() == 2 &&
                 status(window).contains(QStringLiteral("Saved pages: 1")) &&
                 status(window).contains(QStringLiteral("001_second.pdf")) &&
@@ -517,31 +578,36 @@ void templatePreferencesReopenAndMerge() {
     ImageStitchingWindow first;
     first.present();
     control<AdSegmented>(first, "collageImageType")->setCurrentValue(QStringLiteral("pdf"));
-    control<AdSelect>(first, "collagePdfStitchingMethod")
+    control<AdSegmented>(first, "collagePdfStitchingMethod")
         ->setCurrentValue(static_cast<int>(ImageStitchingPdfStitchingMethod::TemplateBased));
     control<AdButton>(first, "collagePdfTemplateFiveImages")->click();
     control<AdLineEdit>(first, "collagePdfImageSpacing")->setText(QStringLiteral("6.375"));
+    control<AdSlider>(first, "collagePdfImageQuality")->setValue(0);
     ImageStitchingWindow reopened;
     reopened.present();
     require(reopened.document()->pdfSettings().stitchingMethod ==
                     ImageStitchingPdfStitchingMethod::TemplateBased &&
                 reopened.document()->pdfSettings().templateType ==
                     ImageStitchingPdfTemplateType::FiveImages &&
-                reopened.document()->pdfSettings().imageSpacingMm == 6.375,
-            "reopening restores the last stitching method, template and fractional spacing");
+                reopened.document()->pdfSettings().imageSpacingMm == 6.375 &&
+                reopened.document()->pdfSettings().imageQuality == 0 &&
+                control<AdSlider>(reopened, "collagePdfImageQuality")->value() == 0,
+            "reopening restores the stitching method, template, spacing and image quality");
     control<AdButton>(first, "collagePdfTemplateNineImages")->click();
+    control<AdSlider>(first, "collagePdfImageQuality")->setValue(52);
     control<AdLineEdit>(reopened, "collagePdfImageSpacing")->setText(QStringLiteral("3.125"));
     const auto merged = store.readPdf();
     require(merged.templateType == ImageStitchingPdfTemplateType::NineImages &&
-                merged.imageSpacingMm == 3.125 &&
+                merged.imageSpacingMm == 3.125 && merged.imageQuality == 52 &&
                 first.document()->pdfSettings().imageSpacingMm == 6.375 &&
+                reopened.document()->pdfSettings().imageQuality == 0 &&
                 reopened.document()->pdfSettings().templateType ==
                     ImageStitchingPdfTemplateType::FiveImages,
             "independent windows merge only their changed template preference fields");
     first.shutdown();
     reopened.shutdown();
     require(store.writePdf({QStringLiteral("stitching_method"), QStringLiteral("template_type"),
-                            QStringLiteral("image_spacing_mm")},
+                            QStringLiteral("image_spacing_mm"), QStringLiteral("image_quality")},
                            previous),
             "restore isolated window template preferences");
 }
@@ -666,6 +732,11 @@ void templateExportUsesComposedSnapshot() {
     require(window.document()->setPdfPlacement(first, {{4.25, -3.5}, 0.375}) &&
                 window.document()->rotate(first, true) && window.document()->flip(first, false),
             "template snapshot includes position, scale, rotation and flip edits");
+    const auto placement = window.document()->items().front().pdfPlacement;
+    settings.imageQuality = 72;
+    window.document()->setPdfSettings(settings);
+    require(window.document()->items().front().pdfPlacement == placement,
+            "changing image quality preserves the current image placement");
     snapshot->items = window.document()->items();
     snapshot->settings = settings;
     int completions = 0;
@@ -684,6 +755,7 @@ void templateExportUsesComposedSnapshot() {
             "later document edits differ from the pending snapshot");
     settings.templateType = ImageStitchingPdfTemplateType::NineImages;
     settings.imageSpacingMm = 3;
+    settings.imageQuality = 35;
     window.document()->setPdfSettings(settings);
     require(imageStitchingPdfPageCount(window.document()->items().size(), settings) == 1,
             "the live document now has a different composed page count");
@@ -713,6 +785,7 @@ int main(int argc, char* argv[]) {
                 "temporary storage initializes without accessing user settings");
         styles::ThemeManager::instance().initialize(application);
         choosingLocksAndCancelPreservesContent();
+        latePdfChoicesDoNotRetainImages();
         pendingClearConfirmationBlocksExport();
         cancellationWaitsForCleanup();
         partialFailureReportsAndRetryCloses();

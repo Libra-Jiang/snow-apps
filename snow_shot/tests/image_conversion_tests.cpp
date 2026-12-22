@@ -1,5 +1,6 @@
 #include "snow_shot/presentation/screenshotimageconversioncontroller.h"
 #include "snow_shot/presentation/languagemanager.h"
+#include "snow_shot/presentation/canvasstatusreadout.h"
 #include "snow_shot/presentation/screenshotimageconversionpersistence.h"
 #include "snow_shot/presentation/screenshotimageconversionview.h"
 #include "snow_shot/presentation/screenshottoolbarlayoutmodel.h"
@@ -25,7 +26,6 @@
 #include <QClipboard>
 #include <QContextMenuEvent>
 #include <QEventLoop>
-#include <QPushButton>
 #include <QTcpServer>
 #include <QTcpSocket>
 #include <QTextBrowser>
@@ -109,11 +109,7 @@ class ConversionServer final : public QTcpServer {
                         heldModels = socket;
                         return;
                     }
-                    respond(socket,
-                            QJsonDocument(QJsonObject{{QStringLiteral("code"), 0},
-                                                      {QStringLiteral("data"), models}})
-                                .toJson(QJsonDocument::Compact),
-                            "application/json");
+                    respondWithModels(socket);
                 } else {
                     requests.push_back(QJsonDocument::fromJson(buffer->mid(end + 4)).object());
                     if (hold) {
@@ -138,6 +134,13 @@ class ConversionServer final : public QTcpServer {
     }
     QString url() const {
         return QStringLiteral("http://127.0.0.1:%1").arg(serverPort());
+    }
+    void respondWithModels(QTcpSocket* socket) const {
+        respond(socket,
+                QJsonDocument(
+                    QJsonObject{{QStringLiteral("code"), 0}, {QStringLiteral("data"), models}})
+                    .toJson(QJsonDocument::Compact),
+                "application/json");
     }
     static QByteArray frame(const QString& source) {
         const QJsonObject delta{{QStringLiteral("content"), source}};
@@ -186,15 +189,19 @@ void conversionAiModelMigrationPreservesHistoricalOutput(const QString& legacy) 
     until([&] { return controller.state() == Controller::State::Completed; });
     require(settings.visionModel() == legacy, "older catalog preserves conversion preference");
     const QString original = controller.source();
+    const auto expert = QStringLiteral("expert-model");
     server.models = QJsonArray{QJsonObject{{QStringLiteral("model"), QStringLiteral("ai-model")},
-                                           {QStringLiteral("name"), QStringLiteral("AI Model")},
+                                           {QStringLiteral("name"), QStringLiteral("Fast Model")},
+                                           {QStringLiteral("supports_vision"), true}},
+                               QJsonObject{{QStringLiteral("model"), expert},
+                                           {QStringLiteral("name"), QStringLiteral("Expert Model")},
                                            {QStringLiteral("supports_vision"), true}}};
     bool completed = false;
     const auto catalogToken = api.fetchChatModels(QLocale().name(), &controller, [&](auto result) {
-        require(result.succeeded(), "load AI Model conversion catalog");
+        require(result.succeeded(), "load the Fast and Expert conversion catalog");
         completed = true;
     });
-    require(catalogToken != 0, "AI Model catalog refresh starts");
+    require(catalogToken != 0, "conversion catalog refresh starts");
     until([&] { return completed; });
     require(settings.visionModel() == QStringLiteral("ai-model") &&
                 controller.source() == original &&
@@ -216,7 +223,7 @@ void conversionAiModelMigrationPreservesHistoricalOutput(const QString& legacy) 
     controller.activate(QStringLiteral("future-ai"), sampleImage(), Format::Html);
     until([&] { return controller.state() == Controller::State::Completed; });
     require(server.requests.last().value(QStringLiteral("model")) == QStringLiteral("ai-model"),
-            "future conversion uses AI Model");
+            "future conversion uses Fast Model");
     controller.activate(QStringLiteral("historical-ai"), sampleImage(), Format::Markdown);
     server.source = QStringLiteral("# Refreshed");
     controller.retry();
@@ -232,6 +239,55 @@ void conversionAiModelMigrationPreservesHistoricalOutput(const QString& legacy) 
     require(controller.activeModel() == QStringLiteral("ai-model") &&
                 controller.source() == server.source && server.requests.size() == 3,
             "an exact canonical cache entry takes precedence over a more recent legacy result");
+    require(settings.setVisionModel(expert), "explicitly select Expert for conversion");
+    controller.activate(QStringLiteral("expert-image"), sampleImage(), Format::Markdown);
+    until([&] { return controller.state() == Controller::State::Completed; });
+    require(controller.activeModel() == expert && settings.visionModel() == expert &&
+                server.requests.size() == 4 &&
+                server.requests.last().value(QStringLiteral("model")) == expert,
+            "image conversion sends and retains the explicitly selected Expert Model");
+}
+
+void expertConversionRequiresAnExplicitSelection() {
+    using Controller = ScreenshotImageConversionController;
+    using Format = SnowShotImageConversionFormat;
+    const snow_shot::storage::ScreenshotImageConversionSettings settings;
+    const QString previousModel = settings.visionModel();
+    const auto restore = qScopeGuard([&] { settings.setVisionModel(previousModel); });
+    require(settings.setVisionModel({}), "clear the saved model");
+
+    ConversionServer server;
+    const auto expert = QStringLiteral("expert-model");
+    const auto fast = QStringLiteral("ai-model");
+    const QJsonObject expertEntry{{QStringLiteral("model"), expert},
+                                  {QStringLiteral("name"), QStringLiteral("Expert Model")},
+                                  {QStringLiteral("supports_vision"), true}};
+    server.models =
+        QJsonArray{expertEntry, QJsonObject{{QStringLiteral("model"), fast},
+                                            {QStringLiteral("name"), QStringLiteral("Fast Model")},
+                                            {QStringLiteral("supports_vision"), true}}};
+    SnowShotApiClient api(server.url());
+    Controller controller;
+    controller.setProvider(&api);
+    controller.activate(QStringLiteral("first-conversion"), sampleImage(), Format::Markdown);
+    until([&] { return controller.state() == Controller::State::Completed; });
+    require(settings.visionModel() == fast && server.requests.size() == 1 &&
+                server.requests.last().value(QStringLiteral("model")) == fast,
+            "the first conversion picks Fast even when Expert leads the catalog");
+
+    server.models = QJsonArray{expertEntry};
+    require(settings.setVisionModel({}), "clear the automatically chosen Fast model");
+    controller.retry();
+    until([&] { return controller.state() == Controller::State::Failed; });
+    require(settings.visionModel().isEmpty() && server.requests.size() == 1 &&
+                api.fallbackModel(true).isEmpty() && api.builtInVisionModel().isEmpty(),
+            "an Expert-only catalog does not submit a conversion or resolve an implicit default");
+
+    controller.selectVisionModel(expert);
+    until([&] { return controller.state() == Controller::State::Completed; });
+    require(settings.visionModel() == expert && server.requests.size() == 2 &&
+                server.requests.last().value(QStringLiteral("model")) == expert,
+            "the explicit Expert choice is saved and sent");
 }
 
 void conversionNotificationsAllowOwnerDeletion() {
@@ -370,25 +426,16 @@ void conversionProviderReplacementKeepsOnlyCurrentBindings() {
     const auto restoreModel = qScopeGuard([&] { settings.setVisionModel(previousModel); });
     require(settings.setVisionModel(QStringLiteral("vision-a")),
             "select the provider replacement model");
-    for (bool replaceFromModal : {false, true}) {
+    {
         ConversionServer server;
         auto original = std::make_unique<SnowShotApiClient>(server.url());
         auto replacement = std::make_unique<SnowShotApiClient>(server.url());
         Controller controller;
         bool replaced = false;
-        const auto replace = [&] {
+        QObject::connect(&controller, &Controller::resultsChanged, &controller, [&] {
             if (!std::exchange(replaced, true))
                 controller.setProvider(replacement.get());
-        };
-        QWidget owner;
-        if (replaceFromModal) {
-            controller.openSettings(&owner);
-            auto* modal = controller.findChild<adqt::widgets::AdModal*>();
-            require(modal, "provider replacement owns an open settings modal");
-            QObject::connect(modal, &adqt::widgets::AdModal::finished, &controller, replace);
-        } else {
-            QObject::connect(&controller, &Controller::resultsChanged, &controller, replace);
-        }
+        });
         controller.setProvider(original.get());
         require(replaced, "a nested provider replacement is accepted");
         original.reset();
@@ -398,29 +445,6 @@ void conversionProviderReplacementKeepsOnlyCurrentBindings() {
         replacement.reset();
         require(controller.state() == Controller::State::Failed && !controller.busy(),
                 "only the latest binding supplies provider retirement notifications");
-    }
-
-    {
-        ConversionServer server;
-        auto original = std::make_unique<SnowShotApiClient>(server.url());
-        auto replacement = std::make_unique<SnowShotApiClient>(server.url());
-        Controller controller;
-        controller.setProvider(original.get());
-        QWidget owner;
-        controller.openSettings(&owner);
-        auto* modal = controller.findChild<adqt::widgets::AdModal*>();
-        require(modal, "retiring a bound provider owns an open settings modal");
-        QObject::connect(modal, &adqt::widgets::AdModal::finished, &controller,
-                         [&] { original.reset(); });
-        controller.setProvider(replacement.get());
-        require(!original, "closing settings retires the preceding provider");
-        controller.activate(QStringLiteral("modal-provider-retirement"), sampleImage(),
-                            Format::Markdown);
-        require(controller.state() == Controller::State::LoadingModels,
-                "retiring the old provider cannot cancel its pending replacement binding");
-        replacement.reset();
-        require(controller.state() == Controller::State::Failed && !controller.busy(),
-                "the replacement retains its destruction subscription after modal reentry");
     }
 
     ConversionServer server;
@@ -437,76 +461,102 @@ void conversionProviderReplacementKeepsOnlyCurrentBindings() {
             "cached-result publication safely permits bound-provider destruction");
 }
 
-void settingsIgnoreRetiredProviderCallbacks() {
-    using adqt::widgets::AdButton;
-    using adqt::widgets::AdModal;
-    using adqt::widgets::AdSelect;
-    for (const bool destroyOriginal : {false, true}) {
-        ConversionServer originalServer;
-        ConversionServer replacementServer;
-        auto original = std::make_unique<SnowShotApiClient>(originalServer.url());
-        SnowShotApiClient replacement(replacementServer.url());
-        ScreenshotImageConversionController controller;
-        QWidget owner;
-        controller.setProvider(original.get());
-        controller.openSettings(&owner);
-        const QPointer<AdModal> retired(controller.findChild<AdModal*>());
-        require(retired, "original settings modal exists");
-        controller.setProvider(&replacement);
-        require(retired, "retired modal remains alive until deferred deletion");
-        controller.openSettings(&owner);
-        AdModal* current = nullptr;
-        for (auto* candidate : controller.findChildren<AdModal*>()) {
-            if (candidate != retired) {
-                current = candidate;
-            }
-        }
-        require(current, "replacement settings modal exists");
-        auto* retry = current->contentWidget()->findChild<AdButton*>(
-            QStringLiteral("screenshotVisionModelsRetry"));
-        auto* select =
-            current->contentWidget()->findChild<AdSelect*>(QStringLiteral("screenshotVisionModel"));
-        require(retry && select && retry->busy(), "current settings starts loading models");
-        if (destroyOriginal) {
-            original.reset();
-        } else {
-            require(original->setBaseUrl(QStringLiteral("http://127.0.0.1:1")),
-                    "retired provider changes its URL");
-        }
-        QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
-        require(!retired, "retired settings modal is deleted");
-        bool catalogLoaded = false;
-        const auto token = replacement.ensureChatModels(
-            snow_shot::presentation::LanguageManager::instance().currentLocale().name(),
-            &controller, [&catalogLoaded](SnowShotChatModelsResult result) {
-                catalogLoaded = result.succeeded();
-            });
-        require(token != 0, "replacement catalog request starts");
-        until([&]() { return catalogLoaded; });
-        require(select->isEnabled() && !retry->busy(),
-                "retired provider callbacks preserve the current settings subscription");
-        current->reject();
-        QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+void sourceCopyCancelsConversion() {
+    using Session = ScreenshotRecognitionSessionController;
+    const snow_shot::storage::ScreenshotImageConversionSettings settings;
+    const auto previous = settings.visionModel();
+    const auto restore = qScopeGuard([&] { settings.setVisionModel(previous); });
+    require(settings.setVisionModel(QStringLiteral("vision-a")), "choose the fixture model");
+    for (const bool streaming : {false, true}) {
+        ConversionServer server;
+        server.hold = streaming;
+        server.holdModels = !streaming;
+        SnowShotApiClient api(server.url());
+        Session session(nullptr, nullptr, &api, {});
+        session.setTarget({QStringLiteral("switch-to-ocr"), sampleImage(), QRectF(0, 0, 240, 120)});
+        const auto mode = streaming ? Session::Mode::Markdown : Session::Mode::Html;
+        session.activate(mode);
+        until([&] { return streaming ? !server.held.isNull() : !server.heldModels.isNull(); });
+        require(session.busy(mode), "conversion is waiting for models or streaming content");
+        session.detachForCopy(
+            ScreenshotRecognitionCopy::SourceText, false,
+            ScreenshotClipboardService::reservePublication(QApplication::clipboard()));
+        require(!session.busy(), "switching to OCR retires the outgoing conversion");
     }
+}
 
-    ConversionServer server;
-    auto api = std::make_unique<SnowShotApiClient>(server.url());
-    ScreenshotImageConversionController controller;
-    QWidget owner;
-    controller.setProvider(api.get());
-    controller.openSettings(&owner);
-    auto* modal = controller.findChild<AdModal*>();
-    require(modal, "current-provider retirement settings modal exists");
-    auto* retry =
-        modal->contentWidget()->findChild<AdButton*>(QStringLiteral("screenshotVisionModelsRetry"));
-    auto* select =
-        modal->contentWidget()->findChild<AdSelect*>(QStringLiteral("screenshotVisionModel"));
-    require(retry && select && retry->busy(), "current provider starts settings discovery");
-    api.reset();
-    require(!retry->busy() && !select->loading(),
-            "current-provider destruction still settles the current settings window");
-    modal->reject();
-    QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+void detachedConversionKeepsRequestedModel() {
+    using Session = ScreenshotRecognitionSessionController;
+    const snow_shot::storage::ScreenshotImageConversionSettings settings;
+    const snow_shot::storage::ApiConfigurationSettings apiSettings;
+    const auto previous = settings.visionModel();
+    const auto previousModels = apiSettings.customModels();
+    const auto restore = qScopeGuard([&] {
+        apiSettings.setCustomModels(previousModels);
+        settings.setVisionModel(previous);
+    });
+    ConversionServer other;
+    const snow_shot::CustomAiModelConfiguration custom{
+        QUuid::createUuid().toString(QUuid::WithoutBraces),
+        QStringLiteral("Other provider"),
+        other.url() + QStringLiteral("/v1"),
+        {},
+        QStringLiteral("other-vision"),
+        true};
+    require(apiSettings.setCustomModels({custom}), "configure a second vision provider");
+
+    enum class Scenario { Explicit, Default, Removed, OtherProviderEdited };
+    for (const auto scenario : {Scenario::Explicit, Scenario::Default, Scenario::Removed,
+                                Scenario::OtherProviderEdited}) {
+        const bool useDefault = scenario == Scenario::Default;
+        const QString requested = useDefault ? QString{} : QStringLiteral("vision-b");
+        require(settings.setVisionModel(requested), "choose the original conversion model");
+        ConversionServer server;
+        if (useDefault)
+            server.source = QStringLiteral("<p>Original image</p>");
+        server.holdModels = true;
+        SnowShotApiClient api(server.url());
+        Session session(nullptr, nullptr, &api, {});
+        session.setTarget({QStringLiteral("pending-copy"), sampleImage(), QRectF(0, 0, 240, 120)});
+        session.activate(useDefault ? Session::Mode::Html : Session::Mode::Markdown);
+        until([&] { return !server.heldModels.isNull(); });
+        session.detachForCopy(
+            ScreenshotRecognitionCopy::Result, false,
+            ScreenshotClipboardService::reservePublication(QApplication::clipboard()));
+        bool finished = false;
+        session.prepareBackgroundCopy([&](auto mime, const QString& error) {
+            require(!finished, "complete the detached conversion once");
+            if (scenario == Scenario::Removed)
+                require(!mime && !error.isEmpty(), "report an unavailable provider");
+            else
+                require(mime && error.isEmpty(), "deliver the original conversion");
+            finished = true;
+        });
+        require(settings.setVisionModel(custom.selectionId()) &&
+                    api.isCustomModel(custom.selectionId()),
+                "a later capture selects the other provider");
+        if (scenario == Scenario::Removed) {
+            // The returned catalog will also include the configured custom model.
+            server.models = QJsonArray{server.models.first()};
+        } else if (scenario == Scenario::OtherProviderEdited) {
+            auto updated = custom;
+            updated.model = QStringLiteral("updated-vision");
+            api.setCustomModels({updated});
+        }
+        server.respondWithModels(server.heldModels);
+        until([&] { return finished; });
+        require(
+            other.requests.isEmpty() && settings.visionModel() == custom.selectionId(),
+            "the old image stays with its provider and the newer preference survives discovery");
+        if (scenario == Scenario::Removed) {
+            require(server.requests.isEmpty(), "a removed vision provider receives no upload");
+        } else {
+            const QString expected = useDefault ? QStringLiteral("vision-a") : requested;
+            require(server.requests.size() == 1 &&
+                        server.requests.first().value(QStringLiteral("model")) == expected,
+                    "the detached conversion resolves its original model");
+        }
+    }
 }
 
 void sessionNotificationsAllowOwnerDeletion() {
@@ -586,7 +636,7 @@ void recognitionCallbacksRetainOwnedStateDuringRetirement() {
                 return nullptr;
             };
         } else {
-            actions.setBusyState = [&, capture](bool, bool, bool) {
+            actions.setRecognitionProgress = [&, capture](const auto&) {
                 if (armed) {
                     delete session;
                     resumed = *capture == 42;
@@ -796,7 +846,7 @@ void recognitionWindowActionsRetainCapturesDuringRetirement() {
             *result = !weak->expired() && *value == 42;
         };
         if (copy)
-            actions.handleCopy = std::move(retire);
+            actions.resultCopied = std::move(retire);
         else
             actions.handleCancel = std::move(retire);
         capture.reset();
@@ -812,17 +862,17 @@ void recognitionWindowActionsRetainCapturesDuringRetirement() {
         window->setFocus();
         QCoreApplication::processEvents();
         if (copy) {
-            QKeyEvent press(QEvent::KeyPress, Qt::Key_C, Qt::ControlModifier);
+            PhysicalKeyEvent press(QEvent::KeyPress, Qt::Key_C, Qt::ControlModifier);
             QApplication::sendEvent(window, &press);
             require(press.isAccepted() &&
                         QApplication::clipboard()->text() == QStringLiteral("action copy"),
                     "recognition Copy consumes input and publishes content before retirement");
         } else {
-            QKeyEvent press(QEvent::KeyPress, Qt::Key_Escape, Qt::NoModifier);
+            PhysicalKeyEvent press(QEvent::KeyPress, Qt::Key_Escape, Qt::NoModifier);
             QApplication::sendEvent(window, &press);
             require(press.isAccepted() && lifetime && !resumed,
                     "recognition Escape waits for the real release before cancellation");
-            QKeyEvent release(QEvent::KeyRelease, Qt::Key_Escape, Qt::NoModifier);
+            PhysicalKeyEvent release(QEvent::KeyRelease, Qt::Key_Escape, Qt::NoModifier);
             QApplication::sendEvent(window, &release);
             require(release.isAccepted(), "recognition Escape release consumes cancellation");
         }
@@ -856,7 +906,7 @@ void recognitionWindowActionsRetainCapturesDuringRetirement() {
 void recognitionCopyStopsAfterClipboardRetirement() {
     int completionCalls = 0;
     ScreenshotRecognitionWindowActions actions;
-    actions.handleCopy = [&] { ++completionCalls; };
+    actions.resultCopied = [&] { ++completionCalls; };
     auto* window = new ScreenshotRecognitionWindow(std::move(actions));
     QPointer<ScreenshotRecognitionWindow> lifetime(window);
     auto presentation = std::make_shared<ScreenshotOcrPresentation>();
@@ -871,7 +921,7 @@ void recognitionCopyStopsAfterClipboardRetirement() {
     const auto connection = QObject::connect(QApplication::clipboard(), &QClipboard::dataChanged,
                                              qApp, [&] { delete lifetime.data(); });
     const auto disconnect = qScopeGuard([&] { QObject::disconnect(connection); });
-    QKeyEvent press(QEvent::KeyPress, Qt::Key_C, Qt::ControlModifier);
+    PhysicalKeyEvent press(QEvent::KeyPress, Qt::Key_C, Qt::ControlModifier);
     QApplication::sendEvent(window, &press);
     require(lifetime.isNull() && press.isAccepted() && completionCalls == 0,
             "clipboard retirement stops Copy before invoking a stale completion action");
@@ -983,27 +1033,6 @@ void synchronousRecognitionCompletionAllowsOwnerDeletion() {
     }
 }
 
-void settingsInitialAvailability() {
-    ConversionServer server;
-    SnowShotApiClient api(server.url());
-    QWidget owner;
-    owner.resize(640, 480);
-    owner.show();
-    for (auto* provider : {&api, static_cast<SnowShotApiClient*>(nullptr)}) {
-        ScreenshotImageConversionController controller;
-        controller.setProvider(provider);
-        controller.openSettings(&owner);
-        auto* modal = controller.findChild<adqt::widgets::AdModal*>();
-        require(modal && modal->acceptButton() && !modal->acceptButton()->isEnabled(),
-                "loading and unavailable providers disable OK on first display");
-        auto* select = modal->contentWidget()->findChild<adqt::widgets::AdSelect*>();
-        require(select && !select->isEnabled(),
-                "model selection is disabled until models are available");
-        modal->reject();
-        QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
-    }
-}
-
 void conversionCacheUsesRecognitionKeys() {
     using Controller = ScreenshotImageConversionController;
     using Format = SnowShotImageConversionFormat;
@@ -1047,7 +1076,7 @@ void conversionCacheUsesRecognitionKeys() {
     }
 }
 
-void conversionLifecycleAndSettings() {
+void conversionLifecycleAndModelSelection() {
     using Controller = ScreenshotImageConversionController;
     using Format = SnowShotImageConversionFormat;
     const snow_shot::storage::ScreenshotImageConversionSettings settings;
@@ -1066,61 +1095,15 @@ void conversionLifecycleAndSettings() {
     controller.activate(QStringLiteral("image-one"), sampleImage(), Format::Markdown);
     require(controller.state() == Controller::State::Completed && server.requests.size() == 1,
             "matching completed conversion is reused without a request");
-    QWidget owner;
-    owner.resize(640, 480);
-    owner.show();
-    controller.openSettings(&owner);
-    auto* modal = controller.findChild<adqt::widgets::AdModal*>();
-    require(modal != nullptr, "conversion settings opens a modal");
-    const QRect initialGeometry = modal->contentWidget()->window()->geometry();
-    const QRect initialBodyGeometry = modal->contentWidget()->geometry();
-    require(modal->contentWidget()->height() == modal->contentWidget()->sizeHint().height(),
-            "settings opens with content-sized height without unused alert space");
-    QCoreApplication::processEvents();
-    require(modal->contentWidget()->window()->geometry() == initialGeometry,
-            "settings geometry is stable after first display");
-    require(modal->contentWidget()->geometry() == initialBodyGeometry,
-            "settings content geometry is stable after first display");
-    require(modal->acceptButton()->isEnabled(), "cached vision models enable OK on first display");
-    auto* select = modal->contentWidget()->findChild<adqt::widgets::AdSelect*>(
-        QStringLiteral("screenshotVisionModel"));
-    require(select && select->options().size() == 2 &&
-                select->options().first().value == QStringLiteral("vision-a") &&
-                select->popupLayerMode() == adqt::widgets::AdSelect::PopupLayerMode::QtTool,
-            "settings offers only vision models in server order using a tool popup");
-    const QString snapshots = qEnvironmentVariable("SNOW_SHOT_CONVERSION_SNAPSHOTS");
-    if (!snapshots.isEmpty()) {
-        require(QDir().mkpath(snapshots), "create settings snapshot directory");
-        QCoreApplication::processEvents();
-        require(modal->contentWidget()->window()->grab().save(
-                    QDir(snapshots).filePath(QStringLiteral("vision-settings.png"))),
-                "save settings snapshot");
-    }
-    select->setCurrentValue(QStringLiteral("vision-b"));
-    modal->closeRequested(adqt::widgets::AdModal::CloseReason::CancelAction);
-    require(settings.visionModel() == QStringLiteral("vision-a") && server.requests.size() == 1,
-            "cancel does not save settings or rerun conversion");
-    QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
-    controller.openSettings(&owner);
-    modal = controller.findChild<adqt::widgets::AdModal*>();
-    select = modal->contentWidget()->findChild<adqt::widgets::AdSelect*>(
-        QStringLiteral("screenshotVisionModel"));
-    select->setCurrentValue(QStringLiteral("vision-b"));
-    modal->closeRequested(adqt::widgets::AdModal::CloseReason::OkAction);
+    controller.selectVisionModel(QStringLiteral("vision-b"));
     until([&]() { return controller.state() == Controller::State::Completed; });
     require(settings.visionModel() == QStringLiteral("vision-b") && server.requests.size() == 2 &&
                 server.requests.last().value(QStringLiteral("model")) == QStringLiteral("vision-b"),
-            "accept persists the shared model and reruns only the active window");
-    QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
-    controller.openSettings(&owner);
-    modal = controller.findChild<adqt::widgets::AdModal*>();
-    select = modal->contentWidget()->findChild<adqt::widgets::AdSelect*>(
-        QStringLiteral("screenshotVisionModel"));
-    select->setCurrentValue(QStringLiteral("vision-a"));
-    modal->closeRequested(adqt::widgets::AdModal::CloseReason::OkAction);
+            "selecting another model persists the preference and reruns the conversion");
+    controller.selectVisionModel(QStringLiteral("vision-a"));
     require(controller.state() == Controller::State::Completed && server.requests.size() == 2 &&
                 controller.source() == saved.first().source,
-            "changing settings back to a completed model restores its result without uploading");
+            "selecting a completed model restores its result without uploading");
     settings.setVisionModel(QStringLiteral("vision-b"));
     server.source = QStringLiteral("```html\n<h1>Hello</h1>\n```");
     controller.activate(QStringLiteral("image-one"), sampleImage(), Format::Html);
@@ -1157,11 +1140,6 @@ void conversionLifecycleAndSettings() {
     until([&]() { return controller.state() == Controller::State::Failed; });
     require(controller.error().contains(QStringLiteral("No vision models")),
             "empty vision catalog has a distinct error");
-    QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
-    controller.openSettings(&owner);
-    modal = controller.findChild<adqt::widgets::AdModal*>();
-    require(modal && modal->acceptButton() && !modal->acceptButton()->isEnabled(),
-            "settings cannot accept an empty vision catalog");
     controller.deactivate();
 }
 
@@ -1329,11 +1307,7 @@ void conversionDiscoveryJoinsPendingRefresh() {
                 server.modelRequests == 2,
             "normal conversion discovery joins a pending refresh despite a warm catalog");
     server.models = QJsonArray{server.models.first(), server.models.last()};
-    ConversionServer::respond(server.heldModels,
-                              QJsonDocument(QJsonObject{{QStringLiteral("code"), 0},
-                                                        {QStringLiteral("data"), server.models}})
-                                  .toJson(QJsonDocument::Compact),
-                              "application/json");
+    server.respondWithModels(server.heldModels);
     until([&]() { return refreshed && controller.state() == Controller::State::Completed; });
     require(server.modelRequests == 2 && server.requests.size() == 1 &&
                 server.requests.first().value(QStringLiteral("model")) ==
@@ -1397,19 +1371,11 @@ void customModelWorkflows() {
     QWidget owner;
     owner.resize(800, 700);
     owner.show();
-    controller.openSettings(&owner);
-    auto* modal = controller.findChild<adqt::widgets::AdModal*>();
-    auto* select = modal->contentWidget()->findChild<adqt::widgets::AdSelect*>(
-        QStringLiteral("screenshotVisionModel"));
-    require(select && select->isEnabled() && select->options().size() == 2,
-            "custom conversion choices available while builtin catalog loads");
     model.supportsVision = false;
     require(apiSettings.setCustomModels({model, second}),
             "update shared custom model capabilities");
-    require(select->options().size() == 1 && settings.visionModel() == second.selectionId(),
-            "vision removal updates open selector and shared fallback");
-    modal->reject();
-    QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+    require(settings.visionModel() == second.selectionId(),
+            "vision removal updates the shared fallback model");
     ScreenshotRecognitionSessionActions actions;
     actions.translationSettingsOwner = [&]() { return &owner; };
     ScreenshotRecognitionSessionController session(nullptr, nullptr, &api, actions);
@@ -1620,12 +1586,127 @@ void renderingCopyAndPersistence() {
             "the persistence byte budget retains the newest usable result instead of losing all");
 }
 
+void conversionSessionSwitchesVisionModels() {
+    using Mode = ScreenshotRecognitionSessionController::Mode;
+    const auto settings = snow_shot::storage::ScreenshotImageConversionSettings();
+    const QString previous = settings.visionModel();
+    const auto restore = qScopeGuard([&] { settings.setVisionModel(previous); });
+    const QString firstModel = QStringLiteral("vision-a");
+    const QString secondModel = QStringLiteral("vision-b");
+    require(settings.setVisionModel(firstModel), "save the initial conversion model");
+
+    ConversionServer server;
+    server.hold = true;
+    SnowShotApiClient api(server.url());
+    ScreenshotRecognitionModelState modelState;
+    auto modelMode = Mode::Text;
+    ScreenshotRecognitionSessionActions actions;
+    actions.setRecognitionModelState = [&](int mode, const ScreenshotRecognitionModelState& state) {
+        const auto publishedMode = static_cast<Mode>(mode);
+        if (publishedMode != Mode::Markdown && publishedMode != Mode::Html)
+            return;
+        modelMode = publishedMode;
+        modelState = state;
+    };
+    ScreenshotRecognitionSessionController session(nullptr, nullptr, &api, actions);
+    session.setTarget({QStringLiteral("conversion-models"), sampleImage(), QRectF(0, 0, 240, 120)});
+    session.activate(Mode::Markdown);
+    require(modelMode == Mode::Markdown && modelState.loading && modelState.selection == firstModel,
+            "the Markdown toolbar reports the saved model while loading the catalog");
+    until([&] { return server.requests.size() == 1; });
+    require(!modelState.loading && modelState.models.size() == 3 && server.modelRequests == 1 &&
+                server.requests.first().value(QStringLiteral("model")) == firstModel,
+            "the toolbar and conversion share one catalog request");
+
+    server.hold = false;
+    session.setRecognitionModel(secondModel);
+    until([&] { return session.recognitionResultsSnapshot().visibleConversion.has_value(); });
+    const auto markdown = session.recognitionResultsSnapshot();
+    require(settings.visionModel() == secondModel && modelState.selection == secondModel &&
+                server.requests.size() == 2 &&
+                server.requests.last().value(QStringLiteral("model")) == secondModel &&
+                markdown.conversions.size() == 1 &&
+                markdown.conversions.first().model == secondModel,
+            "selecting a new Markdown model replaces the pending request and saves its result");
+
+    server.source = QStringLiteral("<p>HTML</p>");
+    session.activate(Mode::Html);
+    until([&] { return session.recognitionResultsSnapshot().visibleConversion.has_value(); });
+    require(modelMode == Mode::Html && modelState.selection == secondModel &&
+                server.requests.size() == 3 &&
+                server.requests.last().value(QStringLiteral("model")) == secondModel,
+            "HTML starts with the same saved model");
+    session.setRecognitionModel(firstModel);
+    until([&] { return session.recognitionResultsSnapshot().visibleConversion.has_value(); });
+    require(settings.visionModel() == firstModel && modelState.selection == firstModel &&
+                server.requests.size() == 4 &&
+                server.requests.last().value(QStringLiteral("model")) == firstModel,
+            "selecting a model in HTML reruns the active format");
+    session.setRecognitionModel(secondModel);
+    require(session.recognitionResultsSnapshot().visibleConversion.has_value() &&
+                modelState.selection == secondModel && server.requests.size() == 4,
+            "switching back reuses the result for that format and model");
+}
+
+void conversionThinkingReadoutFollowsReasoningPhase() {
+    using Mode = ScreenshotRecognitionSessionController::Mode;
+    const snow_shot::storage::ScreenshotImageConversionSettings settings;
+    const QString previousModel = settings.visionModel();
+    const auto restore = qScopeGuard([&] { settings.setVisionModel(previousModel); });
+    require(settings.setVisionModel(QStringLiteral("vision")),
+            "select a streaming conversion model");
+
+    translation_tests::Server server;
+    SnowShotApiClient api(server.url());
+    ScreenshotRecognitionWindow window({});
+    const QRectF selection(0, 0, 240, 120);
+    require(window.present(
+                {QGuiApplication::primaryScreen(), nullptr, QRect(300, 180, 400, 160), selection}),
+            "present the conversion thinking fixture");
+    ScreenshotRecognitionSessionActions actions;
+    actions.ensureContent = [&] { return &window; };
+    ScreenshotRecognitionSessionController session(nullptr, nullptr, &api, actions);
+    session.setTarget({QStringLiteral("thinking-conversion"), sampleImage(), selection});
+    const auto readout = [&] {
+        return window.findChild<CanvasStatusReadout*>(
+            QStringLiteral("screenshotModelThinkingReadout"));
+    };
+    const auto showsThinking = [&] { return readout() && readout()->isVisible(); };
+    const auto startReasoning = [&](int index) {
+        until([&] { return server.streams.size() == index + 1; }, "conversion stream starts");
+        require(!showsThinking(),
+                "conversion waits for a reasoning delta before showing the readout");
+        server.reasoning(index, QStringLiteral("model reasoning"));
+        until(showsThinking, "conversion displays the shared thinking readout");
+    };
+
+    session.activate(Mode::Markdown);
+    startReasoning(0);
+    server.delta(0, QStringLiteral("# Markdown"));
+    until([&] { return readout()->isHidden(); }, "Markdown output dismisses the thinking readout");
+    require(session.busy(Mode::Markdown), "Markdown remains busy until the stream finishes");
+    server.finish(0);
+    until([&] { return !session.busy(Mode::Markdown); }, "Markdown conversion finishes");
+
+    session.activate(Mode::Html);
+    startReasoning(1);
+    server.fail(1);
+    until([&] { return !session.busy(Mode::Html); }, "HTML conversion reports the stream error");
+    require(readout()->isHidden(), "an error during HTML reasoning dismisses the readout");
+
+    session.activate(Mode::Html);
+    startReasoning(2);
+    session.activate(Mode::Markdown);
+    require(readout()->isHidden(), "switching to the cached Markdown result clears HTML thinking");
+    until([&] { return server.disconnected(2); }, "switching formats cancels the HTML stream");
+}
+
 void conversionSessionRoutesSourceAndClearsOldViews() {
     ConversionServer server;
     SnowShotApiClient api(server.url());
     int captureCopies = 0;
     ScreenshotRecognitionWindowActions windowActions;
-    windowActions.handleCopy = [&]() { ++captureCopies; };
+    windowActions.resultCopied = [&]() { ++captureCopies; };
     ScreenshotRecognitionWindow window(windowActions);
     window.show();
     window.activateWindow();
@@ -1677,7 +1758,7 @@ void conversionClipboardPreservesFormats() {
     const QString markdown = QStringLiteral("# Snow \u96ea\n\n**Markdown**");
     int captureCopies = 0;
     ScreenshotRecognitionWindowActions windowActions;
-    windowActions.handleCopy = [&] { ++captureCopies; };
+    windowActions.resultCopied = [&] { ++captureCopies; };
     ScreenshotRecognitionWindow window(windowActions);
     ScreenshotRecognitionSessionActions actions;
     actions.ensureContent = [&] { return &window; };
@@ -1720,20 +1801,23 @@ void conversionClipboardPreservesFormats() {
     browser->setFocus();
     QCoreApplication::processEvents();
     QApplication::clipboard()->setText(QStringLiteral("keyboard sentinel"));
-    QKeyEvent copy(QEvent::KeyPress, Qt::Key_C, Qt::ControlModifier);
+    QKeyEvent copy(QEvent::KeyPress, Qt::Key_Q, Qt::ControlModifier, 0x2e, 8, 0);
     QApplication::sendEvent(browser, &copy);
     require(copy.isAccepted() && captureCopies == 0,
             "HTML preview keyboard Copy stays local to recognition");
     requireSelectedHtml();
+    bool contextCopyTriggered = false;
     QTimer::singleShot(0, view, [&] {
         auto* menu = view->findChild<adqt::widgets::AdContextMenu*>(
             QStringLiteral("screenshotImageConversionContextMenu"));
         require(menu && !menu->actions().isEmpty(), "HTML preview exposes context Copy");
         menu->actions().first()->trigger();
+        contextCopyTriggered = true;
         menu->close();
     });
     QApplication::clipboard()->setText(QStringLiteral("context sentinel"));
     browser->customContextMenuRequested(browser->viewport()->rect().center());
+    until([&] { return contextCopyTriggered; }, "HTML context Copy action did not run");
     requireSelectedHtml();
     browser->selectAll();
     require(view->copyToClipboard() &&
@@ -1981,6 +2065,14 @@ void previewThemesAndLongDocuments() {
 void conversionToolbarMigration() {
     namespace storage = snow_shot::storage;
     namespace layout = snow_shot::presentation::toolbar_layout;
+    const auto airDrop = QStringLiteral("airdrop");
+    const bool supportsAirDrop =
+        layout::defaultOrder(storage::ScreenshotToolbarLayoutKind::ActionTools).contains(airDrop);
+    QStringList hiddenSaveStack{QStringLiteral("save-as-file"), QStringLiteral("upload-to-cloud"),
+                                QStringLiteral("quick-save"), QStringLiteral("print")};
+    if (supportsAirDrop)
+        hiddenSaveStack.append(airDrop);
+    hiddenSaveStack.append(QStringLiteral("image-editing"));
     const storage::ScreenshotToolbarLayout original{
         {{QStringLiteral("text-recognition")},
          {QStringLiteral("barcode-recognition"), QStringLiteral("table-recognition")}},
@@ -1989,14 +2081,12 @@ void conversionToolbarMigration() {
         layout::normalizedLayout(original, storage::ScreenshotToolbarLayoutKind::ActionTools);
     require(migrated.positions.at(0) == original.positions.at(0) &&
                 migrated.positions.at(1) == QStringList{QStringLiteral("barcode-recognition"),
+                                                        QStringLiteral("document-recognition"),
                                                         QStringLiteral("table-recognition"),
                                                         QStringLiteral("convert-to-markdown"),
                                                         QStringLiteral("latex-recognition"),
                                                         QStringLiteral("convert-to-html")} &&
-                // Upload, quick-save, and print inherit the manual save action's visibility.
-                migrated.hidden ==
-                    QStringList{QStringLiteral("save-as-file"), QStringLiteral("upload-to-cloud"),
-                                QStringLiteral("quick-save"), QStringLiteral("print")},
+                migrated.hidden == hiddenSaveStack,
             "older layouts gain conversions inside recognition without rearranging other tools");
     const storage::ScreenshotToolbarSettings settings;
     settings.setLayout(storage::ScreenshotToolbarLayoutKind::ActionTools, original);
@@ -2033,20 +2123,19 @@ void conversionToolbarMigration() {
                 saveLayout.positions = {{QStringLiteral("save-as-file")}};
             const auto result = layout::normalizedLayout(saveLayout, kind);
             if (hideSave) {
-                require(result.hidden == QStringList{QStringLiteral("save-as-file"),
-                                                     QStringLiteral("upload-to-cloud"),
-                                                     QStringLiteral("quick-save"),
-                                                     QStringLiteral("print")},
-                        "print inherits hidden save visibility for both action toolbars");
+                require(result.hidden == hiddenSaveStack,
+                        "save actions inherit hidden Save as file visibility in both toolbars");
             } else {
-                require(result.positions.front() == QStringList{QStringLiteral("upload-to-cloud"),
-                                                                QStringLiteral("print"),
-                                                                QStringLiteral("quick-save"),
-                                                                QStringLiteral("save-as-file")},
-                        "print joins the saved manual save stack for both action toolbars");
+                QStringList expected{QStringLiteral("image-editing"),
+                                     QStringLiteral("upload-to-cloud"), QStringLiteral("print"),
+                                     QStringLiteral("quick-save"), QStringLiteral("save-as-file")};
+                if (supportsAirDrop)
+                    expected.insert(2, airDrop);
+                require(result.positions.front() == expected,
+                        "save actions join the existing Save as file stack in both toolbars");
             }
             require(settings.setLayout(kind, saveLayout) && settings.layout(kind) == result,
-                    "storage preserves print's inherited save placement and visibility");
+                    "storage preserves inherited save placement and visibility");
         }
     }
     verify(hidden, retained);
@@ -2071,6 +2160,7 @@ void conversionToolbarMigration() {
     customGrouped.positions.move(0, 1);
     auto expectedCustomGrouped = customGrouped;
     expectedCustomGrouped.positions[1].insert(3, QStringLiteral("latex-recognition"));
+    expectedCustomGrouped.positions[1].prepend(QStringLiteral("document-recognition"));
     expectedCustomGrouped.positions += formerFixedPositions;
     verify(customGrouped, expectedCustomGrouped);
     verify({}, defaults);
@@ -2078,6 +2168,9 @@ void conversionToolbarMigration() {
     customized.positions.move(1, customized.positions.size() - 1);
     auto expectedCustomized = customized;
     expectedCustomized.positions.last().append(QStringLiteral("latex-recognition"));
+    auto& recognitionGroup = expectedCustomized.positions[0];
+    recognitionGroup.insert(recognitionGroup.indexOf(QStringLiteral("table-recognition")),
+                            QStringLiteral("document-recognition"));
     expectedCustomized.positions += formerFixedPositions;
     verify(customized, expectedCustomized);
     auto qrHidden = original;
@@ -2093,6 +2186,7 @@ void conversionToolbarMigration() {
     recognitionHidden.hidden = {QStringLiteral("barcode-recognition"),
                                 QStringLiteral("table-recognition")};
     auto conversionsOnly = recognitionHidden;
+    conversionsOnly.hidden.append(QStringLiteral("document-recognition"));
     conversionsOnly.positions.push_back({QStringLiteral("convert-to-html"),
                                          QStringLiteral("convert-to-markdown"),
                                          QStringLiteral("latex-recognition")});
@@ -2117,12 +2211,13 @@ void initializeRecognitionTestFonts() {
 
 void runImageConversionNetworkTests() {
     initializeRecognitionTestFonts();
+    sourceCopyCancelsConversion();
+    detachedConversionKeepsRequestedModel();
     for (const auto& legacy : {QStringLiteral("qwen3.8-flash"), QStringLiteral("qwen-mt-flash")})
         conversionAiModelMigrationPreservesHistoricalOutput(legacy);
-    settingsInitialAvailability();
-    settingsIgnoreRetiredProviderCallbacks();
+    expertConversionRequiresAnExplicitSelection();
     conversionCacheUsesRecognitionKeys();
-    conversionLifecycleAndSettings();
+    conversionLifecycleAndModelSelection();
     conversionServerAndProviderIdentity();
     conversionCacheBoundsAndSeededModels();
     conversionDiscoveryJoinsPendingRefresh();
@@ -2147,6 +2242,8 @@ void runRecognitionNotificationLifetimeTests() {
 
 void runImageConversionTests() {
     runImageConversionNetworkTests();
+    conversionSessionSwitchesVisionModels();
+    conversionThinkingReadoutFollowsReasoningPhase();
     conversionClipboardPreservesFormats();
     conversionSessionRoutesSourceAndClearsOldViews();
     recognitionFileSnapshotTracksPartialConversionAndQrValues();
@@ -2304,16 +2401,24 @@ void latexVisionPublishesProvisionalSourceBeforeCompletion() {
     actions.ensureContent = [&] { return &window; };
     bool editingAvailable = false;
     bool canUndo = false;
-    actions.setLatexEditingState = [&](bool available, bool undo, bool) {
-        editingAvailable = available;
-        canUndo = undo;
+    actions.setLatexEditingState = [&](const ScreenshotRecognitionLatexState& latex) {
+        editingAvailable = latex.available;
+        canUndo = latex.canUndo;
     };
     ScreenshotRecognitionSessionController session(nullptr, nullptr, &api, actions);
     session.setTarget({QStringLiteral("streaming-formula"), sampleImage(), QRectF(0, 0, 240, 120)});
     session.activate(Mode::Latex);
     translation_tests::waitUntil([&] { return server.streams.size() == 1; },
                                  "formula session starts a streaming vision request");
+    const auto readout = [&] {
+        return window.findChild<CanvasStatusReadout*>(
+            QStringLiteral("screenshotModelThinkingReadout"));
+    };
+    server.reasoning(0, QStringLiteral("formula reasoning"));
+    until([&] { return readout() && !readout()->isHidden(); },
+          "formula reasoning shows the shared thinking readout");
     server.delta(0, QStringLiteral("`"));
+    until([&] { return readout()->isHidden(); }, "the first formula delta hides the readout");
     server.delta(0, QStringLiteral("``la"));
     server.delta(0, QStringLiteral("tex\r\nx"));
     const auto editor = [&] {
@@ -2374,6 +2479,15 @@ void latexVisionRetiresProvisionalOutput() {
         session->activate(Mode::Latex);
         translation_tests::waitUntil([&] { return server.streams.size() == 1; },
                                      "retirement fixture starts a formula stream");
+        const auto readout = [&] {
+            return window.findChild<CanvasStatusReadout*>(
+                QStringLiteral("screenshotModelThinkingReadout"));
+        };
+        if (variant == 6) {
+            server.reasoning(0, QStringLiteral("formula reasoning"));
+            until([&] { return readout() && !readout()->isHidden(); },
+                  "formula reasoning is visible before deactivation");
+        }
         server.delta(0, QStringLiteral("x+\\frac{a}{"));
         if (variant != 6) {
             until(
@@ -2400,8 +2514,10 @@ void latexVisionRetiresProvisionalOutput() {
             api.reset();
         else if (variant == 5)
             session.reset();
-        else
-            session->deactivate(); // Retire a source flush that may still be queued.
+        else {
+            session->deactivate();
+            require(readout()->isHidden(), "deactivating formula recognition clears thinking");
+        }
         translation_tests::waitUntil([&] { return server.disconnected(0); },
                                      "retiring formula progress cancels its transport");
         // The peer can disconnect before the client handles finished, and preview widgets
@@ -2651,6 +2767,21 @@ void latexSourcePreservesWhitespace() {
                 sourceIs(source) && !session.cachedRecognitionResults().latexDraft,
             "reset restores the exact recognized baseline and clears the persisted draft");
 
+    QTextCursor lineBreak(editor->document());
+    lineBreak.setPosition(paragraphPosition);
+    lineBreak.setPosition(paragraphPosition + 1, QTextCursor::KeepAnchor);
+    editor->setTextCursor(lineBreak);
+    session.detachForCopy(
+        ScreenshotRecognitionCopy::Result, false,
+        ScreenshotClipboardService::reservePublication(QApplication::clipboard()));
+    bool copied = false;
+    session.prepareBackgroundCopy([&](auto mime, const QString& error) {
+        require(mime && mime->text() == u"\r\n" && error.isEmpty(),
+                "a detached result preserves an explicitly selected LaTeX line break");
+        copied = true;
+    });
+    until([&] { return copied; });
+
     ScreenshotOcrTextEditingSession detached(source, true);
     QTextCursor detachedCursor(detached.document());
     detachedCursor.setPosition(
@@ -2701,7 +2832,7 @@ void latexKeyboardHistoryRoutesToSession() {
         ++redoCallbacks;
         activeSession->redoTextEdit();
     };
-    windowActions.handleCopy = [&]() { ++copyCallbacks; };
+    windowActions.resultCopied = [&]() { ++copyCallbacks; };
     ScreenshotRecognitionWindow window(windowActions);
     ScreenshotRecognitionSessionActions actions;
     actions.ensureContent = [&]() { return &window; };
@@ -2789,8 +2920,10 @@ void latexKeyboardHistoryRoutesToSession() {
     QContextMenuEvent context(QContextMenuEvent::Mouse, menuPosition,
                               editor->viewport()->mapToGlobal(menuPosition));
     QApplication::sendEvent(editor->viewport(), &context);
-    require(contextCopyTriggered && context.isAccepted() &&
-                QApplication::clipboard()->text() == selectedSource && copyCallbacks == 0,
+    // AdContextMenu::popupAt returns before the queued action runs.
+    until([&] { return contextCopyTriggered; }, "LaTeX context Copy action did not run");
+    require(context.isAccepted() && QApplication::clipboard()->text() == selectedSource &&
+                copyCallbacks == 0,
             "LaTeX context Copy preserves the selected source without finishing capture");
     window.activateWindow();
     editor->setFocus();

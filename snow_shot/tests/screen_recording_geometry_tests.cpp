@@ -22,11 +22,19 @@ void require(bool condition, const char* message) {
 
 void observedNativeGeometryFollowsDisplaysWithoutRescalingPhysicalCoordinates() {
     // Include negative origins, a display seam, odd extents, and the minimum-size window.
-    for (const QRect client : {QRect(-1920, -200, 647, 367), QRect(-80, 40, 320, 240),
-                               QRect(3000, 180, 1286, 726), QRect(40, 40, 8, 8)}) {
+    for (const QRect selection : {QRect(-1920, -200, 641, 361), QRect(-80, 40, 314, 234),
+                                  QRect(3000, 180, 1280, 720), QRect(40, 40, 2, 2)}) {
         for (const qreal scale : {1.0, 1.25, 1.5, 1.75, 2.0}) {
-            const auto observed = recording::screenRecordingObservedGeometry(client, scale);
-            require(observed.recordingRegion == client.adjusted(3, 3, -3, -3),
+#ifdef Q_OS_WIN
+            const int borderWidth = qCeil(2.0 * scale);
+#else
+            constexpr int borderWidth = 2;
+#endif
+            const int inset = borderWidth + 1;
+            const QMargins insets(inset, inset, inset + 1, inset + 1);
+            const auto observed = recording::screenRecordingObservedGeometry(
+                selection.marginsAdded(insets), scale, insets);
+            require(observed.recordingRegion == selection,
                     "DPI and display origins must not rescale native capture coordinates");
             require(qAbs(observed.selectionRect.width() * scale -
                          observed.recordingRegion.width()) < 0.0001 &&
@@ -34,25 +42,27 @@ void observedNativeGeometryFollowsDisplaysWithoutRescalingPhysicalCoordinates() 
                              observed.recordingRegion.height()) < 0.0001,
                     "fractional logical layout must cover exactly the physical capture pixels");
             const auto border = recording::screenRecordingAreaBorderGeometry(
-                observed.frameRect, observed.selectionRect, observed.paddingWidth);
-            require(qAbs(border.top.height() * scale - 2.0) < 0.0001 &&
-                        qAbs(border.right.width() * scale - 2.0) < 0.0001,
-                    "native resizing must retain the physical frame width");
-            require(
-                qAbs(observed.frameRect.width() * scale - client.width()) < 0.0001,
-                "fractional-DPI borders must reach the native client edge without rounding loss");
+                observed.frameRect, observed.selectionRect, observed.paddingWidth, scale);
+            require(qAbs(border.top.height() * scale - borderWidth) < 0.0001 &&
+                        qAbs(border.right.width() * scale - borderWidth) < 0.0001 &&
+                        qAbs(border.bottom.height() * scale - borderWidth) < 0.0001 &&
+                        qAbs(border.left.width() * scale - borderWidth) < 0.0001,
+                    "native synchronization must retain the DPI-dependent border on all sides");
+            require(qAbs(observed.paddingWidth * scale - 1.0) < 0.0001,
+                    "native synchronization must retain a physical pixel for encoder padding");
         }
     }
     const auto rounded = recording::screenRecordingObservedGeometry(QRect(36, 36, 329, 249), 1.5,
                                                                     QMargins(4, 4, 4, 4));
     require(rounded.recordingRegion == QRect(40, 40, 321, 241),
             "Qt's fractional-DPI outer rounding must not change the initial screenshot selection");
-    require(!recording::screenRecordingObservedGeometry(QRect(0, 0, 7, 8), 1.25)
-                 .recordingRegion.isValid(),
-            "undersized native geometry must not publish an invalid capture selection");
+    require(
+        !recording::screenRecordingObservedGeometry(QRect(0, 0, 9, 10), 1.25, QMargins(4, 4, 4, 4))
+             .recordingRegion.isValid(),
+        "undersized native geometry must not publish an invalid capture selection");
 }
 
-void recordingFrameStaysOutsideTheSelection(qreal scale) {
+void recordingFrameStaysOutsideTheSelection(qreal scale, int physicalWidth) {
     const QRectF selection(300.4, 200.8, 641.2, 359.6);
     const recording::ScreenRecordingAreaFrameGeometry geometry =
         recording::screenRecordingAreaFrameGeometry(selection, scale);
@@ -77,10 +87,99 @@ void recordingFrameStaysOutsideTheSelection(qreal scale) {
     require(qAbs(displayedFrame.top() + displayedFrame.height() - selection.top() -
                  selection.height() - frameInset) < 0.0001,
             "recording frame should leave the requested bottom padding");
-    require(qAbs(geometry.borderWidth * scale - 2.0) < 0.0001,
-            "recording border should remain two physical pixels on every side");
+    require(qAbs(geometry.borderWidth * scale - physicalWidth) < 0.0001,
+            "recording border should have the expected width in whole physical pixels");
     require(qAbs(geometry.paddingWidth * scale - 1.0) < 0.0001,
             "recording frame padding should remain one physical pixel on every side");
+}
+
+void areaWindowPansWithoutResizingOrClipping() {
+    for (qreal scale : {1.0, 1.25, 1.5, 1.75, 2.0, 3.0}) {
+        for (QSizeF extent :
+             {QSizeF(8.25, 6.5), QSizeF(641.2, 359.6), QSizeF(1920, 1080), QSizeF(3840, 2160)}) {
+            QSize windowSize;
+            for (int step = 0; step < 160; ++step) {
+                const QRectF selection(
+                    QPointF((-80 + step * 0.25) / scale, (40 + step * 0.125) / scale),
+                    extent / scale);
+                const auto geometry =
+                    recording::screenRecordingAreaWindowGeometry(selection, scale);
+                if (step == 0)
+                    windowSize = geometry.windowGeometry.size();
+                require(geometry.windowGeometry.size() == windowSize,
+                        "panning a fixed viewport must retain a fixed backing-store extent");
+                require(geometry.selectionRect.translated(geometry.windowGeometry.topLeft()) ==
+                            selection,
+                        "stable backing geometry must preserve the exact fractional viewport");
+                // Model independent rounding of the native window origin and extent.
+                const QRectF native(QPointF(qRound(geometry.windowGeometry.x() * scale) / scale,
+                                            qRound(geometry.windowGeometry.y() * scale) / scale),
+                                    QSizeF(qRound(windowSize.width() * scale) / scale,
+                                           qRound(windowSize.height() * scale) / scale));
+                const QRectF frame =
+                    geometry.frameRect.translated(geometry.windowGeometry.topLeft());
+                require(native.contains(frame),
+                        "native rounding must not clip any side of the moving border");
+            }
+        }
+    }
+    require(!recording::screenRecordingAreaWindowGeometry({}, 1.25).windowGeometry.isValid(),
+            "an invalid viewport must not produce an area window");
+}
+
+void followGuidePlacesTheWholeBorderAtDisplayEdges() {
+    const QRectF bounds(-1200, -200, 600, 400);
+    for (const qreal scale : {1.0, 1.25, 1.5, 2.0}) {
+        const auto metrics = recording::screenRecordingAreaFrameMetrics(scale);
+        const qreal inset = (metrics.borderWidth + metrics.paddingWidth) * scale;
+        const auto place = [&](const QRectF& crop) {
+            recording::ScreenRecordingFollowGuideMotion guide(bounds.center(), false);
+            guide.setCrop(crop, bounds, scale);
+            const QRectF interior = bounds.adjusted(inset, inset, -inset, -inset);
+            require(guide.viewport().size() == crop.size().boundedTo(interior.size()) &&
+                        interior.contains(guide.viewport()) && !guide.isMoving(),
+                    "all four painted edges fit immediately with smoothing off");
+            return guide.viewport();
+        };
+        for (const bool right : {false, true}) {
+            for (const bool bottom : {false, true}) {
+                const QRectF crop(right ? bounds.right() - 320 : bounds.left(),
+                                  bottom ? bounds.bottom() - 240 : bounds.top(), 320, 240);
+                require(place(crop) ==
+                            crop.translated(right ? -inset : inset, bottom ? -inset : inset),
+                        "each corner translates by the existing border and padding");
+            }
+        }
+        require(place(bounds) == bounds.adjusted(inset, inset, -inset, -inset),
+                "a display-sized guide paints all four border strips within the display");
+        const QRectF wide(bounds.left(), -100, bounds.width(), 50);
+        require(place(wide) == wide.adjusted(inset, 0, -inset, 0),
+                "horizontal overflow leaves the vertical position and extent intact");
+        const QRectF interior(-920.5, -24.25, 100.5, 40.25);
+        require(place(interior) == interior,
+                "an interior border preserves fractional crop geometry");
+    }
+}
+
+void followGuideEasesFromItsDisplayedPosition() {
+    using namespace std::chrono_literals;
+    const QRectF bounds(-200, -400, 1400, 1800);
+    const QRectF initial(120, 160, 320, 240);
+    recording::ScreenRecordingFollowGuideMotion guide(initial.topLeft(), true);
+    guide.setCrop(initial.translated(128, 64), bounds, 1);
+    require(guide.viewport() == initial, "retargeting starts at the displayed position");
+    guide.advance(32ms);
+    require(guide.viewport() == initial.translated(64, 32), "one half-life halves the distance");
+    guide.setCrop(initial, bounds, 1);
+    guide.advance(0ms);
+    require(guide.viewport() == initial.translated(64, 32),
+            "a reversal preserves its starting point");
+    guide.advance(1s);
+    require(guide.viewport() == initial.translated(32, 16), "a delayed tick is bounded");
+    for (int i = 0; i < 16; ++i)
+        guide.advance(32ms);
+    require(guide.viewport() == initial && !guide.isMoving(),
+            "a settled guide reaches its crop exactly");
 }
 
 void physicalSelectionMapsToItsLogicalSubregion() {
@@ -333,7 +432,7 @@ void recordingBorderSidesMeetAtEveryPaddedCorner() {
     const auto geometry =
         recording::screenRecordingAreaFrameGeometry(QRectF(100, 80, 641, 359), 1.0);
     const auto border = recording::screenRecordingAreaBorderGeometry(
-        geometry.frameRect, geometry.selectionRect, geometry.paddingWidth);
+        geometry.frameRect, geometry.selectionRect, geometry.paddingWidth, 1.0);
 
     require(qAbs(border.left.top() - geometry.frameRect.top()) < 0.0001 &&
                 qAbs(border.left.bottom() - geometry.frameRect.bottom()) < 0.0001 &&
@@ -449,11 +548,21 @@ void minimumRegionsAndCrossingEdges() {
 int main(int argc, char** argv) {
     QGuiApplication application(argc, argv);
     minimumRegionsAndCrossingEdges();
+    areaWindowPansWithoutResizingOrClipping();
+    followGuidePlacesTheWholeBorderAtDisplayEdges();
+    followGuideEasesFromItsDisplayedPosition();
     observedNativeGeometryFollowsDisplaysWithoutRescalingPhysicalCoordinates();
     physicalSelectionMapsToItsLogicalSubregion();
-    recordingFrameStaysOutsideTheSelection(1.0);
-    recordingFrameStaysOutsideTheSelection(1.5);
-    recordingFrameStaysOutsideTheSelection(2.0);
+    recordingFrameStaysOutsideTheSelection(1.0, 2);
+#ifdef Q_OS_WIN
+    recordingFrameStaysOutsideTheSelection(1.25, 3);
+    recordingFrameStaysOutsideTheSelection(1.5, 3);
+    recordingFrameStaysOutsideTheSelection(1.75, 4);
+    recordingFrameStaysOutsideTheSelection(2.0, 4);
+#else
+    recordingFrameStaysOutsideTheSelection(1.25, 2);
+    recordingFrameStaysOutsideTheSelection(2.0, 2);
+#endif
     toolbarUsesBottomRightThenTopRight();
     toolbarRemainsInsideTheAvailableScreen();
     toolbarChoosesItsVerticalAnchorAfterHorizontalClamping();

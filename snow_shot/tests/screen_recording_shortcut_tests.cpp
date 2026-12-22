@@ -1,4 +1,5 @@
 #include "close_release_native_test_support.h"
+#include "physical_key_test_support.h"
 #include "snow_shot/presentation/screenrecordingareawindow.h"
 #include "snow_shot/presentation/screenrecordingshortcutcontroller.h"
 #include "snow_shot/presentation/screenrecordingtoolbarwindow.h"
@@ -8,9 +9,9 @@
 #include "snow_shot/presentation/screenshottoolbarlayoutmodel.h"
 #include "snow_shot/storage/applicationstorage.h"
 #include "snow_shot/storage/settingsadapters.h"
-#include "snow_shot/shortcuts/shortcutdisplayservice.h"
-#include "snow_draw_engine_qt/snow_canvas_widget.h"
-#include "snow_draw_engine_qt/snow_canvas_runtime.h"
+#include "snow_shot/presentation/shortcutdisplaytext.h"
+#include "snow_draw_qt/snow_canvas_widget.h"
+#include "snow_draw_qt/snow_canvas_runtime.h"
 #include "../src/presentation/recording/screenrecordingselection.h"
 #include "widgets/button.h"
 #include "widgets/checkbox.h"
@@ -102,18 +103,10 @@ void require(bool condition, const char* message) {
     }
 }
 
-QKeyEvent keyEvent(QEvent::Type type, Qt::Key key, Qt::KeyboardModifiers modifiers = Qt::NoModifier,
-                   bool autoRepeat = false) {
-#ifdef Q_OS_MACOS
-    // Cocoa identifies physical shortcuts by the native virtual key, including
-    // key code zero (A). Synthetic events must carry the same identity.
-    const auto identity = snow_shot::shortcuts::effectiveIdentity(
-        {QKeySequence(key).toString(QKeySequence::PortableText)});
-    const quint32 nativeKey = identity.physicalKey.value_or(0);
-    return QKeyEvent(type, key, modifiers, nativeKey, nativeKey, 0, QString(), autoRepeat);
-#else
-    return QKeyEvent(type, key, modifiers, QString(), autoRepeat);
-#endif
+PhysicalKeyEvent keyEvent(QEvent::Type type, Qt::Key key,
+                          Qt::KeyboardModifiers modifiers = Qt::NoModifier,
+                          bool autoRepeat = false) {
+    return PhysicalKeyEvent(type, key, modifiers, QString(), autoRepeat);
 }
 
 void press(QWidget& receiver, Qt::Key key, Qt::KeyboardModifiers modifiers = Qt::NoModifier,
@@ -161,6 +154,7 @@ void nativeRecordingWindowPoliciesSurviveInputAndVisibilityChanges() {
     ScreenRecordingAreaWindow area;
     ScreenRecordingToolbarWindow toolbar;
     area.setRecordingRegion(QRect(40, 40, 321, 239));
+    area.setWebcamOverlay(QRectF(20, 20, 100, 100), area.recordingRegion().size());
     toolbar.setTransientOwnerWindow(&area);
     toolbar.placeForRecordingRegion(area.recordingRegion());
     for (int iteration = 0; iteration < 2; ++iteration) {
@@ -171,6 +165,15 @@ void nativeRecordingWindowPoliciesSurviveInputAndVisibilityChanges() {
         NSWindow* toolbarWindow = reinterpret_cast<NSView*>(toolbar.winId()).window;
         require(areaWindow && toolbarWindow && toolbarWindow.level > areaWindow.level,
                 "the native recording toolbar must remain above its drawing area");
+        QWidget* webcamTools =
+            area.findChild<QWidget*>(QStringLiteral("screenRecordingWebcamOrientationToolbar"));
+        require(webcamTools, "the webcam preview must have an orientation toolbar");
+        for (QWidget* control :
+             {static_cast<QWidget*>(&toolbar), toolbar.autoHideControlWindow(), webcamTools}) {
+            NSWindow* window = reinterpret_cast<NSView*>(control->winId()).window;
+            require(window && !(window.styleMask & NSWindowStyleMaskResizable),
+                    "recording toolbar edges must not offer native window resizing");
+        }
         const auto spaces = NSWindowCollectionBehaviorCanJoinAllSpaces |
                             NSWindowCollectionBehaviorFullScreenAuxiliary;
         require((areaWindow.collectionBehavior & spaces) == spaces &&
@@ -300,11 +303,10 @@ void recordingSelectionEditsAnnotationsAndPreservesPassThrough() {
         area.setDrawingBlocked(false);
         require(canvas.interactionEnabled(), "selection must resume after busy operations");
         select->click();
-        require(palette.activeTool() == ScreenshotToolPalette::Tool::Select &&
-                    canvas.interactionEnabled() &&
-                    area.inputMode() == ScreenRecordingAreaWindow::InputMode::Drawing &&
-                    !palette.recordingExportSettingsVisible(),
-                "clicking active Select must preserve annotation selection");
+        require(!palette.activeTool().has_value() && !canvas.interactionEnabled() &&
+                    area.inputMode() == ScreenRecordingAreaWindow::InputMode::RegionEditing &&
+                    palette.recordingExportSettingsVisible(),
+                "clicking active Select must restore Export settings and region editing");
         select->click();
         settings->click();
         require(!palette.activeTool().has_value() && palette.recordingExportSettingsVisible() &&
@@ -322,10 +324,18 @@ void recordingSelectionEditsAnnotationsAndPreservesPassThrough() {
                     palette.activeTool() == ScreenshotToolPalette::Tool::Shape,
                 "drawing shortcut must activate its tool");
         require(palette.activateDrawingShortcut(QStringLiteral("shape")) &&
-                    palette.activeTool() == ScreenshotToolPalette::Tool::Select &&
-                    !palette.recordingExportSettingsVisible() && canvas.interactionEnabled() &&
-                    area.inputMode() == ScreenRecordingAreaWindow::InputMode::Drawing,
-                "repeating a drawing shortcut must return to annotation selection");
+                    !palette.activeTool().has_value() && palette.recordingExportSettingsVisible() &&
+                    !canvas.interactionEnabled() &&
+                    area.inputMode() == ScreenRecordingAreaWindow::InputMode::RegionEditing,
+                "repeating a drawing shortcut must restore Export settings and region editing");
+        require(palette.activateToolShortcut(ScreenshotToolPalette::Tool::Select) &&
+                    canvas.interactionEnabled() && !palette.recordingExportSettingsVisible(),
+                "Select shortcut must resume annotation interaction");
+        require(palette.activateToolShortcut(ScreenshotToolPalette::Tool::Select) &&
+                    !palette.activeTool().has_value() && !canvas.interactionEnabled() &&
+                    palette.recordingExportSettingsVisible() &&
+                    area.inputMode() == ScreenRecordingAreaWindow::InputMode::RegionEditing,
+                "repeating the Select shortcut must restore Export settings");
         settings->click();
         settings->click();
         require(palette.recordingExportSettingsVisible(),
@@ -413,8 +423,7 @@ void recordingSelectionEditsAnnotationsAndPreservesPassThrough() {
 void recordingControlShortcutsFollowButtonsAndSettings() {
     const snow_shot::storage::ScreenRecordingShortcutSettings settings;
     const auto defaults = settings.allShortcuts();
-    require(defaults.size() == 4 &&
-                snow_shot::shortcuts::portableTextList(defaults.value(QStringLiteral("export"))) ==
+    require(snow_shot::shortcuts::portableTextList(defaults.value(QStringLiteral("export"))) ==
                     QStringList{QStringLiteral("Ctrl+E")} &&
                 snow_shot::shortcuts::portableTextList(defaults.value(
                     QStringLiteral("toggle_recording"))) == QStringList{QStringLiteral("Ctrl+S")} &&
@@ -537,7 +546,7 @@ void recordingControlShortcutsFollowButtonsAndSettings() {
         return static_cast<adqt::widgets::AdButton*>(nullptr);
     };
     auto* exportButton = findButton(QStringLiteral("Stop recording"));
-    const QString originalExportDisplay = snow_shot::shortcuts::formatShortcutDisplayText(
+    const QString originalExportDisplay = snow_shot::presentation::formatShortcutDisplayText(
         snow_shot::shortcuts::bindingFromPortableText(QStringLiteral("Ctrl+E")));
     require(exportButton != nullptr && exportButton->toolTip().contains(originalExportDisplay),
             "export tooltip must show its configured shortcut");
@@ -620,23 +629,22 @@ void recordingModalsBlockSessionShortcuts() {
     require(shapes == 1 && starts == 1 && closes == 1,
             "recording modal fixture shortcuts must activate before the modal opens");
 
-    adqt::widgets::AdModal modal(&area);
-    snow_shot::presentation::configureScreenRecordingModal(modal, &area);
+    auto* modal = snow_shot::presentation::createScreenRecordingModal(&area, &area);
     auto* button = new adqt::widgets::AdButton;
-    modal.setContentWidget(button);
-    modal.setInitialFocusWidget(button);
-    modal.open();
+    modal->setContentWidget(button);
+    modal->setInitialFocusWidget(button);
+    modal->open();
     QCoreApplication::processEvents();
-    require(modal.isOpen() && button->isVisible() &&
+    require(modal->isOpen() && button->isVisible() &&
                 !snow_shot::presentation::WindowShortcutManager::focusAcceptsTextInput(button),
             "recording modal must present a noneditable shortcut receiver");
     for (QWidget* receiver : {static_cast<QWidget*>(button), static_cast<QWidget*>(&area),
                               static_cast<QWidget*>(&toolbar)}) {
         pressCommands(*receiver);
-        require(shapes == 1 && starts == 1 && closes == 1 && modal.isOpen(),
+        require(shapes == 1 && starts == 1 && closes == 1 && modal->isOpen(),
                 "recording modals must block drawing and recording controls from every surface");
     }
-    modal.close();
+    modal->close();
     QCoreApplication::processEvents();
     focus(area);
     pressCommands(area);
@@ -644,7 +652,7 @@ void recordingModalsBlockSessionShortcuts() {
             "drawing and recording shortcuts must resume after closing the recording modal");
 }
 
-void recordingKeyboardOptionsOwnKeyboardInput() {
+void recordingOptionPopoversOwnKeyboardInput() {
     namespace storage = snow_shot::storage;
     const storage::DrawingShortcutSettings drawing;
     const storage::ScreenRecordingShortcutSettings recording;
@@ -680,36 +688,70 @@ void recordingKeyboardOptionsOwnKeyboardInput() {
                      [&] { ++closes; });
     area.show();
     toolbar.show();
-    auto* trigger =
-        palette->findChild<adqt::widgets::AdButton*>(QStringLiteral("screenRecordingShowKeyboard"));
-    require(trigger && palette->recordingKeyboardPopover(), "keyboard options trigger exists");
-    focus(*trigger);
-    press(*trigger, Qt::Key_Down);
-    auto* popup = palette->recordingKeyboardPopover();
-    require(popup->isVisible() && popup->contentWidget() && shapes == 0,
-            "Down on the keyboard trigger must open its options before the drawing shortcut");
-    auto* number = popup->contentWidget()->findChild<adqt::widgets::AdCheckbox*>(
-        QStringLiteral("screenRecordingRecordNumberKeys"));
-    require(number && number->isChecked(), "number keys are initially included");
-    focus(*number);
-    press(*number, Qt::Key_Space);
-    require(!number->isChecked() && !palette->recordingRecordNumberKeys() && shapes == 0 &&
-                popup->isVisible(),
-            "Space must edit the checkbox without activating the drawing shortcut");
-    press(*number, Qt::Key_F8);
-    require(starts == 0 && popup->isVisible(),
-            "recording commands must remain suppressed while editing keyboard options");
-    auto escape = keyEvent(QEvent::KeyPress, Qt::Key_Escape);
-    QCoreApplication::sendEvent(number, &escape);
-    require(!popup->isVisible() && closes == 0, "Escape must dismiss only the keyboard popover");
-    auto escapeRelease = keyEvent(QEvent::KeyRelease, Qt::Key_Escape);
-    QCoreApplication::sendEvent(trigger, &escapeRelease);
-    require(closes == 0, "dismissing options must not arm the close-on-release shortcut");
-    focus(*trigger);
-    press(*trigger, Qt::Key_Down, Qt::AltModifier);
-    require(popup->isVisible() && popup->contentWidget() && starts == 0,
-            "Alt+Down on the keyboard trigger must open its options before the recording shortcut");
-    popup->hide();
+    const auto verifyPopover = [&](adqt::widgets::AdPopover* popup, const QString& optionName) {
+        require(popup && popup->sourceWidget(), "recording options trigger exists");
+        auto* trigger = popup->sourceWidget();
+        focus(*trigger);
+        press(*trigger, Qt::Key_Down);
+        QCoreApplication::processEvents();
+        require(popup->isVisible() && popup->contentWidget() && shapes == 0,
+                "Down opens recording options before the drawing shortcut");
+        auto* option = popup->contentWidget()->findChild<adqt::widgets::AdCheckbox*>(optionName);
+        require(option && option->isChecked() && QApplication::focusWidget() == option,
+                "Down focuses the first checked recording option");
+        press(*option, Qt::Key_Space);
+        require(!option->isChecked() && shapes == 0 && popup->isVisible(),
+                "Space must edit the checkbox without activating the drawing shortcut");
+        press(*option, Qt::Key_F8);
+        require(starts == 0 && popup->isVisible(),
+                "recording commands must remain suppressed while editing popover options");
+        auto escape = keyEvent(QEvent::KeyPress, Qt::Key_Escape);
+        QCoreApplication::sendEvent(option, &escape);
+        QCoreApplication::processEvents();
+        require(!popup->isVisible() && closes == 0, "Escape dismisses only the popover");
+        require(QApplication::focusWidget() == trigger,
+                "Escape restores focus to the popover's trigger");
+        auto escapeRelease = keyEvent(QEvent::KeyRelease, Qt::Key_Escape);
+        QCoreApplication::sendEvent(trigger, &escapeRelease);
+        require(closes == 0, "dismissing options must not arm the close-on-release shortcut");
+        focus(*trigger);
+        press(*trigger, Qt::Key_Down, Qt::AltModifier);
+        require(popup->isVisible() && popup->contentWidget() && starts == 0,
+                "Alt+Down opens recording options before the recording shortcut");
+        option = popup->contentWidget()->findChild<adqt::widgets::AdCheckbox*>(optionName);
+        require(option && !option->isChecked(), "reopening restores the changed option");
+
+        // Simulate clicking another focusable button without activating its command.
+        auto* otherPopup = popup == palette->recordingKeyboardPopover()
+                               ? palette->recordingFollowMousePopover()
+                               : palette->recordingKeyboardPopover();
+        auto* outside = qobject_cast<adqt::widgets::AdButton*>(otherPopup->sourceWidget());
+        require(outside, "the adjacent popover has a focusable trigger button");
+        const QPoint local = outside->rect().center();
+        QMouseEvent outsidePress(
+            QEvent::MouseButtonPress, local, outside->mapTo(outside->window(), local),
+            outside->mapToGlobal(local), Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+        QCoreApplication::sendEvent(outside, &outsidePress);
+        outside->setDown(false);
+        // Qt does not assign click focus for a synthetic press.
+        focus(*outside);
+        require(!popup->isVisible() && QApplication::focusWidget() == outside,
+                "outside press closes the popover and leaves focus on the clicked control");
+    };
+    verifyPopover(palette->recordingKeyboardPopover(),
+                  QStringLiteral("screenRecordingRecordNumberKeys"));
+    require(!palette->recordingRecordNumberKeys(), "Space updates the keystroke option");
+    verifyPopover(palette->recordingFollowMousePopover(),
+                  QStringLiteral("screenRecordingFollowMouseSmoothMovement"));
+    require(!palette->recordingFollowMouseEnabled(), "editing options leaves Follow mouse off");
+    auto* follow = palette->recordingFollowMousePopover()->sourceWidget();
+    focus(*follow);
+    press(*follow, Qt::Key_Space);
+    require(palette->recordingFollowMouseEnabled() && shapes == 0,
+            "Space on the Follow mouse button toggles it without drawing");
+    press(*follow, Qt::Key_Space);
+    require(!palette->recordingFollowMouseEnabled() && shapes == 0,
+            "Space on the Follow mouse button can turn it off again");
     focus(area);
     press(area, Qt::Key_F8);
     press(area, Qt::Key_Escape);
@@ -862,6 +904,9 @@ void autoHiddenRecordingToolbarRetainsAreaShortcuts() {
         press(*receiver, Qt::Key_F8);
         require(resumes == beforeResumes + 1 && !toolbar.isVisible(),
                 "recording resume must remain available from both area surfaces while auto-hidden");
+        // This fixture has no controller to publish the resumed state. Do so
+        // before the next focus() drains the queued auto-hide reconciliation.
+        palette->setRecordingState(ScreenshotToolPalette::RecordingState::Recording);
         const int beforeCloses = closes;
         press(*receiver, Qt::Key_F9);
         require(closes == beforeCloses + 1,
@@ -925,13 +970,12 @@ void hiddenRecordingToolsRetainShortcuts() {
                     palette->stylePanel()->isVisible(),
                 "hidden recording tool hotkey activates once from each recording surface");
         press(*receiver, Qt::Key_F6);
-        require(
-            shapes == before + 1 && palette->activeTool() == ScreenshotToolPalette::Tool::Select &&
-                area.canvas()->canvasTool() == SnowCanvasTool::Select &&
-                area.canvas()->interactionEnabled() &&
-                area.inputMode() == ScreenRecordingAreaWindow::InputMode::Drawing &&
-                !palette->recordingExportSettingsVisible(),
-            "hidden recording hotkeys return to selection without repeating the drawing command");
+        require(shapes == before + 1 && !palette->activeTool().has_value() &&
+                    !area.canvas()->interactionEnabled() &&
+                    area.inputMode() == ScreenRecordingAreaWindow::InputMode::RegionEditing &&
+                    palette->recordingExportSettingsVisible(),
+                "hidden recording hotkeys restore Export settings without repeating the drawing "
+                "command");
         require(settings.layout(kind) == savedLayout,
                 "recording hotkeys do not alter the saved hidden layout");
         for (auto* button : palette->mainPanel()->findChildren<adqt::widgets::AdButton*>()) {
@@ -1055,6 +1099,49 @@ void hiddenRecordingToolsRetainShortcuts() {
     press(area, Qt::Key_F7);
     require(shapes == before + 1,
             "hiding the recording window preserves shortcut scope restrictions");
+}
+
+void recordingAnnotationShortcutFollowsBothWindows() {
+    ScreenRecordingAreaWindow area;
+    ScreenRecordingToolbarWindow toolbar;
+    area.setRecordingRegion(
+        ScreenshotGeometryMapper::physicalRectForScreen(*QGuiApplication::primaryScreen())
+            .adjusted(20, 20, -20, -20));
+    ScreenRecordingShortcutController controller(area, toolbar);
+    auto* palette = toolbar.palette();
+    auto* canvas = area.canvas();
+    int shapes = 0;
+    QObject::connect(palette, &ScreenshotToolPalette::shapeRequested, &area, [&] {
+        ++shapes;
+        static_cast<void>(canvas->setCanvasTool(SnowCanvasTool::Shape));
+        area.setInputMode(ScreenRecordingAreaWindow::InputMode::Drawing);
+    });
+    area.show();
+    toolbar.show();
+    require(palette->activateToolShortcut(ScreenshotToolPalette::Tool::Shape) && shapes == 1,
+            "activate Shape on the recording canvas");
+
+    const snow_shot::storage::DrawingShortcutSettings drawing;
+    const QString cycleId = QStringLiteral("cycle_annotation_tool_options");
+    const auto savedCycle = drawing.shortcuts(cycleId);
+    const auto shape = [&] { return palette->creationStyleDefaults().rectangle.shape; };
+    const auto originalShape = shape();
+    press(*canvas, Qt::Key_Tab);
+    const auto cycledShape = shape();
+    require(cycledShape != originalShape && shapes == 1,
+            "Tab cycles recording Shape without reactivating the tool");
+    require(drawing.setShortcuts(cycleId, {QStringLiteral("F12")}),
+            "configure the annotation option shortcut");
+    press(*canvas, Qt::Key_Tab);
+    require(shape() == cycledShape, "remapping removes Tab immediately");
+    press(toolbar, Qt::Key_F12);
+    const auto remappedShape = shape();
+    require(remappedShape != cycledShape && shapes == 1,
+            "the new key cycles options from the recording toolbar");
+    area.setDrawingBlocked(true);
+    press(toolbar, Qt::Key_F12);
+    require(shape() == remappedShape, "blocked recording input cannot cycle options");
+    require(drawing.setShortcuts(cycleId, savedCycle), "restore the annotation option shortcut");
 }
 
 void recordingShortcutsFollowBothWindowsAndConfiguredKeys() {
@@ -1202,10 +1289,10 @@ void recordingShortcutsFollowBothWindowsAndConfiguredKeys() {
     press(toolbar, Qt::Key_F10, Qt::NoModifier, true);
     require(shapes == before, "held drawing keys must not repeatedly activate tools");
     press(toolbar, Qt::Key_F10);
-    require(shapes == before && palette->activeTool() == ScreenshotToolPalette::Tool::Select &&
-                !palette->recordingExportSettingsVisible() &&
-                area.inputMode() == ScreenRecordingAreaWindow::InputMode::Drawing,
-            "repeating a recording tool shortcut must return to selection like a button click");
+    require(shapes == before && !palette->activeTool().has_value() &&
+                palette->recordingExportSettingsVisible() &&
+                area.inputMode() == ScreenRecordingAreaWindow::InputMode::RegionEditing,
+            "repeating a recording tool shortcut must restore Export settings like a button click");
 
     area.setDrawingBlocked(true);
     press(toolbar, Qt::Key_F10);
@@ -1231,9 +1318,10 @@ void recordingShortcutsFollowBothWindowsAndConfiguredKeys() {
     require(shapes == ++before && palette->activeTool() == ScreenshotToolPalette::Tool::Shape,
             "read-only text controls must allow drawing tool activation");
     press(editor, Qt::Key_F10);
-    require(shapes == before && !palette->recordingExportSettingsVisible() &&
-                palette->activeTool() == ScreenshotToolPalette::Tool::Select,
-            "read-only text controls must allow the active-tool shortcut to return to selection");
+    require(
+        shapes == before && palette->recordingExportSettingsVisible() &&
+            !palette->activeTool().has_value(),
+        "read-only text controls must allow the active-tool shortcut to restore Export settings");
     editor.hide();
     focus(toolbar);
 
@@ -1297,13 +1385,14 @@ void recordingAreaHistoryShortcuts() {
     int next = 0;
     bool eligible = true;
     ScreenRecordingShortcutController shortcuts(area, toolbar);
-    shortcuts.setAreaHistoryActions([&] { return eligible; },
-                                    [&](bool backwards) {
-                                        if (backwards)
-                                            ++previous;
-                                        else
-                                            ++next;
-                                    });
+    shortcuts.setAreaActions([&] { return eligible; },
+                             [&](bool backwards) {
+                                 if (backwards)
+                                     ++previous;
+                                 else
+                                     ++next;
+                             },
+                             {});
     auto* palette = toolbar.palette();
     auto* settings = palette->findChild<adqt::widgets::AdButton*>(
         QStringLiteral("screenRecordingExportSettings"));
@@ -1455,8 +1544,14 @@ int main(int argc, char* argv[]) {
         storage.shutdown();
         return 0;
     }
+    if (app.arguments().contains(QStringLiteral("--selection-tools-only"))) {
+        recordingSelectionEditsAnnotationsAndPreservesPassThrough();
+        recordingAnnotationShortcutFollowsBothWindows();
+        storage.shutdown();
+        return 0;
+    }
     if (app.arguments().contains(QStringLiteral("--keyboard-options-only"))) {
-        recordingKeyboardOptionsOwnKeyboardInput();
+        recordingOptionPopoversOwnKeyboardInput();
         storage.shutdown();
         return 0;
     }
@@ -1509,9 +1604,10 @@ int main(int argc, char* argv[]) {
     recordingToolbarTakesFocusWhenOpenedOrStarted();
     recordingToolbarKeepsFocusAfterEditingAndSurfaceRestoration();
     recordingSelectionEditsAnnotationsAndPreservesPassThrough();
+    recordingAnnotationShortcutFollowsBothWindows();
     recordingControlShortcutsFollowButtonsAndSettings();
     recordingModalsBlockSessionShortcuts();
-    recordingKeyboardOptionsOwnKeyboardInput();
+    recordingOptionPopoversOwnKeyboardInput();
     recordingShortcutsFollowBothWindowsAndConfiguredKeys();
     autoHiddenRecordingToolbarRetainsAreaShortcuts();
     storage.shutdown();

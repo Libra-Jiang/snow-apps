@@ -12,6 +12,7 @@ class ScreenshotInteractionState;
 class ScreenshotOverlayInputHandler;
 
 namespace snow_shot::presentation {
+struct GlobalMouseDragKeys;
 class WindowShortcutManager;
 enum class GlobalShortcutAction;
 } // namespace snow_shot::presentation
@@ -26,11 +27,13 @@ class ScreenshotOverlayShortcutController final : public QObject {
     ~ScreenshotOverlayShortcutController() override;
 
     void reloadConfiguredShortcuts();
-    // Returns true for mapped actions even when capture readiness or local eligibility rejects
-    // them.
+    void reconcileExternalDragHolds(QWidget* canvas,
+                                    const snow_shot::presentation::GlobalMouseDragKeys& keys);
+    // Mapped actions are consumed by default. Callers with a fallback can require activation.
     [[nodiscard]] bool
     handleGlobalScreenshotShortcut(snow_shot::presentation::GlobalShortcutAction action,
-                                   bool captureReady);
+                                   bool captureReady, bool requireActivation = false,
+                                   const std::function<bool(const QString&)>& dispatch = {});
 
   private:
     struct Impl;

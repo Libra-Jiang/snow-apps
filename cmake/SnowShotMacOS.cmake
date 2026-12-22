@@ -1,3 +1,4 @@
+snow_embed_sparkle(snow_shot snow_shot.app SnowShot)
 # The Rust static archive does not propagate Cargo's native link metadata to CMake.
 find_package(PkgConfig REQUIRED)
 set(_snow_saved_pkg_config_path "$ENV{PKG_CONFIG_PATH}")
@@ -55,7 +56,7 @@ set_target_properties(snow_shot PROPERTIES
     INSTALL_RPATH "@executable_path/../Frameworks"
     INSTALL_RPATH_USE_LINK_PATH TRUE)
 
-foreach(_snow_bundle_language IN ITEMS en zh-Hans zh-Hant)
+foreach(_snow_bundle_language IN ITEMS en zh-Hans zh-Hant ru)
     set(_snow_bundle_strings
         "${CMAKE_CURRENT_LIST_DIR}/../snow_shot/packaging/macos/${_snow_bundle_language}.lproj/InfoPlist.strings")
     set_source_files_properties("${_snow_bundle_strings}" PROPERTIES
@@ -77,10 +78,34 @@ add_custom_command(
         "${CMAKE_CURRENT_LIST_DIR}/GenerateMacOSIcon.cmake"
     COMMENT "Generating the Snow Shot macOS application icon"
     VERBATIM)
-set_source_files_properties("${_snow_macos_icon}" PROPERTIES
+set(_snow_macos_icons "${_snow_macos_icon}")
+# Icon Composer adds system-rendered appearances. Keep the full-size ICNS for
+# older macOS releases and for builds using only the Command Line Tools.
+execute_process(COMMAND xcrun --find actool
+    OUTPUT_VARIABLE _snow_actool OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET)
+execute_process(COMMAND xcrun --sdk macosx --show-sdk-version
+    OUTPUT_VARIABLE _snow_sdk_version OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET)
+set(SNOW_SHOT_ICON_PLIST_ENTRY "")
+if(_snow_actool AND _snow_sdk_version VERSION_GREATER_EQUAL 26)
+    set(_snow_icon_source "${CMAKE_CURRENT_SOURCE_DIR}/packaging/macos/snow-shot.icon")
+    set(_snow_catalog_dir "${CMAKE_CURRENT_BINARY_DIR}/macos/catalog")
+    add_custom_command(
+        OUTPUT "${_snow_catalog_dir}/Assets.car"
+        COMMAND "${CMAKE_COMMAND}" -E make_directory "${_snow_catalog_dir}"
+        COMMAND "${_snow_actool}" --compile "${_snow_catalog_dir}" --platform macosx
+            --minimum-deployment-target "${CMAKE_OSX_DEPLOYMENT_TARGET}"
+            --app-icon snow-shot --output-partial-info-plist "${_snow_catalog_dir}/icon.plist"
+            "${_snow_icon_source}"
+        DEPENDS "${_snow_icon_source}/icon.json" "${_snow_icon_source}/Assets/SnowShot.svg"
+        COMMENT "Compiling Snow Shot macOS icon appearances"
+        VERBATIM)
+    list(APPEND _snow_macos_icons "${_snow_catalog_dir}/Assets.car")
+    set(SNOW_SHOT_ICON_PLIST_ENTRY "<key>CFBundleIconName</key><string>snow-shot</string>")
+endif()
+set_source_files_properties(${_snow_macos_icons} PROPERTIES
     GENERATED TRUE
     MACOSX_PACKAGE_LOCATION Resources)
-target_sources(snow_shot PRIVATE "${_snow_macos_icon}")
+target_sources(snow_shot PRIVATE ${_snow_macos_icons})
 if(TARGET snow_shot_image_codec_backend)
     set_target_properties(snow_shot_image_codec_backend PROPERTIES
         INSTALL_RPATH "@loader_path" INSTALL_RPATH_USE_LINK_PATH TRUE)
@@ -187,9 +212,27 @@ else()
     set(SNOW_MACDEPLOYQT "")
 endif()
 set(SNOW_MACOS_CODESIGN_IDENTITY "-" CACHE STRING
-    "Code-signing certificate name or SHA-1; AUTO provisions the local development identity; '-' uses ad-hoc signing")
+    "PROJECT requires the persistent release certificate; AUTO provisions a development identity; '-' uses ad-hoc signing")
 if(SNOW_MACOS_CODESIGN_IDENTITY STREQUAL "")
-    message(FATAL_ERROR "SNOW_MACOS_CODESIGN_IDENTITY must be AUTO, a certificate identity, or '-'")
+    message(FATAL_ERROR "SNOW_MACOS_CODESIGN_IDENTITY must be PROJECT, AUTO, a certificate identity, or '-'")
+elseif(SNOW_MACOS_CODESIGN_IDENTITY STREQUAL "PROJECT" OR SNOW_APPS_PACKAGE_SNOW_SHOT)
+    execute_process(
+        COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_LIST_DIR}/../scripts/snow-shot-macos-signing.py" identity
+        RESULT_VARIABLE _snow_release_identity_result
+        OUTPUT_VARIABLE _snow_release_identity
+        ERROR_VARIABLE _snow_release_identity_error
+        OUTPUT_STRIP_TRAILING_WHITESPACE)
+    if(NOT _snow_release_identity_result EQUAL 0)
+        message(FATAL_ERROR "Project release signing identity unavailable: ${_snow_release_identity_error}")
+    endif()
+    if(NOT SNOW_MACOS_CODESIGN_IDENTITY STREQUAL "PROJECT" AND
+       NOT SNOW_MACOS_CODESIGN_IDENTITY STREQUAL "${_snow_release_identity}")
+        message(FATAL_ERROR "Distributable DMGs must use the project release signing identity")
+    endif()
+    set(SNOW_MACOS_CODESIGN_IDENTITY "${_snow_release_identity}")
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
+        "${CMAKE_CURRENT_LIST_DIR}/../snow_shot/packaging/macos/release-signing.pem"
+        "${CMAKE_CURRENT_LIST_DIR}/../scripts/install-snow-shot-macos.sh")
 elseif(SNOW_MACOS_CODESIGN_IDENTITY STREQUAL "AUTO")
     execute_process(
         COMMAND "${CMAKE_CURRENT_LIST_DIR}/../scripts/ensure-macos-codesign-identity.sh"

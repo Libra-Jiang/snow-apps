@@ -4,6 +4,10 @@
     <context>
         <name>ScreenshotQuickTextAnnotationToolbar</name>
         <message>
+            <source>Copy text</source>
+            <translation>Copy text</translation>
+        </message>
+        <message>
             <source>Highlight</source>
             <translation>Highlight</translation>
         </message>
@@ -63,8 +67,8 @@
             <translation>Add template</translation>
         </message>
         <message>
-            <source>Adjust filter intensity</source>
-            <translation>Adjust filter intensity</translation>
+            <source>Adjust mosaic intensity</source>
+            <translation>Adjust mosaic intensity</translation>
         </message>
         <message>
             <source>Adjust opacity</source>
@@ -115,6 +119,10 @@
             <translation>Angle stroke color %1</translation>
         </message>
         <message>
+            <source>Angle stroke width</source>
+            <translation>Angle stroke width</translation>
+        </message>
+        <message>
             <source>Angle stroke width %1</source>
             <translation>Angle stroke width %1</translation>
         </message>
@@ -125,6 +133,10 @@
         <message>
             <source>Angle unit</source>
             <translation>Angle unit</translation>
+        </message>
+        <message>
+            <source>Animate the recording area as it follows the cursor.</source>
+            <translation>Animate the recording area as it follows the cursor.</translation>
         </message>
         <message>
             <source>Animated recording formats do not contain audio</source>
@@ -175,32 +187,40 @@
             <translation>Arrow shaft type</translation>
         </message>
         <message>
+            <source>Arrow stroke width</source>
+            <translation>Arrow stroke width</translation>
+        </message>
+        <message>
             <source>Arrow width %1</source>
             <translation>Arrow width %1</translation>
         </message>
         <message>
-            <source>Arrowhead scale (scroll to adjust)</source>
-            <translation>Arrowhead scale (scroll to adjust)</translation>
+            <source>Arrowhead scale</source>
+            <translation>Arrowhead scale</translation>
         </message>
         <message>
             <source>Artist</source>
             <translation>Artist</translation>
         </message>
         <message>
-            <source>Auto filter</source>
-            <translation>Auto filter</translation>
+            <source>Auto mosaic</source>
+            <translation>Auto mosaic</translation>
         </message>
         <message>
             <source>Auto-scroll</source>
             <translation>Auto-scroll</translation>
         </message>
         <message>
-            <source>Auto-scroll interval (scroll to adjust; click to reset to 200 ms)</source>
-            <translation>Auto-scroll interval (scroll to adjust; click to reset to 200 ms)</translation>
+            <source>Auto-scroll interval</source>
+            <translation>Auto-scroll interval</translation>
         </message>
         <message>
             <source>Avatar</source>
             <translation>Avatar</translation>
+        </message>
+        <message>
+            <source>Background Blur</source>
+            <translation>Background Blur</translation>
         </message>
         <message>
             <source>Barcode recognition</source>
@@ -215,20 +235,8 @@
             <translation>Bold</translation>
         </message>
         <message>
-            <source>Bracket annotation</source>
-            <translation>Bracket annotation</translation>
-        </message>
-        <message>
-            <source>Bracket stroke color</source>
-            <translation>Bracket stroke color</translation>
-        </message>
-        <message>
-            <source>Bracket stroke color %1</source>
-            <translation>Bracket stroke color %1</translation>
-        </message>
-        <message>
-            <source>Bracket stroke width %1</source>
-            <translation>Bracket stroke width %1</translation>
+            <source>Bracket</source>
+            <translation>Bracket</translation>
         </message>
         <message>
             <source>Brightness</source>
@@ -251,16 +259,12 @@
             <translation>Brush eraser</translation>
         </message>
         <message>
+            <source>Brush eraser width</source>
+            <translation>Brush eraser width</translation>
+        </message>
+        <message>
             <source>Brush eraser width %1 (%2px)</source>
             <translation>Brush eraser width %1 (%2px)</translation>
-        </message>
-        <message>
-            <source>Brush filter</source>
-            <translation>Brush filter</translation>
-        </message>
-        <message>
-            <source>Brush filter width %1 (%2px)</source>
-            <translation>Brush filter width %1 (%2px)</translation>
         </message>
         <message>
             <source>Brush highlight</source>
@@ -275,8 +279,24 @@
             <translation>Brush highlight color %1</translation>
         </message>
         <message>
+            <source>Brush highlight width</source>
+            <translation>Brush highlight width</translation>
+        </message>
+        <message>
             <source>Brush highlight width %1 (%2px)</source>
             <translation>Brush highlight width %1 (%2px)</translation>
+        </message>
+        <message>
+            <source>Brush mosaic</source>
+            <translation>Brush mosaic</translation>
+        </message>
+        <message>
+            <source>Brush mosaic width</source>
+            <translation>Brush mosaic width</translation>
+        </message>
+        <message>
+            <source>Brush mosaic width %1 (%2px)</source>
+            <translation>Brush mosaic width %1 (%2px)</translation>
         </message>
         <message>
             <source>Cancel</source>
@@ -287,8 +307,8 @@
             <translation>Cancel screenshot</translation>
         </message>
         <message>
-            <source>Capture UI during scrolling screenshots</source>
-            <translation>Capture UI during scrolling screenshots</translation>
+            <source>Capture interface</source>
+            <translation>Capture interface</translation>
         </message>
         <message>
             <source>Cartoonist</source>
@@ -301,6 +321,10 @@
         <message>
             <source>Center vertically</source>
             <translation>Center vertically</translation>
+        </message>
+        <message>
+            <source>Check Mark</source>
+            <translation>Check Mark</translation>
         </message>
         <message>
             <source>Chinese numerals</source>
@@ -343,6 +367,10 @@
             <translation>Convert to Markdown</translation>
         </message>
         <message>
+            <source>Copy immediately after recognition</source>
+            <translation>Copy immediately after recognition</translation>
+        </message>
+        <message>
             <source>Copy recording</source>
             <translation>Copy recording</translation>
         </message>
@@ -355,8 +383,8 @@
             <translation>Copy to clipboard</translation>
         </message>
         <message>
-            <source>Corner radius (scroll to adjust)</source>
-            <translation>Corner radius (scroll to adjust)</translation>
+            <source>Corner radius</source>
+            <translation>Corner radius</translation>
         </message>
         <message>
             <source>Could not capture selected elements</source>
@@ -371,6 +399,10 @@
             <translation>Could not save the annotation template</translation>
         </message>
         <message>
+            <source>Cross</source>
+            <translation>Cross</translation>
+        </message>
+        <message>
             <source>Crosshatched fill</source>
             <translation>Crosshatched fill</translation>
         </message>
@@ -381,54 +413,6 @@
         <message>
             <source>Crosshatched text background</source>
             <translation>Crosshatched text background</translation>
-        </message>
-        <message>
-            <source>Current angle stroke width</source>
-            <translation>Current angle stroke width</translation>
-        </message>
-        <message>
-            <source>Current arrow width</source>
-            <translation>Current arrow width</translation>
-        </message>
-        <message>
-            <source>Current bracket stroke width</source>
-            <translation>Current bracket stroke width</translation>
-        </message>
-        <message>
-            <source>Current brush eraser width</source>
-            <translation>Current brush eraser width</translation>
-        </message>
-        <message>
-            <source>Current brush filter width</source>
-            <translation>Current brush filter width</translation>
-        </message>
-        <message>
-            <source>Current brush highlight width</source>
-            <translation>Current brush highlight width</translation>
-        </message>
-        <message>
-            <source>Current distance stroke width</source>
-            <translation>Current distance stroke width</translation>
-        </message>
-        <message>
-            <source>Current magnifier stroke width</source>
-            <translation>Current magnifier stroke width</translation>
-        </message>
-        <message>
-            <source>Current sequence number font size</source>
-            <translation>Current sequence number font size</translation>
-        </message>
-        <message>
-            <source>Current stroke width</source>
-            <translation>Current stroke width</translation>
-        </message>
-        <message>
-            <source>Current text font size</source>
-            <translation>Current text font size</translation>
-        </message>
-        <message>
-            <source>Current watermark font size</source>
-            <translation>Current watermark font size</translation>
         </message>
         <message>
             <source>Cursor data is unavailable for this screenshot</source>
@@ -459,6 +443,10 @@
             <translation>Decimal places</translation>
         </message>
         <message>
+            <source>Dedicated Models</source>
+            <translation>Dedicated Models</translation>
+        </message>
+        <message>
             <source>Dedicated model</source>
             <translation>Dedicated model</translation>
         </message>
@@ -469,10 +457,6 @@
         <message>
             <source>Degrees</source>
             <translation>Degrees</translation>
-        </message>
-        <message>
-            <source>Delay recording (scroll to adjust)</source>
-            <translation>Delay recording (scroll to adjust)</translation>
         </message>
         <message>
             <source>Delete</source>
@@ -515,12 +499,12 @@
             <translation>Distance stroke color %1</translation>
         </message>
         <message>
-            <source>Distance stroke width %1</source>
-            <translation>Distance stroke width %1</translation>
+            <source>Distance stroke width</source>
+            <translation>Distance stroke width</translation>
         </message>
         <message>
-            <source>Distance unit</source>
-            <translation>Distance unit</translation>
+            <source>Distance stroke width %1</source>
+            <translation>Distance stroke width %1</translation>
         </message>
         <message>
             <source>Distribute horizontally</source>
@@ -529,6 +513,14 @@
         <message>
             <source>Distribute vertically</source>
             <translation>Distribute vertically</translation>
+        </message>
+        <message>
+            <source>Document Recognition Model</source>
+            <translation>Document Recognition Model</translation>
+        </message>
+        <message>
+            <source>Document recognition</source>
+            <translation>Document recognition</translation>
         </message>
         <message>
             <source>Dotted arrow line</source>
@@ -631,8 +623,8 @@
             <translation>End arrowhead triangle outline</translation>
         </message>
         <message>
-            <source>Endpoint scale (scroll to adjust)</source>
-            <translation>Endpoint scale (scroll to adjust)</translation>
+            <source>Endpoint scale</source>
+            <translation>Endpoint scale</translation>
         </message>
         <message>
             <source>Endpoint style</source>
@@ -667,16 +659,8 @@
             <translation>Fill regions</translation>
         </message>
         <message>
-            <source>Filter</source>
-            <translation>Filter</translation>
-        </message>
-        <message>
-            <source>Filter intensity</source>
-            <translation>Filter intensity</translation>
-        </message>
-        <message>
-            <source>Filter type</source>
-            <translation>Filter type</translation>
+            <source>Follow mouse</source>
+            <translation>Follow mouse</translation>
         </message>
         <message>
             <source>Font family</source>
@@ -751,6 +735,10 @@
             <translation>Horizontal crop</translation>
         </message>
         <message>
+            <source>Horizontal expansion</source>
+            <translation>Horizontal expansion</translation>
+        </message>
+        <message>
             <source>Horizontal scrolling</source>
             <translation>Horizontal scrolling</translation>
         </message>
@@ -799,6 +787,10 @@
             <translation>Keyboard size</translation>
         </message>
         <message>
+            <source>Korean</source>
+            <translation>Korean</translation>
+        </message>
+        <message>
             <source>LaTeX formula recognition</source>
             <translation>LaTeX formula recognition</translation>
         </message>
@@ -819,8 +811,8 @@
             <translation>Layout compaction enabled</translation>
         </message>
         <message>
-            <source>Layout spacing (scroll to adjust; click to reset to 0)</source>
-            <translation>Layout spacing (scroll to adjust; click to reset to 0)</translation>
+            <source>Layout spacing</source>
+            <translation>Layout spacing</translation>
         </message>
         <message>
             <source>Leader line</source>
@@ -847,8 +839,8 @@
             <translation>Lowercase letters</translation>
         </message>
         <message>
-            <source>Magnification factor (scroll to adjust)</source>
-            <translation>Magnification factor (scroll to adjust)</translation>
+            <source>Magnification factor</source>
+            <translation>Magnification factor</translation>
         </message>
         <message>
             <source>Magnifier</source>
@@ -865,6 +857,10 @@
         <message>
             <source>Magnifier stroke color %1</source>
             <translation>Magnifier stroke color %1</translation>
+        </message>
+        <message>
+            <source>Magnifier stroke width</source>
+            <translation>Magnifier stroke width</translation>
         </message>
         <message>
             <source>Magnifier stroke width %1</source>
@@ -891,12 +887,16 @@
             <translation>Mixed</translation>
         </message>
         <message>
-            <source>More distance units</source>
-            <translation>More distance units</translation>
-        </message>
-        <message>
             <source>Mosaic</source>
             <translation>Mosaic</translation>
+        </message>
+        <message>
+            <source>Mosaic intensity</source>
+            <translation>Mosaic intensity</translation>
+        </message>
+        <message>
+            <source>Mosaic type</source>
+            <translation>Mosaic type</translation>
         </message>
         <message>
             <source>Mouse click color</source>
@@ -909,6 +909,10 @@
         <message>
             <source>Mouse click color transparent</source>
             <translation>Mouse click color transparent</translation>
+        </message>
+        <message>
+            <source>Mouse effects frame rate</source>
+            <translation>Mouse effects frame rate</translation>
         </message>
         <message>
             <source>Mouse highlight</source>
@@ -951,6 +955,18 @@
             <translation>Move selection vertically (press and hold to drag)</translation>
         </message>
         <message>
+            <source>Multilingual</source>
+            <translation>Multilingual</translation>
+        </message>
+        <message>
+            <source>Multilingual (Accurate)</source>
+            <translation>Multilingual (Accurate)</translation>
+        </message>
+        <message>
+            <source>Multilingual (Fast)</source>
+            <translation>Multilingual (Fast)</translation>
+        </message>
+        <message>
             <source>No fill</source>
             <translation>No fill</translation>
         </message>
@@ -979,12 +995,20 @@
             <translation>Opacity</translation>
         </message>
         <message>
+            <source>Open document file</source>
+            <translation>Open document file</translation>
+        </message>
+        <message>
             <source>Open recording folder</source>
             <translation>Open recording folder</translation>
         </message>
         <message>
             <source>Open spreadsheet file</source>
             <translation>Open spreadsheet file</translation>
+        </message>
+        <message>
+            <source>Optimize full-screen recording</source>
+            <translation>Optimize full-screen recording</translation>
         </message>
         <message>
             <source>Outlined circle</source>
@@ -1055,6 +1079,10 @@
             <translation>Progress bar color</translation>
         </message>
         <message>
+            <source>Progress bar size</source>
+            <translation>Progress bar size</translation>
+        </message>
+        <message>
             <source>Punctuation</source>
             <translation>Punctuation</translation>
         </message>
@@ -1073,6 +1101,10 @@
         <message>
             <source>Recognition model</source>
             <translation>Recognition model</translation>
+        </message>
+        <message>
+            <source>Recognition: %1</source>
+            <translation>Recognition: %1</translation>
         </message>
         <message>
             <source>Record microphone</source>
@@ -1107,6 +1139,10 @@
             <translation>Recording format</translation>
         </message>
         <message>
+            <source>Recording start delay</source>
+            <translation>Recording start delay</translation>
+        </message>
+        <message>
             <source>Rectangle</source>
             <translation>Rectangle</translation>
         </message>
@@ -1115,12 +1151,12 @@
             <translation>Rectangle eraser</translation>
         </message>
         <message>
-            <source>Rectangle filter</source>
-            <translation>Rectangle filter</translation>
-        </message>
-        <message>
             <source>Rectangle highlight</source>
             <translation>Rectangle highlight</translation>
+        </message>
+        <message>
+            <source>Rectangle mosaic</source>
+            <translation>Rectangle mosaic</translation>
         </message>
         <message>
             <source>Rectangle region</source>
@@ -1133,6 +1169,10 @@
         <message>
             <source>Redo</source>
             <translation>Redo</translation>
+        </message>
+        <message>
+            <source>Reduce jitter</source>
+            <translation>Reduce jitter</translation>
         </message>
         <message>
             <source>Regular brush</source>
@@ -1151,8 +1191,16 @@
             <translation>Resume recording</translation>
         </message>
         <message>
+            <source>Reverse scroll direction</source>
+            <translation>Reverse scroll direction</translation>
+        </message>
+        <message>
             <source>Roman numerals</source>
             <translation>Roman numerals</translation>
+        </message>
+        <message>
+            <source>Russian</source>
+            <translation>Russian</translation>
         </message>
         <message>
             <source>Save as file</source>
@@ -1171,10 +1219,6 @@
             <translation>Scrolling screenshot</translation>
         </message>
         <message>
-            <source>Scrolling screenshot settings</source>
-            <translation>Scrolling screenshot settings</translation>
-        </message>
-        <message>
             <source>Select elements</source>
             <translation>Select elements</translation>
         </message>
@@ -1185,10 +1229,6 @@
         <message>
             <source>Selection background opacity</source>
             <translation>Selection background opacity</translation>
-        </message>
-        <message>
-            <source>Selection background opacity (scroll to adjust; click to reset to 0%)</source>
-            <translation>Selection background opacity (scroll to adjust; click to reset to 0%)</translation>
         </message>
         <message>
             <source>Send backward</source>
@@ -1231,6 +1271,10 @@
             <translation>Sequence number font family</translation>
         </message>
         <message>
+            <source>Sequence number font size</source>
+            <translation>Sequence number font size</translation>
+        </message>
+        <message>
             <source>Sequence number font size %1px</source>
             <translation>Sequence number font size %1px</translation>
         </message>
@@ -1243,12 +1287,20 @@
             <translation>Sequence number type</translation>
         </message>
         <message>
+            <source>Set how often mouse positions are sampled for effects such as trails. Sampling runs at least as fast as video</source>
+            <translation>Set how often mouse positions are sampled for effects such as trails. Sampling runs at least as fast as video</translation>
+        </message>
+        <message>
             <source>Settings</source>
             <translation>Settings</translation>
         </message>
         <message>
             <source>Shape</source>
             <translation>Shape</translation>
+        </message>
+        <message>
+            <source>Sharp magnification</source>
+            <translation>Sharp magnification</translation>
         </message>
         <message>
             <source>Show QR code</source>
@@ -1283,6 +1335,10 @@
             <translation>Smart erase</translation>
         </message>
         <message>
+            <source>Smooth movement</source>
+            <translation>Smooth movement</translation>
+        </message>
+        <message>
             <source>Snow Shot visual understanding</source>
             <translation>Snow Shot visual understanding</translation>
         </message>
@@ -1297,6 +1353,14 @@
         <message>
             <source>Solid fill</source>
             <translation>Solid fill</translation>
+        </message>
+        <message>
+            <source>Solid fill color</source>
+            <translation>Solid fill color</translation>
+        </message>
+        <message>
+            <source>Solid fill color %1</source>
+            <translation>Solid fill color %1</translation>
         </message>
         <message>
             <source>Solid sequence number background</source>
@@ -1395,6 +1459,10 @@
             <translation>Start arrowhead triangle outline</translation>
         </message>
         <message>
+            <source>Start moving the recording area when the cursor enters the outer twelfth of its width or height.</source>
+            <translation>Start moving the recording area when the cursor enters the outer twelfth of its width or height.</translation>
+        </message>
+        <message>
             <source>Start recording</source>
             <translation>Start recording</translation>
         </message>
@@ -1419,12 +1487,48 @@
             <translation>Stroke color %1</translation>
         </message>
         <message>
+            <source>Stroke width</source>
+            <translation>Stroke width</translation>
+        </message>
+        <message>
             <source>Stroke width %1</source>
             <translation>Stroke width %1</translation>
         </message>
         <message>
             <source>Subtract screenshot region</source>
             <translation>Subtract screenshot region</translation>
+        </message>
+        <message>
+            <source>Symbol annotation</source>
+            <translation>Symbol annotation</translation>
+        </message>
+        <message>
+            <source>Symbol stroke color</source>
+            <translation>Symbol stroke color</translation>
+        </message>
+        <message>
+            <source>Symbol stroke color %1</source>
+            <translation>Symbol stroke color %1</translation>
+        </message>
+        <message>
+            <source>Symbol stroke width</source>
+            <translation>Symbol stroke width</translation>
+        </message>
+        <message>
+            <source>Symbol stroke width %1</source>
+            <translation>Symbol stroke width %1</translation>
+        </message>
+        <message>
+            <source>Symbol type</source>
+            <translation>Symbol type</translation>
+        </message>
+        <message>
+            <source>Symbol width</source>
+            <translation>Symbol width</translation>
+        </message>
+        <message>
+            <source>Symbol width %1 (%2px)</source>
+            <translation>Symbol width %1 (%2px)</translation>
         </message>
         <message>
             <source>Table recognition</source>
@@ -1483,8 +1587,8 @@
             <translation>Text background color transparent</translation>
         </message>
         <message>
-            <source>Text background corner radius (scroll to adjust)</source>
-            <translation>Text background corner radius (scroll to adjust)</translation>
+            <source>Text background corner radius</source>
+            <translation>Text background corner radius</translation>
         </message>
         <message>
             <source>Text block</source>
@@ -1501,6 +1605,10 @@
         <message>
             <source>Text font family</source>
             <translation>Text font family</translation>
+        </message>
+        <message>
+            <source>Text font size</source>
+            <translation>Text font size</translation>
         </message>
         <message>
             <source>Text font size %1 (%2px)</source>
@@ -1555,10 +1663,6 @@
             <translation>Trim video</translation>
         </message>
         <message>
-            <source>Unable to save scrolling screenshot settings</source>
-            <translation>Unable to save scrolling screenshot settings</translation>
-        </message>
-        <message>
             <source>Undo</source>
             <translation>Undo</translation>
         </message>
@@ -1573,6 +1677,10 @@
         <message>
             <source>Vertical crop</source>
             <translation>Vertical crop</translation>
+        </message>
+        <message>
+            <source>Vertical expansion</source>
+            <translation>Vertical expansion</translation>
         </message>
         <message>
             <source>Vertical scrolling</source>
@@ -1603,24 +1711,36 @@
             <translation>Watermark font family</translation>
         </message>
         <message>
+            <source>Watermark font size</source>
+            <translation>Watermark font size</translation>
+        </message>
+        <message>
             <source>Watermark font size %1 (%2px)</source>
             <translation>Watermark font size %1 (%2px)</translation>
         </message>
         <message>
-            <source>Watermark gap</source>
-            <translation>Watermark gap</translation>
+            <source>Watermark spacing</source>
+            <translation>Watermark spacing</translation>
         </message>
         <message>
             <source>Watermark text</source>
             <translation>Watermark text</translation>
         </message>
         <message>
-            <source>Webcam shape</source>
-            <translation>Webcam shape</translation>
+            <source>Webcam frame rate</source>
+            <translation>Webcam frame rate</translation>
         </message>
         <message>
             <source>Webcam size</source>
             <translation>Webcam size</translation>
+        </message>
+        <message>
+            <source>When enabled, scrolling screenshots may include the screenshot toolbar and the scrolling screenshot thumbnail preview</source>
+            <translation>When enabled, scrolling screenshots may include the screenshot toolbar and the scrolling screenshot thumbnail preview</translation>
+        </message>
+        <message>
+            <source>When recording a full monitor, capture the entire monitor under the cursor.</source>
+            <translation>When recording a full monitor, capture the entire monitor under the cursor.</translation>
         </message>
         <message>
             <source>Yellow</source>
@@ -1629,6 +1749,10 @@
         <message>
             <source>cm</source>
             <translation>cm</translation>
+        </message>
+        <message>
+            <source>fps</source>
+            <translation>fps</translation>
         </message>
         <message>
             <source>ft</source>
@@ -1674,6 +1798,21 @@
         <message>
             <source>μm</source>
             <translation>μm</translation>
+        </message>
+    </context>
+    <context>
+        <name>SerialNumberToolbar</name>
+        <message>
+            <source>Create text</source>
+            <translation>Create text</translation>
+        </message>
+        <message>
+            <source>Decrease sequence number</source>
+            <translation>Decrease sequence number</translation>
+        </message>
+        <message>
+            <source>Increase sequence number</source>
+            <translation>Increase sequence number</translation>
         </message>
     </context>
     <context>

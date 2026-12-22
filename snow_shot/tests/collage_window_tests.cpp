@@ -1,4 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-only
+#include "snow_shot/storage/settingsadapters.h"
+#include <QScopeGuard>
+
+#include "saturated_export_queue.h"
 #include "snow_shot/presentation/collagewindow.h"
 #include "snow_shot/presentation/collagewindowcoordinator.h"
 #include "snow_shot/presentation/collagesettingsstore.h"
@@ -16,6 +20,7 @@
 #include "theme/theme_manager.h"
 #include "widgets/button.h"
 #include "widgets/color_picker.h"
+#include "widgets/form.h"
 #include "widgets/input_line_edit.h"
 #include "widgets/input_number.h"
 #include "widgets/message.h"
@@ -24,6 +29,8 @@
 #include "widgets/segmented.h"
 #include "pinned_animation_fixtures.h"
 #include "bmp_import_fixtures.h"
+#include "image_form_scroll_test_support.h"
+#include "physical_key_test_support.h"
 
 #include <QApplication>
 #include <QColorSpace>
@@ -38,8 +45,9 @@
 #include <QFileInfo>
 #include <QFileSystemModel>
 #include <QLabel>
+#include <QLayout>
 #include <QMouseEvent>
-#include "snow_draw_engine_qt/snow_canvas_overlay_style.h"
+#include "snow_draw_qt/snow_canvas_overlay_style.h"
 #include <QMimeData>
 #include <QPointer>
 #include <QPainter>
@@ -51,6 +59,7 @@
 #include <QTranslator>
 #include <QUuid>
 #include <QUrl>
+#include <QWindow>
 
 #include <cstdlib>
 #include <array>
@@ -107,9 +116,8 @@ QImage image(QSize size = {3, 2}, QColor color = Qt::red) {
 void resetSettings() {
     const ImageStitchingSettingsStore settings(
         storage::ApplicationStorage::instance().configuration());
-    for (const auto* field :
-         {"direction", "sizing_mode", "rows", "columns", "custom_grid_initialized", "border_px",
-          "spacing_px", "background_color"})
+    for (const auto* field : {"direction", "sizing_mode", "custom_style", "custom_direction",
+                              "custom_count", "border_px", "spacing_px", "background_color"})
         require(settings.write(QString::fromLatin1(field), {}), "reset isolated collage settings");
 }
 
@@ -128,7 +136,8 @@ AdMessageHandle* statusMessage(ImageStitchingWindow& window) {
     auto* service = AdMessageService::instance(window.editor()->window());
     require(service != nullptr, "collage message service belongs to its window");
     for (auto* handle : service->findChildren<AdMessageHandle*>()) {
-        if (handle->key() == QStringLiteral("collageStatus") && handle->isOpen())
+        if (handle->isOpen() && (handle->key() == QStringLiteral("collageStatus") ||
+                                 handle->key() == QStringLiteral("collageExportResult")))
             return handle;
     }
     return nullptr;
@@ -183,6 +192,7 @@ struct PendingConfirmation {
 struct Ports {
     QVector<PendingExport> copies;
     QVector<PendingExport> saves;
+    QVector<ScreenshotExportSource> edits;
     QVector<PendingConfirmation> confirmations;
     QHash<QString, QImage> history;
     QStringList reads;
@@ -194,6 +204,9 @@ struct Ports {
         };
         result.save = [this](auto artifact, QObject* receiver, QWidget* owner, auto complete) {
             saves.append({std::move(artifact), receiver, owner, std::move(complete)});
+        };
+        result.openImageEditing = [this](ScreenshotExportSource source) {
+            edits.append(std::move(source));
         };
         result.confirm = [this](QWidget* owner, bool clear, auto complete) {
             confirmations.append({clear, owner, std::move(complete)});
@@ -214,6 +227,95 @@ storage::CaptureHistoryRecord record(QString id, QSize size = {3, 2}) {
     result.createdUtc = QDateTime::currentDateTimeUtc();
     result.result = storage::CaptureHistoryResultRecord{size, 100};
     return result;
+}
+
+void toolbarDropsAppendFilesAndInlineImage() {
+    QTemporaryDir directory;
+    const auto first = directory.filePath(QStringLiteral("first.png"));
+    const auto second = directory.filePath(QStringLiteral("second.png"));
+    require(image({8, 6}, Qt::red).save(first) && image({6, 8}, Qt::green).save(second),
+            "write the toolbar drop fixture images");
+    ImageStitchingWindowCoordinator coordinator;
+    coordinator.presentFiles({first, second});
+    auto* window = coordinator.window();
+    require(window && window->modal()->isOpen(), "a file drop opens the stitching workspace");
+    ScreenshotClipboardContentSnapshot snapshot;
+    snapshot.detachedImage = image({4, 5}, Qt::blue);
+    coordinator.presentDroppedImage(std::move(snapshot), reserveImageStitchingImport(0));
+    waitUntil([&] { return !window->loading(); }, "file and inline image imports finish");
+    const auto& items = window->document()->items();
+    require(coordinator.window() == window && items.size() == 3 &&
+                items[0].image.pixelColor(0, 0) == QColor(Qt::red) &&
+                items[1].image.pixelColor(0, 0) == QColor(Qt::green) &&
+                items[2].image.pixelColor(0, 0) == QColor(Qt::blue),
+            "the existing stitching workspace appends each drop in order");
+}
+
+void unreadableShellImportsRetireWithoutBuildingUi() {
+    QTemporaryDir directory;
+    require(directory.isValid(), "isolate unreadable shell paths");
+    const auto missing = directory.filePath(QStringLiteral("missing.png"));
+    ImageStitchingWindowCoordinator coordinator;
+    for (int i = 0; i < 2; ++i) {
+        coordinator.presentFiles({missing}, true);
+        const QPointer<ImageStitchingWindow> pending(coordinator.window());
+        require(pending && pending->loading() && !pending->isOpen() && !pending->editor() &&
+                    !pending->modal(),
+                "an unreadable shell batch starts without allocating the modal or editor");
+        waitUntil([&] { return !pending && !coordinator.window(); },
+                  "an all-unreadable shell batch releases its hidden session");
+    }
+
+    SaturatedExportQueue occupied(coordinator);
+    coordinator.presentFiles({missing}, true);
+    const QPointer<ImageStitchingWindow> pending(coordinator.window());
+    require(pending && pending->loading() && !pending->findChild<AdModal*>(),
+            "a queued shell batch has no editor to close");
+    coordinator.shutdown();
+    require(!coordinator.window(), "shutdown immediately clears hidden session ownership");
+    flushEvents();
+    require(!pending, "shutdown deletes the hidden session while export workers are occupied");
+}
+
+void explorerBatchesWaitForExport() {
+    QTemporaryDir directory;
+    const auto file = directory.filePath(QStringLiteral("image.png"));
+    const auto missing = directory.filePath(QStringLiteral("missing.png"));
+    require(image({8, 6}, Qt::red).save(file), "save Explorer selection fixture");
+    Ports ports;
+    ImageStitchingWindowCoordinator coordinator(nullptr, ports.services());
+    SaturatedExportQueue occupied(coordinator);
+    coordinator.presentFiles({missing}, true);
+    auto* window = coordinator.window();
+    coordinator.presentFiles({file}, true);
+    require(window && coordinator.window() == window && !window->findChild<AdModal*>(),
+            "a readable batch can join a pending unreadable batch before any UI is built");
+    occupied.release();
+    waitUntil([&] { return !window->loading(); }, "first Explorer batch finishes");
+    require(window->modal()->isOpen() && window->document()->items().size() == 1,
+            "the stitching window opens on the first readable image");
+    auto* frame = window->editor()->window();
+    frame->showMinimized();
+    coordinator.presentFiles({missing}, true);
+    waitUntil([&] { return !window->loading(); }, "unreadable selection finishes");
+    require(frame->isMinimized(), "unreadable Explorer selections leave the window minimized");
+    window->copy();
+    waitUntil([&] { return !ports.copies.isEmpty(); }, "hold a stitching export");
+    coordinator.presentFiles({file, file}, true);
+    ports.copies.last().complete(true, {});
+    waitUntil([&] { return !window->loading(); }, "queued selection finishes after export");
+    require(coordinator.window() == window && window->modal()->isOpen() &&
+                window->document()->items().size() == 3,
+            "a second Explorer selection appends in the same window after successful export");
+    require(!frame->isMinimized(), "the first accepted image restores the existing window");
+    window->save();
+    waitUntil([&] { return !ports.saves.isEmpty(); }, "hold a stitching save");
+    coordinator.presentFiles({file}, true);
+    ports.saves.last().complete(false, QStringLiteral("disk full"));
+    waitUntil([&] { return !window->loading(); }, "selection finishes after failed export");
+    require(window->document()->items().size() == 4 &&
+                messageError(*window) == QStringLiteral("disk full"),
+            "deferred imports preserve the failed export report");
 }
 
 void selectedFilesOpenAndAppendInOrder() {
@@ -506,7 +608,7 @@ void singletonReusePreservesEditingAndWindowPresentation() {
             "prepare existing singleton image edits");
     document->select(first);
     auto settings = document->settings();
-    settings.direction = ImageStitchingDirection::Horizontal;
+    settings.layoutType = ImageStitchingLayoutType::Horizontal;
     settings.sizing = ImageStitchingSizing::Original;
     settings.border = 7;
     settings.spacing = 9;
@@ -792,6 +894,65 @@ void singletonWindowScenarios() {
     timed("Singleton busy export rejection", singletonExportsIgnoreNewOperationsWithoutPresenting);
 }
 
+void samplingEscapeAndPersistence() {
+    resetSettings();
+    ImageStitchingWindow window;
+    window.present();
+    const QColor color(38, 91, 177);
+    const auto id = window.document()->append(image({160, 120}, color), QStringLiteral("blue"));
+    flushEvents();
+    auto* editor = window.editor();
+    auto* canvas = editor->canvas();
+    auto* picker =
+        editor->findChild<adqt::widgets::AdColorPicker*>(QStringLiteral("collageBackgroundColor"));
+    const auto start = [&] {
+        picker->setPopupVisible(true);
+        flushEvents();
+        auto* sampler = qobject_cast<AdButton*>(picker->previewContent());
+        require(sampler && sampler->isEnabled(), "window offers preview sampling");
+        sampler->click();
+        flushEvents();
+        require(canvas->hasFocus(), "sampling transfers keyboard focus to the canvas");
+    };
+    const ImageStitchingSettingsStore settings(
+        storage::ApplicationStorage::instance().configuration());
+    const auto point = canvas->imageViewportRect(id).center();
+    start();
+    QMouseEvent hover(QEvent::MouseMove, point, canvas->mapToGlobal(point), Qt::NoButton,
+                      Qt::NoButton, Qt::NoModifier);
+    QApplication::sendEvent(canvas, &hover);
+    flushEvents();
+    QPointer<QWidget> magnifier;
+    for (auto* widget : QApplication::topLevelWidgets()) {
+        if (widget->objectName() == QStringLiteral("screenshotCanvasColorSamplerWindow") &&
+            widget->isVisible()) {
+            magnifier = widget;
+            break;
+        }
+    }
+    require(magnifier, "hover shows the sampling magnifier");
+    waitUntil([&] { return canvas->hasFocus() && QApplication::focusWindow(); },
+              "the canvas retains keyboard focus while the magnifier is visible");
+    PhysicalKeyEvent escape(QEvent::KeyPress, Qt::Key_Escape, Qt::NoModifier);
+    QApplication::sendEvent(QApplication::focusWindow(), &escape);
+    flushEvents();
+    require((!magnifier || !magnifier->isVisible()) && window.isOpen() &&
+                window.document()->selectedId() == id &&
+                button(window, "collageFitToCanvas")->isVisible() &&
+                settings.read().background == Qt::white,
+            "Escape cancels sampling before the modal can close or clear the selection");
+    start();
+    QMouseEvent press(QEvent::MouseButtonPress, point, canvas->mapToGlobal(point), Qt::LeftButton,
+                      Qt::LeftButton, Qt::NoModifier);
+    QApplication::sendEvent(canvas, &press);
+    flushEvents();
+    require(window.document()->settings().background == color &&
+                settings.read().background == color,
+            "a sampled color follows the same persistence path as a manual edit");
+    window.requestClose();
+    resetSettings();
+}
+
 void windowPinStartsEnabledAndPreservesEdits() {
     ImageStitchingWindow window;
     window.present();
@@ -803,9 +964,14 @@ void windowPinStartsEnabledAndPreservesEdits() {
                 surface->windowFlags().testFlag(Qt::WindowStaysOnTopHint),
             "stitching opens pinned with a checked title-bar pin button");
     const auto pinPosition = pin->mapTo(surface, QPoint());
-    require(pinPosition.x() > surface->width() / 2 &&
-                pinPosition.y() < window.editor()->mapTo(surface, QPoint()).y(),
-            "stitching pin is in the top-right window header");
+    require(pinPosition.y() < window.editor()->mapTo(surface, QPoint()).y(),
+            "stitching pin is in the window header");
+#ifdef Q_OS_MACOS
+    require(pinPosition.x() + pin->width() < surface->width() / 2,
+            "stitching pin is on the traffic-light side of the title");
+#else
+    require(pinPosition.x() > surface->width() / 2, "stitching pin is on the right of the title");
+#endif
     const auto geometry = surface->geometry();
     const auto revision = window.document()->contentRevision();
     for (const bool pinned : {false, true}) {
@@ -835,6 +1001,8 @@ void windowOpensCenteredOnCurrentScreen() {
     flushEvents();
     const QRect available = screen->availableGeometry();
     const QRect geometry = window.editor()->window()->geometry();
+    require(geometry.size() == QSize(1100, 660).boundedTo(available.size() - QSize(40, 40)),
+            "image stitching opens at the default size within the available screen");
     require(window.modal()->windowScreen() == screen && available.contains(geometry) &&
                 (geometry.center() - available.center()).manhattanLength() <= 2,
             "collage opens centered within the current screen's available area");
@@ -871,7 +1039,7 @@ void independentWindowsAndClosePolicy() {
                 firstSurface->findChild<QToolButton*>(QStringLiteral("ad-modal-maximize")),
             "collage windows expose native window-management capabilities and an icon");
     mainWindow.hide();
-    require(first.modal()->isOpen() && second.modal()->isOpen() && closeCaptureInputBlockers(),
+    require(first.modal()->isOpen() && second.modal()->isOpen() && prepareCaptureInput(),
             "main-window hiding and capture modal cleanup preserve independent collages");
     require(QApplication::activeModalWidget() == nullptr,
             "collages do not block the main application or screenshot overlays");
@@ -912,6 +1080,12 @@ void outputDescriptionsInFooter() {
     flushEvents();
     auto* footer = window.modal()->footerWidget();
     require(footer != nullptr, "collage footer is available");
+    auto* edit = button(window, "collageImageEditing");
+    auto* copy = button(window, "collageCopy");
+    require(edit && copy && edit->isVisible() && !edit->isEnabled() &&
+                edit->text() == QStringLiteral("Image editing") &&
+                edit->accessibleName() == edit->text(),
+            "the empty static footer shows a labeled, disabled Image editing button");
     auto* dimensions = footer->findChild<QLabel*>(QStringLiteral("collageOutputDimensions"));
     auto* total = footer->findChild<QLabel*>(QStringLiteral("collageImageTotal"));
     require(dimensions && total &&
@@ -932,6 +1106,12 @@ void outputDescriptionsInFooter() {
         const QRect countRect(total->mapTo(footer, QPoint()), total->size());
         auto* cancel = button(window, "collageCancel");
         const QRect cancelRect(cancel->mapTo(footer, QPoint()), cancel->size());
+        const QRect editRect(edit->mapTo(footer, QPoint()), edit->size());
+        const QRect copyRect(copy->mapTo(footer, QPoint()), copy->size());
+        require(edit->isEnabled() && footer->rect().contains(editRect) &&
+                    editRect.right() < copyRect.left() &&
+                    footer->layout()->indexOf(edit) + 1 == footer->layout()->indexOf(copy),
+                "Image editing sits immediately to the left of Copy");
         require(footer->rect().contains(sizeRect) && footer->rect().contains(countRect) &&
                     sizeRect.left() == footer->contentsRect().left() &&
                     sizeRect.right() < countRect.left() && countRect.right() < cancelRect.left() &&
@@ -941,34 +1121,48 @@ void outputDescriptionsInFooter() {
                     total->width() >= total->sizeHint().width(),
                 "footer shows unclipped size then count on the left, aligned with its actions");
         const auto theme = adqt::theme::ThemeManager::instance().resolveTheme(window.editor());
-        require(dimensions->font().pixelSize() == total->font().pixelSize() &&
-                    dimensions->palette().color(QPalette::WindowText) == theme.colorTextSecondary &&
-                    total->palette().color(QPalette::WindowText) == theme.colorTextSecondary,
-                "both footer descriptions share the secondary text styling");
+        for (const auto* label : {dimensions, total}) {
+            const int lineHeight = label->fontMetrics().height();
+            require(label->font().pixelSize() == qMax(10, qRound(theme.fontSizeSM)) &&
+                        label->font().weight() == QFont::Normal &&
+                        label->minimumHeight() == lineHeight &&
+                        label->maximumHeight() == lineHeight &&
+                        label->palette().color(QPalette::WindowText) == theme.colorTextSecondary,
+                    "collage footer uses the save dialog's small secondary text style");
+        }
     };
     auto& themeManager = styles::ThemeManager::instance();
     const auto previousMode = themeManager.themeMode();
     for (const auto mode : {styles::ThemeMode::Light, styles::ThemeMode::Dark}) {
         themeManager.setThemeMode(mode);
-        for (const auto size : {QSize(900, 600), QSize(1200, 800)}) {
-            window.editor()->window()->resize(size);
-            checkLayout();
-        }
+        window.editor()->window()->resize(1200, 800);
+        checkLayout();
     }
     themeManager.setThemeMode(previousMode);
-    for (const auto* catalog : {":/i18n/snow_shot_zh_CN.qm", ":/i18n/snow_shot_zh_TW.qm"}) {
-        QTranslator translator;
-        require(translator.load(QString::fromLatin1(catalog)), "load collage translation catalog");
-        QApplication::installTranslator(&translator);
+    auto& controlThemes = adqt::theme::ThemeManager::instance();
+    adqt::theme::ThemeOverride overrideValue;
+    overrideValue.fontSize = 19.0;
+    controlThemes.setScopeOverride(window.editor(), overrideValue);
+    checkLayout();
+    controlThemes.clearScopeOverride(window.editor());
+    auto& languages = LanguageManager::instance();
+    for (const auto* locale : {"zh_CN", "zh_TW"}) {
+        require(languages.setLanguage(QString::fromLatin1(locale)),
+                "switch collage footer language");
         flushEvents();
         require(total->text() ==
                     QCoreApplication::translate("ImageStitchingEditorWidget", "Total: %1 images")
                         .arg(2),
                 "footer image count retranslates after moving outside the editor");
+        const auto translated =
+            QCoreApplication::translate("ImageStitchingWindow", "Image editing");
+        require(translated != QStringLiteral("Image editing") && edit->text() == translated &&
+                    edit->accessibleName() == translated,
+                "the Image editing label and accessible name retranslate in both Chinese catalogs");
         checkLayout();
-        QApplication::removeTranslator(&translator);
-        flushEvents();
     }
+    require(languages.setLanguage(QStringLiteral("en_US")), "restore collage language");
+    flushEvents();
     auto settings = window.document()->settings();
     settings.border = 8;
     settings.spacing = 6;
@@ -983,6 +1177,59 @@ void outputDescriptionsInFooter() {
                 total->mapTo(footer, QPoint()).x() == footer->contentsRect().left(),
             "clearing images leaves the count aligned to the footer left edge");
     window.requestClose();
+}
+
+void imageEditingOpensTheCurrentStaticResult() {
+    resetSettings();
+    Ports ports;
+    ImageStitchingWindow window(nullptr, ports.services());
+    window.present();
+    auto* edit = button(window, "collageImageEditing");
+    QImage first = image({6, 4}, Qt::red);
+    first.setPixelColor(0, 0, QColor(50, 100, 200, 128));
+    const auto id = window.document()->append(first, QStringLiteral("first"));
+    const auto second =
+        window.document()->append(image({4, 6}, Qt::blue), QStringLiteral("second"));
+    require(window.document()->rotate(id, true), "rotate the source before handing it off");
+    auto settings = window.document()->settings();
+    settings.background = Qt::transparent;
+    settings.border = 2;
+    settings.spacing = 3;
+    window.document()->setSettings(settings);
+    const auto expected = materializeImageStitchingRows(
+        prepareImageStitchingRows(window.document()->items(), settings));
+    require(!expected.isNull() && expected.pixelColor(0, 0).alpha() == 0,
+            "the reference result includes the transparent background");
+
+    edit->click();
+    require(ports.edits.size() == 1 && window.modal()->isOpen() && !window.busy() &&
+                window.document()->items().size() == 2 && edit->isEnabled(),
+            "clicking Image editing hands off one source and keeps stitching available");
+    require(window.document()->moveItem(second, 0),
+            "the original order can still be edited before the handoff is rendered");
+
+    const qint64 baseline = imageStitchingResourceUsage().reservedBytes;
+    QImage actual;
+    {
+        ScreenshotExportArtifact artifact(ports.edits.takeFirst());
+        bool finished = false;
+        require(artifact.requestImage(&window,
+                                      [&](ScreenshotExportImageResult result) {
+                                          actual = std::move(result.image);
+                                          finished = true;
+                                      }),
+                "the source can be loaded through the editor's image request path");
+        waitUntil([&] { return finished; }, "the editor source renders asynchronously");
+    }
+    require(actual == expected, "the editor receives the full-resolution click-time pixels");
+    require(imageStitchingResourceUsage().reservedBytes == baseline + actual.sizeInBytes(),
+            "the rendered pixels retain their reservation after the artifact is destroyed");
+    actual = {};
+    require(imageStitchingResourceUsage().reservedBytes == baseline,
+            "releasing the rendered pixels releases their reservation");
+    edit->click();
+    require(ports.edits.size() == 1 && window.modal()->isOpen(),
+            "the original window can send a new result after subsequent edits");
 }
 
 void clearAndInitialImportFailures() {
@@ -1091,8 +1338,8 @@ void pinnedRecordsImportSavedPixelsAndText(const QString& directory) {
     ScreenshotClipboardOriginalContent original;
     original.html = text.originalHtml;
     original.text = text.originalText;
-    const auto rendered =
-        ScreenshotClipboardContentReader::renderOriginalText(original, text.firstCreationTextDpi);
+    const auto rendered = ScreenshotClipboardContentReader::renderOriginalText(
+        original, text.firstCreationTextDpi, {});
     require(rendered.has_value(), "render the text pin reference");
     const auto preparation = captureScreenshotPinnedRenderPreparation();
     const auto expectedPixels = renderScreenshotPinnedImageRecord(pixels, preparation);
@@ -1146,6 +1393,11 @@ void pinnedRecordsImportSavedPixelsAndText(const QString& directory) {
 
 void pinnedRecordsPreferCurrentSnapshots() {
     resetSettings();
+    const storage::PinToScreenSettings settings;
+    const auto previous = settings.ignoredExportImageProcessing();
+    const auto restore = qScopeGuard([&] { settings.setIgnoredExportImageProcessing(previous); });
+    require(settings.setIgnoredExportImageProcessing({QStringLiteral("opacity")}),
+            "start the batch with window opacity ignored");
     auto& repository = storage::ApplicationStorage::instance().pinnedWindows();
     QVector<QString> ids;
     for (int index = 0; index < 3; ++index) {
@@ -1157,6 +1409,7 @@ void pinnedRecordsPreferCurrentSnapshots() {
         record.canvasSourceRect = record.image.rect();
         record.contentCanvasRect = record.canvasSourceRect;
         record.surfaceCanvasRect = record.canvasSourceRect;
+        record.opacityPercent = 50;
         require(repository.upsert(record).success, "persist a stale management-page donor");
         ids.append(record.id);
     }
@@ -1164,7 +1417,11 @@ void pinnedRecordsPreferCurrentSnapshots() {
     QVector<Completion> pending;
     QStringList requested;
     ImageStitchingWindowServices services;
-    services.requestPinnedSnapshot = [&](const QString& id, Completion complete) {
+    services.requestPinnedSnapshot = [&](const QString& id,
+                                         storage::PinnedImageExportOptions options,
+                                         Completion complete) {
+        if (requested.size() < 3)
+            require(options.ignoreOpacity, "every open pin receives the original batch options");
         requested.append(id);
         pending.append(std::move(complete));
     };
@@ -1172,6 +1429,7 @@ void pinnedRecordsPreferCurrentSnapshots() {
     window.presentPinnedRecords({ids[0], ids[1], ids[2]});
     require(window.loading() && requested == QStringList{ids[0]},
             "management imports wait for each current pin snapshot");
+    require(settings.setIgnoredExportImageProcessing({}), "change preferences during lookup");
     const QImage current = image({47, 29}, Qt::yellow);
     ScreenshotPinnedImageSnapshot snapshot;
     snapshot.source = ScreenshotExportSource::fromImage(current);
@@ -1822,7 +2080,7 @@ void rememberedSettingsMergeWithoutChangingOpenWindows(const QString& configurat
 }
 
 void localizedLayoutControlsUpdateAndRememberSettings() {
-    for (const auto* locale : {"en_US", "zh_CN", "zh_TW"}) {
+    for (const auto* locale : {"en_US", "zh_CN", "zh_TW", "ru"}) {
         resetSettings();
         QTranslator translator;
         require(translator.load(
@@ -1836,22 +2094,34 @@ void localizedLayoutControlsUpdateAndRememberSettings() {
         window.document()->append(image({120, 60}), QStringLiteral("first"));
         window.document()->append(image({60, 120}), QStringLiteral("second"));
         flushEvents();
-        auto* direction = window.editor()->findChild<adqt::widgets::AdSegmented*>(
-            QStringLiteral("collageDirection"));
+        requireImageFormSpacing(*window.editor(), "collageSettingsScroll", "collageLayoutType",
+                                require);
+        auto* typeControl = window.editor()->findChild<adqt::widgets::AdSegmented*>(
+            QStringLiteral("collageLayoutType"));
         auto* sizing = window.editor()->findChild<adqt::widgets::AdSegmented*>(
             QStringLiteral("collageSizing"));
         auto* dimensions = window.editor()->outputDescriptionWidget()->findChild<QLabel*>(
             QStringLiteral("collageOutputDimensions"));
-        auto* grid = window.editor()->findChild<QWidget*>(QStringLiteral("collageCustomGrid"));
-        auto* rows = window.editor()->findChild<adqt::widgets::AdInputNumber*>(
-            QStringLiteral("collageGridRows"));
-        auto* columns = window.editor()->findChild<adqt::widgets::AdInputNumber*>(
-            QStringLiteral("collageGridColumns"));
-        require(direction && sizing && dimensions && grid && rows && columns,
-                "window exposes its layout controls, custom grid and output size");
-        require(!grid->isVisible() && !rows->isVisible() && !columns->isVisible() &&
-                    direction->option(2).value == QStringLiteral("custom") &&
-                    direction->optionLabel(2) ==
+        auto* style = window.editor()->findChild<adqt::widgets::AdSegmented*>(
+            QStringLiteral("collageLayoutStyle"));
+        auto* flow = window.editor()->findChild<adqt::widgets::AdSegmented*>(
+            QStringLiteral("collageLayoutDirection"));
+        auto* count = window.editor()->findChild<adqt::widgets::AdInputNumber*>(
+            QStringLiteral("collageLayoutCount"));
+        auto* form = window.editor()->findChild<adqt::widgets::AdForm*>(
+            QStringLiteral("collageSettingsForm"));
+        const auto translated = [](const char* source) {
+            return QCoreApplication::translate("ImageStitchingEditorWidget", source);
+        };
+        require(typeControl && sizing && dimensions && style && flow && count && form,
+                "window exposes its layout controls and output size");
+        const auto customHidden = [&] {
+            return !style->isVisible() && !flow->isVisible() && !count->isVisible();
+        };
+        require(customHidden() && typeControl->accessibleName() == translated("Layout type") &&
+                    typeControl->option(2).value == QStringLiteral("free") &&
+                    typeControl->option(3).value == QStringLiteral("custom") &&
+                    typeControl->optionLabel(3) ==
                         QCoreApplication::translate("ImageStitchingEditorWidget", "Custom"),
                 "Custom has a stable translated option and hides its grid in vertical layout");
         const auto select = [&](adqt::widgets::AdSegmented* control, int index) {
@@ -1870,10 +2140,10 @@ void localizedLayoutControlsUpdateAndRememberSettings() {
                         control->currentValue() == control->option(index).value,
                     "clicking the visible option center must select its stable value");
         };
-        const auto verify = [&](ImageStitchingDirection layoutDirection,
+        const auto verify = [&](ImageStitchingLayoutType layoutType,
                                 ImageStitchingSizing imageSizing, QSize size) {
             const auto settings = window.document()->settings();
-            require(settings.direction == layoutDirection && settings.sizing == imageSizing &&
+            require(settings.layoutType == layoutType && settings.sizing == imageSizing &&
                         window.document()->layout().size == size &&
                         dimensions->text() ==
                             QCoreApplication::translate("ImageStitchingEditorWidget", "%1 × %2 px")
@@ -1881,154 +2151,195 @@ void localizedLayoutControlsUpdateAndRememberSettings() {
                                 .arg(size.height()),
                     "layout choices must update the document, preview layout, and output size");
         };
-        verify(ImageStitchingDirection::Vertical, ImageStitchingSizing::Uniform, {120, 300});
-        select(direction, 1);
-        verify(ImageStitchingDirection::Horizontal, ImageStitchingSizing::Uniform, {150, 60});
-        require(!grid->isVisible(), "horizontal layout must hide custom grid fields");
+        verify(ImageStitchingLayoutType::Vertical, ImageStitchingSizing::Uniform, {120, 300});
+        select(typeControl, 1);
+        verify(ImageStitchingLayoutType::Horizontal, ImageStitchingSizing::Uniform, {150, 60});
+        require(customHidden(), "horizontal layout must hide custom settings");
         select(sizing, 1);
-        verify(ImageStitchingDirection::Horizontal, ImageStitchingSizing::Original, {180, 120});
+        verify(ImageStitchingLayoutType::Horizontal, ImageStitchingSizing::Original, {180, 120});
         ImageStitchingWindow reopened;
         reopened.present();
         const auto remembered = reopened.document()->settings();
-        require(remembered.direction == ImageStitchingDirection::Horizontal &&
+        require(remembered.layoutType == ImageStitchingLayoutType::Horizontal &&
                     remembered.sizing == ImageStitchingSizing::Original,
                 "both layout choices must be remembered by subsequently opened windows");
-        select(direction, 0);
-        verify(ImageStitchingDirection::Vertical, ImageStitchingSizing::Original, {120, 180});
+        select(typeControl, 0);
+        verify(ImageStitchingLayoutType::Vertical, ImageStitchingSizing::Original, {120, 180});
         select(sizing, 0);
-        verify(ImageStitchingDirection::Vertical, ImageStitchingSizing::Uniform, {120, 300});
+        verify(ImageStitchingLayoutType::Vertical, ImageStitchingSizing::Uniform, {120, 300});
         require(reopened.document()->settings() == remembered,
                 "later layout edits must preserve the independent reopened window");
-        select(direction, 2);
-        verify(ImageStitchingDirection::Custom, ImageStitchingSizing::Uniform, {240, 60});
-        require(grid->isVisible() && rows->isVisible() && columns->isVisible() &&
-                    rows->value() == 1 && columns->value() == 2 && rows->minimum() == 1 &&
-                    columns->minimum() == 1 && rows->decimals() == 0 && columns->decimals() == 0 &&
-                    rows->accessibleName() ==
-                        QCoreApplication::translate("ImageStitchingEditorWidget", "Rows") &&
-                    columns->accessibleName() ==
-                        QCoreApplication::translate("ImageStitchingEditorWidget", "Columns"),
-                "Custom reveals positive integer inputs with localized accessible names");
-        const auto rowRect = QRect(rows->mapTo(window.editor(), QPoint{}), rows->size());
-        const auto columnRect = QRect(columns->mapTo(window.editor(), QPoint{}), columns->size());
-        const auto directionRect =
-            QRect(direction->mapTo(window.editor(), QPoint{}), direction->size());
-        require(rowRect.right() < columnRect.left() && rowRect.top() == columnRect.top() &&
-                    rowRect.top() > directionRect.bottom(),
-                "custom grid inputs must be side by side below layout direction");
-        for (const auto* source : {"Rows", "Columns"}) {
-            const auto label = QCoreApplication::translate("ImageStitchingEditorWidget", source);
-            bool found = false;
-            for (auto* candidate : grid->findChildren<QLabel*>())
-                found = found || candidate->text() == label;
-            require(found, "custom grid must display localized Rows and Columns labels");
-        }
+        select(typeControl, 2);
+        verify(ImageStitchingLayoutType::Free, ImageStitchingSizing::Uniform, {150, 60});
+        require(ImageStitchingSettingsStore(storage::ApplicationStorage::instance().configuration())
+                        .read()
+                        .layoutType == ImageStitchingLayoutType::Free,
+                "Free direction is persisted");
+        select(typeControl, 3);
+        verify(ImageStitchingLayoutType::Custom, ImageStitchingSizing::Uniform, {240, 60});
+        require(style->isVisible() && flow->isVisible() && count->isVisible() &&
+                    style->currentValue() == QStringLiteral("grid") &&
+                    flow->currentValue() == QStringLiteral("vertical") && count->value() == 2 &&
+                    count->minimum() == 1 && count->decimals() == 0 &&
+                    style->accessibleName() == translated("Layout style") &&
+                    style->optionLabel(0) == translated("Grid") &&
+                    style->optionLabel(1) == translated("Masonry") &&
+                    flow->accessibleName() == translated("Layout direction") &&
+                    count->accessibleName() == translated("Columns") &&
+                    form->field(count->objectName())->label() == translated("Columns"),
+                "Custom reveals localized controls with two columns in a vertical Grid");
+        const auto bounds = [&](QWidget* widget) {
+            return QRect(widget->mapTo(window.editor(), QPoint{}), widget->size());
+        };
+        require(bounds(typeControl).bottom() < bounds(style).top() &&
+                    bounds(style).bottom() < bounds(flow).top() &&
+                    bounds(flow).bottom() < bounds(count).top() &&
+                    bounds(count).bottom() < bounds(sizing).top() &&
+                    count->width() == typeControl->width(),
+                "style, direction and full-width count appear between type and sizing");
         select(sizing, 1);
-        verify(ImageStitchingDirection::Custom, ImageStitchingSizing::Original, {240, 120});
+        verify(ImageStitchingLayoutType::Custom, ImageStitchingSizing::Original, {240, 120});
+        select(style, 1);
+        verify(ImageStitchingLayoutType::Custom, ImageStitchingSizing::Original, {240, 240});
+        require(!sizing->isVisible() && count->value() == 2,
+                "Masonry hides sizing and keeps the count");
+        select(flow, 1);
+        verify(ImageStitchingLayoutType::Custom, ImageStitchingSizing::Original, {120, 120});
+        require(count->value() == 2 && count->accessibleName() == translated("Rows") &&
+                    form->field(count->objectName())->label() == translated("Rows") &&
+                    count->width() == typeControl->width(),
+                "switching direction relabels the same full-width control");
+        select(style, 0);
+        verify(ImageStitchingLayoutType::Custom, ImageStitchingSizing::Original, {120, 240});
+        require(sizing->isVisible() && sizing->currentValue() == QStringLiteral("original"),
+                "returning to Grid restores Original size");
         select(sizing, 0);
         for (int index = 0; index < 3; ++index)
             window.document()->append(image({120, 60}), QStringLiteral("extra-%1").arg(index));
-        require(rows->value() == 1 && columns->value() == 5,
-                "new images must expand columns while retaining custom rows");
-        rows->setValue(2);
-        columns->setValue(2);
-        verify(ImageStitchingDirection::Custom, ImageStitchingSizing::Uniform, {360, 120});
-        require(rows->value() == 2 && columns->value() == 3,
-                "a grid edit below capacity must expand columns and keep the requested rows");
-        const auto expanded = window.document()->settings();
-        int changes = 0;
-        QObject::connect(window.document(), &ImageStitchingDocument::changed, &window,
-                         [&] { ++changes; });
-        columns->setValue(1);
-        require(columns->value() == 3 && window.document()->settings() == expanded && changes == 0,
-                "too-small column edits must rebound even when normalized settings are unchanged");
+        verify(ImageStitchingLayoutType::Custom, ImageStitchingSizing::Uniform, {360, 120});
+        require(count->value() == 2, "adding images keeps the configured number of rows");
+        count->setValue(8);
+        verify(ImageStitchingLayoutType::Custom, ImageStitchingSizing::Uniform, {120, 300});
         const auto removed = window.document()->items().last().id;
-        require(window.document()->remove(removed) && rows->value() == 2 && columns->value() == 3,
-                "removing images must retain previously expanded grid dimensions");
-        select(direction, 0);
-        require(!grid->isVisible(), "switching away from Custom must hide its form field");
-        select(direction, 2);
-        require(rows->value() == 2 && columns->value() == 3 &&
-                    window.document()->settings().customGridInitialized,
-                "returning to Custom must retain the initialized grid");
+        require(window.document()->remove(removed) && count->value() == 8 &&
+                    window.document()->layout().size == QSize(120, 240),
+                "effective rows shrink on removal without rewriting the count");
+        select(style, 1);
+        const auto custom = window.document()->settings();
+        select(typeControl, 0);
+        require(customHidden() && sizing->isVisible(), "leaving Masonry restores ordinary sizing");
+        select(typeControl, 3);
+        require(count->value() == 8 && window.document()->settings() == custom &&
+                    !sizing->isVisible(),
+                "returning to Custom retains all three settings");
         ImageStitchingWindow customReopened;
         customReopened.present();
-        require(customReopened.document()->settings() == expanded &&
+        require(customReopened.document()->settings() == custom &&
                     reopened.document()->settings() == remembered,
-                "new windows remember expanded custom settings without changing older windows");
+                "new windows remember Custom preferences without changing older windows");
         window.editor()->setExportBusy(true);
-        require(!rows->isEnabled() && !columns->isEnabled(),
-                "exporting must disable custom dimensions with the settings form");
+        require(!style->isEnabled() && !flow->isEnabled() && !count->isEnabled(),
+                "exporting disables every Custom control");
         window.editor()->setExportBusy(false);
     }
     resetSettings();
 }
 
-void customGridInitializesNearSquareAndPersists(const QString& configurationFile) {
-    const std::array<int, 5> counts{0, 1, 2, 5, 10};
-    const std::array<QSize, 5> grids{QSize(1, 1), QSize(1, 1), QSize(2, 1), QSize(3, 2),
-                                     QSize(4, 3)};
-    for (std::size_t caseIndex = 0; caseIndex < counts.size(); ++caseIndex) {
-        // Every case starts from the uninitialized settings used by an existing installation.
+void customCountFollowsCompletedImports() {
+    for (const bool manual : {false, true}) {
         resetSettings();
-        ImageStitchingWindow window;
+        Ports ports;
+        QVector<storage::CaptureHistoryRecord> batch;
+        for (int i = 0; i < 5; ++i) {
+            const auto id = QString::number(i);
+            if (i != 2)
+                ports.history.insert(id, image());
+            batch.append(record(id));
+        }
+        ImageStitchingWindow window(nullptr, ports.services());
         window.present();
-        for (int index = 0; index < counts[caseIndex]; ++index)
-            window.document()->append(image(), QString::number(index));
-        auto* direction = window.editor()->findChild<adqt::widgets::AdSegmented*>(
-            QStringLiteral("collageDirection"));
-        require(direction != nullptr, "first-use Custom exposes its direction control");
-        direction->setCurrentValue(QStringLiteral("custom"));
-        const auto settings = window.document()->settings();
-        require(settings.customGridInitialized && settings.rows == grids[caseIndex].height() &&
-                    settings.columns == grids[caseIndex].width(),
-                "first Custom selection initializes a near-square grid, including empty collages");
+        auto* type = window.editor()->findChild<adqt::widgets::AdSegmented*>(
+            QStringLiteral("collageLayoutType"));
+        auto* count = window.editor()->findChild<adqt::widgets::AdInputNumber*>(
+            QStringLiteral("collageLayoutCount"));
+        require(type && count, "Custom count controls are available before loading");
+        type->setCurrentValue(QStringLiteral("custom"));
+        auto& configuration = storage::ApplicationStorage::instance().configuration();
+        require(count->value() == 1 &&
+                    !ImageStitchingSettingsStore(configuration).read().custom.count,
+                "a provisional one is not saved as a configured count");
+        window.present({record(QStringLiteral("missing"))});
+        waitUntil([&] { return !window.loading(); }, "unsuccessful first import completes");
+        require(!window.document()->settings().custom.count,
+                "failed imports leave the count pending");
+        window.present(batch);
+        require(window.loading(), "the import queue is active");
+        if (manual)
+            count->setValue(7);
+        waitUntil([&] { return !window.loading(); }, "mixed first import completes");
+        const int expected = manual ? 7 : 2;
+        require(window.document()->items().size() == 4 && count->value() == expected &&
+                    ImageStitchingSettingsStore(configuration).read().custom.count == expected,
+                "manual edits win, otherwise only the four accepted images initialize the count");
+        window.document()->clear();
+        window.present({record(QStringLiteral("0"))});
+        waitUntil([&] { return !window.loading(); }, "later import completes");
         require(
-            ImageStitchingSettingsStore(storage::ApplicationStorage::instance().configuration())
-                    .read() == settings,
-            "first-use grid initialization must persist direction, dimensions and status together");
+            count->value() == expected && window.document()->layout().size == QSize(3, 2),
+            "a later batch after clearing keeps the configured count and caps effective columns");
     }
+    resetSettings();
+}
+
+void customLayoutSettingsPersist(const QString& configurationFile) {
     resetSettings();
     ImageStitchingWindow first, second;
     first.present();
     second.present();
     require(first.document()->settings() == ImageStitchingSettings{} &&
                 second.document()->settings() == ImageStitchingSettings{},
-            "legacy collage defaults must remain Vertical with an uninitialized custom grid");
-    auto* firstDirection =
-        first.editor()->findChild<adqt::widgets::AdSegmented*>(QStringLiteral("collageDirection"));
-    auto* secondDirection =
-        second.editor()->findChild<adqt::widgets::AdSegmented*>(QStringLiteral("collageDirection"));
-    require(firstDirection && secondDirection, "independent windows expose their layout controls");
-    firstDirection->setCurrentValue(QStringLiteral("custom"));
-    secondDirection->setCurrentValue(QStringLiteral("custom"));
-    auto* rows =
-        first.editor()->findChild<adqt::widgets::AdInputNumber*>(QStringLiteral("collageGridRows"));
-    auto* columns = second.editor()->findChild<adqt::widgets::AdInputNumber*>(
-        QStringLiteral("collageGridColumns"));
-    require(rows && columns, "independent windows expose custom dimensions");
-    rows->setValue(4);
-    columns->setValue(5);
-    require(first.document()->settings().rows == 4 && first.document()->settings().columns == 1 &&
-                second.document()->settings().rows == 1 &&
-                second.document()->settings().columns == 5,
-            "editing custom dimensions must preserve each open window's independent settings");
+            "new windows default to Vertical with an uninitialized custom count");
+    for (int i = 0; i < 5; ++i)
+        first.document()->append(image(), QString::number(i));
+    for (auto* window : {&first, &second})
+        window->editor()
+            ->findChild<adqt::widgets::AdSegmented*>(QStringLiteral("collageLayoutType"))
+            ->setCurrentValue(QStringLiteral("custom"));
+    auto& configuration = storage::ApplicationStorage::instance().configuration();
+    require(
+        first.document()->settings().custom.count == 3 &&
+            ImageStitchingSettingsStore(configuration).read().custom.count == 3 &&
+            !second.document()->settings().custom.count,
+        "selecting Custom initializes from existing content and empty windows do not overwrite it");
+    second.editor()
+        ->findChild<adqt::widgets::AdInputNumber*>(QStringLiteral("collageLayoutCount"))
+        ->setValue(5);
+    first.editor()
+        ->findChild<adqt::widgets::AdSegmented*>(QStringLiteral("collageLayoutStyle"))
+        ->setCurrentValue(QStringLiteral("masonry"));
+    second.editor()
+        ->findChild<adqt::widgets::AdSegmented*>(QStringLiteral("collageLayoutDirection"))
+        ->setCurrentValue(QStringLiteral("horizontal"));
+    require(first.document()->settings().custom.count == 3 &&
+                first.document()->settings().custom.direction ==
+                    ImageStitchingLayoutDirection::Vertical &&
+                second.document()->settings().custom.style == ImageStitchingLayoutStyle::Grid,
+            "open windows retain independent settings");
     ImageStitchingWindow reopened;
     reopened.present();
     const auto remembered = reopened.document()->settings();
-    require(remembered.direction == ImageStitchingDirection::Custom && remembered.rows == 4 &&
-                remembered.columns == 5 && remembered.customGridInitialized,
-            "custom dimensions merge per field for subsequently opened windows");
-    auto& configuration = storage::ApplicationStorage::instance().configuration();
-    require(configuration.flushNow().success, "flush remembered custom grid settings");
+    require(remembered.layoutType == ImageStitchingLayoutType::Custom &&
+                remembered.custom.count == 5 &&
+                remembered.custom.direction == ImageStitchingLayoutDirection::Horizontal &&
+                remembered.isMasonry(),
+            "later windows merge style, direction and count by edited field");
+    require(configuration.flushNow().success, "flush remembered Custom settings");
     storage::ConfigurationStore reloaded(configurationFile, true, true, 60000);
     require(ImageStitchingSettingsStore(reloaded).read() == remembered,
-            "Custom direction, dimensions and initialization survive a fresh disk-backed read");
-    require(!configuration.setValue(QStringLiteral("collage/rows"), 0) &&
-                !configuration.setValue(QStringLiteral("collage/columns"), -1) &&
+            "Custom style, direction and count survive a fresh disk-backed read");
+    require(!configuration.setValue(QStringLiteral("collage/custom_count"), -1) &&
                 ImageStitchingSettingsStore(configuration).read() == remembered,
-            "configuration validation must reject nonpositive grid dimensions without changing "
-            "settings");
+            "negative counts cannot replace remembered settings");
     resetSettings();
 }
 
@@ -2115,7 +2426,8 @@ void exportFeedbackUsesMessagesAndBusyButtons() {
     require(copying && copying->type() == AdMessage::Type::Loading &&
                 copying->content() == QStringLiteral("Preparing stitched image…") &&
                 !hasInlineStatus(first) && button(first, "collageCopy")->busy() &&
-                !button(first, "collageSave")->busy(),
+                !button(first, "collageSave")->busy() &&
+                !button(first, "collageImageEditing")->isEnabled(),
             "copy preparation uses a loading Message and the Copy button without a bottom prompt");
     second.save();
     QPointer<AdMessageHandle> saving = statusMessage(second);
@@ -2138,7 +2450,9 @@ void exportFeedbackUsesMessagesAndBusyButtons() {
     waitUntil([&] { return firstPorts.saves.size() == 1; }, "retry starts the save workflow");
     firstPorts.saves.first().complete(false, {});
     require(!statusMessage(first) && !hasInlineStatus(first) &&
-                !button(first, "collageSave")->busy() && button(first, "collageSave")->isEnabled(),
+                !button(first, "collageSave")->busy() &&
+                button(first, "collageSave")->isEnabled() &&
+                button(first, "collageImageEditing")->isEnabled(),
             "save cancellation clears feedback and loading so the action can be retried");
     first.copy();
     waitUntil([&] { return firstPorts.copies.size() == 2; }, "copy retry starts its workflow");
@@ -2164,10 +2478,12 @@ void exportCompletionFailureCancellationAndHistoryIsolation(const QString& direc
     const QString automaticDirectory = QDir(directory).filePath(QStringLiteral("automatic"));
     require(QDir().mkpath(automaticDirectory), "create isolated automatic-save destination");
     const storage::ScreenshotSettings settings;
-    require(settings.setAutoSaveAfterExecutionActions({QStringLiteral("copy_screenshot")}) &&
+    require(settings.setExportTasks(snow_shot::storage::ExportTrigger::ScreenshotCopy,
+                                    snow_shot::storage::ExportTask::AutoSave) &&
                 settings.setCopyImageFileToClipboard(false) &&
                 settings.setImageSaveDirectory(automaticDirectory) &&
-                settings.autoSaveAfterExecution(QStringLiteral("copy_screenshot")),
+                settings.exportTasks(storage::ExportTrigger::ScreenshotCopy)
+                    .testFlag(storage::ExportTask::AutoSave),
             "enable the existing screenshot auto-save setting in isolated real configuration");
     Ports ports;
     auto services = ports.services();
@@ -2235,7 +2551,8 @@ void exportCompletionFailureCancellationAndHistoryIsolation(const QString& direc
                 repository.recordsSnapshot().records == before.records &&
                 QDir(automaticDirectory).entryList(QDir::Files).isEmpty() &&
                 ports.saves.size() == 2 &&
-                settings.autoSaveAfterExecution(QStringLiteral("copy_screenshot")),
+                settings.exportTasks(storage::ExportTrigger::ScreenshotCopy)
+                    .testFlag(storage::ExportTask::AutoSave),
             "collage exports never add history or trigger screenshot automatic saving");
 }
 
@@ -2268,6 +2585,83 @@ void nativeClipboardLimitsRejectBeforePreparation() {
             "known native clipboard limits fail before expensive preparation and preserve saving");
 }
 #endif
+
+void freeLayoutExportPixels(const QString& directory) {
+    resetSettings();
+    Ports ports;
+    ImageStitchingWindow window(nullptr, ports.services());
+    window.present();
+    auto* document = window.document();
+    auto settings = document->settings();
+    settings.layoutType = ImageStitchingLayoutType::Free;
+    settings.background = Qt::transparent;
+    settings.border = 1;
+    document->setSettings(settings);
+    document->append(image({4, 4}, QColor(255, 0, 0, 128)), QStringLiteral("red"));
+    const auto upper =
+        document->append(image({4, 4}, QColor(0, 0, 255, 128)), QStringLiteral("blue"));
+    require(document->setFreePlacement(upper, {{0, -1}, {}}),
+            "position the upper image left of the lower one");
+    QImage expected(8, 7, QImage::Format_RGBA8888);
+    expected.fill(Qt::transparent);
+    for (int y = 0; y < expected.height(); ++y) {
+        for (int x = 0; x < expected.width(); ++x) {
+            const bool red = QRect(3, 2, 4, 4).contains(x, y);
+            const bool blue = QRect(1, 1, 4, 4).contains(x, y);
+            if (blue && red)
+                expected.setPixelColor(x, y, QColor(85, 0, 170, 192));
+            else if (blue)
+                expected.setPixelColor(x, y, QColor(0, 0, 255, 128));
+            else if (red)
+                expected.setPixelColor(x, y, QColor(255, 0, 0, 128));
+        }
+    }
+    const auto verify = [&](const QImage& actual) {
+        require(actual.size() == expected.size(),
+                "export uses the tight Free canvas with its border");
+        for (int y = 0; y < expected.height(); ++y)
+            for (int x = 0; x < expected.width(); ++x)
+                require(actual.pixelColor(x, y) == expected.pixelColor(x, y),
+                        "export has exact layered pixels and no preview adornments");
+    };
+    button(window, "collageImageEditing")->click();
+    require(ports.edits.size() == 1, "editor received a snapshot");
+    ScreenshotExportArtifact edit(ports.edits.takeFirst());
+    bool edited = false;
+    require(edit.requestImage(&window,
+                              [&](ScreenshotExportImageResult result) {
+                                  verify(result.image);
+                                  edited = true;
+                              }),
+            "request editor pixels");
+    waitUntil([&] { return edited; }, "editor snapshot rendered");
+    window.copy();
+    waitUntil([&] { return !ports.copies.isEmpty(); }, "clipboard snapshot prepared");
+    bool copied = false;
+    require(ports.copies.front().artifact->requestClipboard(
+                &window,
+                [&](ScreenshotExportClipboardResult result) {
+                    verify(QImage::fromData(result.payload.pngBytes(), "PNG"));
+                    copied = true;
+                }),
+            "request the encoded clipboard payload");
+    waitUntil([&] { return copied; }, "clipboard PNG prepared");
+    ports.copies.front().complete(false, {});
+    window.save();
+    waitUntil([&] { return !ports.saves.isEmpty(); }, "save snapshot prepared");
+    const auto path = QDir(directory).filePath(QStringLiteral("free-collage.png"));
+    bool saved = false;
+    require(ports.saves.front().artifact->requestSaveToPath(
+                &window, path, ScreenshotImageFileFormat::Png, {},
+                [&](const ScreenshotExportTaskResult& result) {
+                    require(result.succeeded(), "Free PNG was written");
+                    saved = true;
+                }),
+            "request PNG encoding");
+    waitUntil([&] { return saved; }, "PNG save complete");
+    verify(QImage(path));
+    ports.saves.front().complete(true, {});
+}
 
 void completedFileSaveUsesExistingWriter(const QString& directory) {
     resetSettings();
@@ -2581,6 +2975,12 @@ int main(int argc, char* argv[]) {
     timed("Theme initialization",
           [&] { styles::ThemeManager::instance().initialize(application); });
     const auto arguments = QApplication::arguments();
+    if (arguments.contains(QStringLiteral("--color-sampling-only"))) {
+        timed("Background color sampling", samplingEscapeAndPersistence);
+        ScreenshotExportCoordinator::shared().shutdown();
+        storage.shutdown();
+        return 0;
+    }
     if (arguments.contains(QStringLiteral("--file-dialog-only"))) {
         timed("Localized file-dialog listings", localizedFileDialogsListAllSupportedImages);
         ScreenshotExportCoordinator::shared().shutdown();
@@ -2598,6 +2998,10 @@ int main(int argc, char* argv[]) {
         return 0;
     }
     if (arguments.contains(QStringLiteral("--selected-files-only"))) {
+        timed("Unopened Explorer imports release their session",
+              unreadableShellImportsRetireWithoutBuildingUi);
+        timed("Explorer selection during export", explorerBatchesWaitForExport);
+        timed("Toolbar drop imports", toolbarDropsAppendFilesAndInlineImage);
         timed("Selected-file ordered imports", selectedFilesOpenAndAppendInOrder);
         timed("Empty selections and query failures", emptySelectionsAndFailuresKeepWindowOpen);
         timed("Selected-file cancellation", selectedFileQueriesCancelWithWindowLifecycle);
@@ -2653,6 +3057,7 @@ int main(int argc, char* argv[]) {
     }
     if (arguments.contains(QStringLiteral("--footer-only"))) {
         timed("Footer output descriptions", outputDescriptionsInFooter);
+        timed("Static result image editing", imageEditingOpensTheCurrentStaticResult);
         waitUntil([] { return ScreenshotExportCoordinator::shared().pendingJobCount() == 0; },
                   "footer tests drain export jobs");
         ScreenshotExportCoordinator::shared().shutdown();
@@ -2674,8 +3079,9 @@ int main(int argc, char* argv[]) {
     }
     if (arguments.contains(QStringLiteral("--layout-controls-only"))) {
         timed("Localized layout controls", localizedLayoutControlsUpdateAndRememberSettings);
-        timed("Custom grid initialization and persistence", [&] {
-            customGridInitializesNearSquareAndPersists(
+        timed("Custom count during import", customCountFollowsCompletedImports);
+        timed("Custom layout persistence", [&] {
+            customLayoutSettingsPersist(
                 QDir(storage.configurationDirectory()).filePath(QStringLiteral("config.json")));
         });
         ScreenshotExportCoordinator::shared().shutdown();
@@ -2695,6 +3101,7 @@ int main(int argc, char* argv[]) {
         std::cout << "Collage import feedback tests passed\n";
         return 0;
     }
+    timed("Background color sampling", samplingEscapeAndPersistence);
     timed("Window pin", windowPinStartsEnabledAndPreservesEdits);
     timed("Centered window placement", windowOpensCenteredOnCurrentScreen);
     singletonWindowScenarios();
@@ -2703,6 +3110,7 @@ int main(int argc, char* argv[]) {
     timed("Selected-file cancellation", selectedFileQueriesCancelWithWindowLifecycle);
     timed("Independent windows and close", independentWindowsAndClosePolicy);
     timed("Footer output descriptions", outputDescriptionsInFooter);
+    timed("Static result image editing", imageEditingOpensTheCurrentStaticResult);
     timed("Static placement exports", staticPlacementExportSnapshots);
     timed("Export feedback", exportFeedbackUsesMessagesAndBusyButtons);
     timed("Import feedback", importFeedbackUsesMessagesWithoutLayoutChanges);
@@ -2724,8 +3132,9 @@ int main(int argc, char* argv[]) {
             QDir(storage.configurationDirectory()).filePath(QStringLiteral("config.json")));
     });
     timed("Localized layout controls", localizedLayoutControlsUpdateAndRememberSettings);
-    timed("Custom grid initialization and persistence", [&] {
-        customGridInitializesNearSquareAndPersists(
+    timed("Custom count during import", customCountFollowsCompletedImports);
+    timed("Custom layout persistence", [&] {
+        customLayoutSettingsPersist(
             QDir(storage.configurationDirectory()).filePath(QStringLiteral("config.json")));
     });
     timed("Export completion and history isolation",
@@ -2733,6 +3142,7 @@ int main(int argc, char* argv[]) {
 #ifdef Q_OS_WIN
     timed("Native clipboard limits", nativeClipboardLimitsRejectBeforePreparation);
 #endif
+    timed("Free layout exports", [&] { freeLayoutExportPixels(directory.path()); });
     timed("Completed file save", [&] { completedFileSaveUsesExistingWriter(directory.path()); });
     timed("Save result lifetime",
           [&] { saveResultDefersImageStitchingCompletion(directory.path()); });

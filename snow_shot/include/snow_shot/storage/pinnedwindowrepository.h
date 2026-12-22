@@ -5,6 +5,7 @@
 #include "snow_shot/storage/preparedpngimage.h"
 #include "snow_shot/storage/storageresult.h"
 
+#include <QSet>
 #include <QVector>
 
 #include <QDateTime>
@@ -42,6 +43,7 @@ struct PinnedWindowPreviewSource final {
     QDateTime createdUtc{};
     std::optional<PinnedTextStyle> textStyle;
     PinnedTextFormat textFormat = PinnedTextFormat::PlainText;
+    QSize naturalSize;
 };
 
 enum class PinnedWindowOperation {
@@ -65,6 +67,13 @@ class PinnedWindowRepository final {
         std::function<void(PinnedWindowOperation)> operationObserved = {});
     ~PinnedWindowRepository();
 
+    // Old document pins sometimes stored only the clipboard text and a separate
+    // mask. The application supplies its normal text rasterizer for those reads.
+    using LegacyTextRenderer = QImage (*)(const PinnedWindowRecord&,
+                                          const std::function<bool(qint64)>&,
+                                          const std::function<bool()>&);
+    void setLegacyTextRenderer(LegacyTextRenderer renderer);
+
     [[nodiscard]] static constexpr int maximumGroupCount() {
         return 128;
     }
@@ -72,21 +81,32 @@ class PinnedWindowRepository final {
     // Allocation admission runs while the payload revision is leased; the
     // callback must not start another payload read, flush, retention, or storage suspension.
     [[nodiscard]] std::optional<PinnedWindowRecord>
-    loadRecord(const QString& id, std::function<bool(qint64)> allocationCheck = {}) const;
+    loadRecord(const QString& id, std::function<bool(qint64)> allocationCheck = {},
+               std::function<bool()> cancelled = {}) const;
+    // Full previews and thumbnails may poll cancellation from a codec worker.
     [[nodiscard]] std::optional<PinnedWindowPreviewSource>
     loadPreviewSource(const QString& id, std::function<bool(qint64)> allocationCheck = {},
                       std::function<bool()> cancelled = {}) const;
+    [[nodiscard]] std::optional<PinnedWindowPreviewSource>
+    loadThumbnailSource(const QString& id, QSize targetSize,
+                        std::function<bool()> cancelled = {}) const;
     [[nodiscard]] std::optional<quint64> previewSourceRevision(const QString& id,
                                                                bool* colorSwatch = nullptr) const;
     [[nodiscard]] QVector<PinnedWindowSummary> summaries() const;
+    // Management applies its own activity ordering; skip the repository's timestamp sort.
+    [[nodiscard]] QVector<PinnedWindowSummary> unorderedSummaries() const;
     // One metadata snapshot across persisted records and pending first saves.
     [[nodiscard]] QVector<PinnedWindowSummary> summariesIncludingPending() const;
+    [[nodiscard]] UnpresentedPins unpresentedGroupPins(const QString& groupId,
+                                                       const QSet<QString>& presentedIds) const;
     // Looks up either lifecycle state without reading source or document payloads.
     [[nodiscard]] std::optional<PinnedWindowSummary> summary(const QString& id) const;
     // Reserved pins can be hidden or moved before their source payload is saved.
     [[nodiscard]] QVector<PinnedWindowSummary> pendingSummaries() const;
     // Reads source identity without materializing any persisted image payload.
     [[nodiscard]] PinnedSourceIdentity sourceIdentity(const QString& id) const;
+    // A legacy source needs a full read and a successful commit before file actions are safe.
+    [[nodiscard]] bool needsFileMigration(const QString& id) const;
     // Resolves only persisted managed content; never flushes a pending first save.
     [[nodiscard]] std::optional<QString> revealPath(const QString& id) const;
     // Resolves a persisted image file without decoding it or falling back to a directory or text.
@@ -143,6 +163,9 @@ class PinnedWindowRepository final {
     // Updates close state immediately; the caller must request retention cleanup separately.
     [[nodiscard]] StorageResult
     markClosedDeferred(const QString& id, QDateTime when = QDateTime::currentDateTimeUtc());
+    // Validate visibility and group membership for the whole batch before changing any record.
+    [[nodiscard]] StorageResult closeUnpresentedDeferred(const QString& groupId,
+                                                         const UnpresentedPins& pins);
     [[nodiscard]] StorageResult beginRestore(const QString& id);
     void cancelRestore(const QString& id);
     [[nodiscard]] StorageResult markRestored(const QString& id);
@@ -162,7 +185,11 @@ class PinnedWindowRepository final {
     [[nodiscard]] QString lastError() const;
 
   private:
-    [[nodiscard]] QVector<PinnedWindowSummary> summariesImpl(bool includePending) const;
+    [[nodiscard]] std::optional<PinnedWindowPreviewSource>
+    loadPreviewSourceImpl(const QString& id, std::function<bool(qint64)> allocationCheck,
+                          std::function<bool()> cancelled, QSize targetSize) const;
+    [[nodiscard]] QVector<PinnedWindowSummary> summariesImpl(bool includePending,
+                                                             bool sorted = true) const;
     [[nodiscard]] StorageResult createImpl(PinnedWindowRecord record, PreparedPngImage sourceImage,
                                            bool requireReservation);
     [[nodiscard]] StorageResult createImpl(PinnedWindowRecord record, bool requireReservation);
@@ -171,6 +198,7 @@ class PinnedWindowRepository final {
                                                bool enforceImmediately);
     mutable std::recursive_mutex m_accessMutex;
     bool m_suspended = false;
+    LegacyTextRenderer m_legacyTextRenderer = nullptr;
     struct Impl;
     // Readers retain the admitted storage generation across migration.
     std::shared_ptr<Impl> m_impl;

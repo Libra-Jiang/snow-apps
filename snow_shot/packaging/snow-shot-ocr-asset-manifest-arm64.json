@@ -2,24 +2,24 @@
   "schema": 2,
   "default_model": "small",
   "runtime": {
-    "version": "1.2.1",
+    "version": "1.5.8",
     "platform": "windows-arm64",
     "archive": {
-      "name": "snow-ocr-runtime-1.2.1-windows-arm64.zip",
-      "size": 8723675,
-      "sha256": "b6ad5084dff63417b1c77966c5cafc610ebbc22c8a5c0b99a85498b1c9625aeb",
-      "url": "https://www.modelscope.cn/models/mgchao/SnowShotOCR/resolve/master/runtime/1.2.1/windows-arm64/snow-ocr-runtime-1.2.1-windows-arm64.zip"
+      "name": "snow-ocr-runtime-1.5.8-windows-arm64.zip",
+      "size": 8880520,
+      "sha256": "adbeb68e44d29c18455b77f24bfbdc43d81b9e214a4edf024e02d53e67ad1427",
+      "url": "https://www.modelscope.cn/models/mgchao/SnowShotOCR/resolve/master/runtime/1.5.8/windows-arm64/snow-ocr-runtime-1.5.8-windows-arm64.zip"
     },
     "files": [
       {
-        "name": "snow-ocr-process-1.2.1-windows-arm64.exe",
-        "size": 11170816,
-        "sha256": "9795d83949c0dd41b5737c2fb22c493e1c794329da4608ac68cfeb39053ecad1"
+        "name": "snow-ocr-process-1.5.8-windows-arm64.exe",
+        "size": 11495936,
+        "sha256": "ddc1bb556e4c2552303befa3bf3d38524e3c6d03c53a402b35e81a7404016415"
       },
       {
         "name": "runtime-manifest.json",
         "size": 296,
-        "sha256": "f04b5cca1991f4a7a194d3bfec6484285950b345e3a0d6c2747a1832f588f2b4"
+        "sha256": "9b4c808643c1e15684e82dfccef8d1bdcf27604166dcbd79db1cc2b67802bbc3"
       }
     ]
   },
@@ -104,6 +104,71 @@
           "url": "https://www.modelscope.cn/models/mgchao/SnowShotOCR/resolve/master/PP-OCRv6/medium/ppocrv6_dict.txt"
         }
       ]
+    },
+    {
+      "type": "russian_v5",
+      "id": "ppocrv5-eslav-bdfaaff",
+      "detector": "PP-OCRv6_det_small.onnx",
+      "recognizer": "eslav_PP-OCRv5_mobile_rec.onnx",
+      "dictionary": "ppocrv5_eslav_dict.txt",
+      "files": [
+        {
+          "name": "PP-OCRv6_det_small.onnx",
+          "size": 9929594,
+          "sha256": "090f04abcd9d9a7498bc4ebf677e4cb9bdce1fe4197ddb7e529f1ef44e1ff94f",
+          "url": "https://www.modelscope.cn/models/mgchao/SnowShotOCR/resolve/master/PP-OCRv6/small/PP-OCRv6_det_small.onnx"
+        },
+        {
+          "name": "eslav_PP-OCRv5_mobile_rec.onnx",
+          "size": 7913866,
+          "sha256": "bdfaaffd45431bd2143557855b0a5555456af3a21a28572c6606d9108d57549e",
+          "url": "https://www.modelscope.cn/models/mgchao/SnowShotOCR/resolve/00097078ded7137f71af40aa9b837c066e486ecc/PP-OCRv5/mobile/eslav_PP-OCRv5_mobile_rec.onnx"
+        },
+        {
+          "name": "ppocrv5_eslav_dict.txt",
+          "size": 1663,
+          "sha256": "3e95f1581557162870cacdba5af91a4c6be2890710d395b0c3c7578e7ee5e6eb",
+          "url": "https://www.modelscope.cn/models/mgchao/SnowShotOCR/resolve/00097078ded7137f71af40aa9b837c066e486ecc/PP-OCRv5/mobile/ppocrv5_eslav_dict.txt"
+        }
+      ]
+    },
+    {
+      "type": "korean_v5",
+      "id": "ppocrv5-korean-6ec2f5c",
+      "detector": "PP-OCRv6_det_small.onnx",
+      "recognizer": "korean_PP-OCRv5_mobile_rec.onnx",
+      "dictionary": "ppocrv5_korean_dict.txt",
+      "files": [
+        {
+          "name": "PP-OCRv6_det_small.onnx",
+          "size": 9929594,
+          "sha256": "090f04abcd9d9a7498bc4ebf677e4cb9bdce1fe4197ddb7e529f1ef44e1ff94f",
+          "url": "https://www.modelscope.cn/models/mgchao/SnowShotOCR/resolve/master/PP-OCRv6/small/PP-OCRv6_det_small.onnx"
+        },
+        {
+          "name": "korean_PP-OCRv5_mobile_rec.onnx",
+          "size": 13490814,
+          "sha256": "6ec2f5c3cf85539ea25862ef9bd5990d92891975d1886e1632ca16f695e04c48",
+          "url": "https://www.modelscope.cn/models/mgchao/SnowShotOCR/resolve/00097078ded7137f71af40aa9b837c066e486ecc/PP-OCRv5/mobile/korean_PP-OCRv5_mobile_rec.onnx"
+        },
+        {
+          "name": "ppocrv5_korean_dict.txt",
+          "size": 47451,
+          "sha256": "a88071c68c01707489baa79ebe0405b7beb5cca229f4fc94cc3ef992328802d7",
+          "url": "https://www.modelscope.cn/models/mgchao/SnowShotOCR/resolve/00097078ded7137f71af40aa9b837c066e486ecc/PP-OCRv5/mobile/ppocrv5_korean_dict.txt"
+        }
+      ]
     }
-  ]
+  ],
+  "paragraph_model": {
+    "id": "line2para-1-2-956253e",
+    "files": [
+      {
+        "name": "line2para_1_2-epoch12-signed-1.625.onnx",
+        "size": 3061303,
+        "sha256": "956253efb9eefe81692b5ba88b2923f1a012427933768acd5657c509b7363ac5",
+        "url": "https://www.modelscope.cn/models/mgchao/SnowShotOCR/resolve/master/line2para/line2para_1_2-epoch12-signed-1.625.onnx?download=true"
+      }
+    ]
+  }
 }

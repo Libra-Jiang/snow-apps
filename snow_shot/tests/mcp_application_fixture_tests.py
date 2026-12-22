@@ -206,7 +206,7 @@ def resource(client, uri):
 
 def exercise_native_capture(client, directory):
     begun = client.tool("snow_shot_screenshot_begin", {
-        "presentation": "silent", "target": "current_monitor", "capture_cursor": False})
+        "presentation": "silent", "target": "current_monitor"})
     session_id = begun["result"]["session_id"]
     state = client.tool("snow_shot_screenshot_state", {"session_id": session_id})
     assert state["result"]["active"] and state["result"]["presentation"] == "silent", state
@@ -233,38 +233,39 @@ def exercise_native_capture(client, directory):
         saved["result"]["sha256"], saved
     client.tool("snow_shot_screenshot_cancel", {"session_id": session_id})
     direct = client.request("tools/call", {"name": "snow_shot_screenshot_direct_capture",
-                                          "arguments": {"target": "current_monitor", "output": "render",
-                                                        "capture_cursor": False}})
+                                          "arguments": {"target": "current_monitor", "output": "render"}})
     assert not direct.get("isError") and direct["structuredContent"]["result"]["finished"], direct
     assert any(block["type"] == "image" for block in direct["content"]), direct
     direct_target = directory / "native-direct.png"
     direct_save = client.tool("snow_shot_screenshot_direct_capture", {
-        "target": "current_monitor", "output": "save", "path": str(direct_target),
-        "capture_cursor": False})
+        "target": "current_monitor", "output": "save", "path": str(direct_target)})
     assert direct_target.is_file() and direct_target.stat().st_size > 32 and \
         direct_save["result"]["finished"], direct_save
 
 
-def exercise_recording(client, directory):
+def exercise_recording(client, directory, bridge, descriptor):
     display = client.tool("snow_shot_app_displays")["result"]["displays"][0]
     bounds = display.get("physical_bounds", display["logical_bounds"])
     target = directory / "fixture-recording.mp4"
-    client.tool("snow_shot_recording_start", {
-        "region": [bounds[0] + 10, bounds[1] + 10, 160, 120],
-        "options": {"path": str(target), "format": "mp4", "frame_rate": 5,
-                    "clarity": "480p", "encoder": "h264", "encoding_preset": "ultrafast",
-                    "microphone": False, "system_audio": False, "show_cursor": False,
-                    "show_keyboard": False, "start_delay_seconds": 0}})
 
-    def state():
-        value = client.tool("snow_shot_recording_state")
+    def start(path, post_processing):
+        return client.tool("snow_shot_recording_start", {
+            "region": [bounds[0] + 10, bounds[1] + 10, 160, 120],
+            "options": {"path": str(path), "format": "mp4", "frame_rate": 5,
+                        "clarity": "480p", "encoder": "h264", "encoding_preset": "ultrafast",
+                        "microphone": False, "system_audio": False, "show_cursor": False,
+                        "show_keyboard": False, "start_delay_seconds": 0,
+                        "post_processing": post_processing}})
+
+    def state(task_id=None):
+        value = client.tool("snow_shot_recording_state", {"task_id": task_id} if task_id else {})
         assert not value["result"].get("error"), value
         return value
 
-    def wait_for(predicate):
+    def wait_for(predicate, task_id=None):
         deadline = time.monotonic() + 30
         while time.monotonic() < deadline:
-            value = state()
+            value = state(task_id)
             if predicate(value["result"]):
                 return value
             time.sleep(.05)
@@ -276,6 +277,7 @@ def exercise_recording(client, directory):
             "recording_id": value["result"]["recording_id"],
             "expected_revision": value["revision"], "action": action, **arguments})
 
+    start(target, post_processing=True)
     wait_for(lambda value: value["state"] == "recording" and not value["busy"])
     # Recording, capture acquisition and background editing have distinct leases.
     captured = await_job(client, client.tool("snow_shot_document_open", {
@@ -289,12 +291,32 @@ def exercise_recording(client, directory):
         {"type": "rectangle", "bounds": [bounds[0] + 25, bounds[1] + 25, 30, 20]}]})
     control("resume")
     time.sleep(.35)
-    control("stop")
-    final = wait_for(lambda value: value["finalized"] and value.get("artifact_status") == "ready")
-    assert final["result"]["duration_ms"] > 0, final
+    stopped = control("stop")["result"]
+    task_id = stopped["task_id"]
+    recording_id = stopped["recording_id"]
+    wait_for(lambda value: value["state"] == "idle" and value.get("render_phase") != "preparing_source")
+    next_target = directory / "next-recording.mp4"
+    start(next_target, post_processing=False)
+    active = wait_for(lambda value: value["state"] == "recording" and not value["busy"])
+    assert active["result"]["recording_id"] != recording_id
+    assert task_id in {task["task_id"] for task in active["result"]["export_tasks"]}, active
+    task = wait_for(lambda value: value["finalized"] and value.get("artifact_status") == "ready", task_id)
+    assert task["result"]["recording_id"] == recording_id and task["result"]["render_duration_ms"] > 0
+    assert task["result"]["render_phase"] == "succeeded" and not task["result"]["available_actions"]
     assert target.is_file() and target.stat().st_size > 32
-    artifact = final["result"]["artifact"]
+    artifact = task["result"]["artifact"]
     assert artifact["mime_type"] == "video/mp4" and artifact["byte_count"] == target.stat().st_size
+    request = {"recording_id": recording_id, "task_id": task_id, "action": "retry",
+               "expected_revision": task["revision"]}
+    client.tool("snow_shot_recording_control", {**request, "expected_revision": 1}, error="stale_revision")
+    client.tool("snow_shot_recording_control", request, error="invalid_state")
+    other = Client(bridge, descriptor)
+    try:
+        assert other.tool("snow_shot_recording_state")["result"]["export_tasks"] == []
+        other.tool("snow_shot_recording_state", {"task_id": task_id}, error="task_not_found")
+        other.tool("snow_shot_recording_control", request, error="task_not_found")
+    finally:
+        other.close()
     expected = hashlib.sha256(target.read_bytes()).hexdigest()
     assert artifact["sha256"] == expected
     # The retained artifact must not change if the user's destination is replaced.
@@ -303,6 +325,11 @@ def exercise_recording(client, directory):
         "artifact_id": artifact["artifact_id"], "offset": 0, "max_bytes": 64}})
     assert not read.get("isError"), read
     assert read["structuredContent"]["result"]["sha256"] == expected
+    wait_for(lambda value: value["duration_ms"] > 0)
+    control("stop")
+    final = wait_for(lambda value: value["finalized"] and value.get("artifact_status") == "ready")
+    assert final["result"]["duration_ms"] > 0 and Path(final["result"]["path"]) == next_target, final
+    assert final["result"]["task_id"] != task_id and len(final["result"]["export_tasks"]) == 2
     control("close")
 
 
@@ -370,6 +397,35 @@ def exercise_application(client, directory):
                 "values": {delay["id"]: 5, "unknown.fixture.setting": True}}, error="invalid_parameters")
     updated = client.tool("snow_shot_settings_get")["result"]["fields"]
     assert next(field for field in updated if field["id"] == delay["id"])["value"] == 3
+
+    binding_fields = ("quick.screenshot-delay", "quick.screenshot-copy")
+    original_bindings = {field_id: fields[field_id]["value"] for field_id in binding_fields}
+    assigned_bindings = {
+        binding_fields[0]: [{"portable": "Ctrl+Shift+F17"}],
+        binding_fields[1]: [{"portable": "Ctrl+Shift+F18"}],
+    }
+    swapped_bindings = {
+        binding_fields[0]: assigned_bindings[binding_fields[1]],
+        binding_fields[1]: assigned_bindings[binding_fields[0]],
+    }
+    before = revision()
+    for invalid in ([{"portable": f"Ctrl+Shift+F{i}"} for i in (17, 19, 20)],
+                    [{"portable": "Ctrl+Shift+F17"}, {"portable": "UnknownFutureKey"}]):
+        client.tool("snow_shot_settings_update", {"expected_revision": before, "values": {
+            binding_fields[0]: invalid, binding_fields[1]: assigned_bindings[binding_fields[1]],
+        }}, error="invalid_parameters")
+        snapshot = client.tool("snow_shot_settings_get")
+        assert snapshot["revision"] == before
+        assert {field["id"]: field["value"] for field in snapshot["result"]["fields"]
+                if field["id"] in binding_fields} == original_bindings
+    for bindings in (assigned_bindings, swapped_bindings, original_bindings):
+        applied = client.tool("snow_shot_settings_update", {
+            "expected_revision": revision(), "values": bindings})["result"]["applied_fields"]
+        assert set(applied) == set(bindings)
+        current = {field["id"]: field["value"] for field in
+                   client.tool("snow_shot_settings_get")["result"]["fields"]}
+        actual = {field_id: current[field_id] for field_id in binding_fields}
+        assert actual == bindings, (actual, bindings)
 
     model = {"id": "95ca84ed-5dcb-42ea-bf6c-c47bf6e87d4b", "name": "Fixture model",
              "base_url": "https://example.invalid/v1", "model": "fixture",
@@ -571,7 +627,15 @@ def exercise(client, directory):
     mutate("snow_shot_pinned_action", action="hide")
     assert not pin_state()["result"]["visible"]
     mutate("snow_shot_pinned_action", action="show")
-    assert pin_state()["result"]["visible"]
+    # Show acknowledges admission; an unloaded pin restores its payload on a worker and
+    # presents its first frame later, just like the animated restore fixture below.
+    deadline = time.monotonic() + 10
+    while True:
+        restored = pin_state()["result"]
+        if restored.get("ready", False) and restored["visible"]:
+            break
+        assert time.monotonic() < deadline, restored
+        time.sleep(.025)
     replacement = directory / "replacement.png"
     png(replacement, 100, 70)
     mutate("snow_shot_pinned_replace", source={"kind": "file", "path": str(replacement)})
@@ -602,6 +666,63 @@ def exercise(client, directory):
             "scope": "Isolated app storage and local HTTP provider; no external providers or recording devices"}
 
 
+def mutate_pin(client, identifier, tool, expected_error=None, **kwargs):
+    deadline = time.monotonic() + 10
+    while time.monotonic() < deadline:
+        current = client.tool("snow_shot_pinned_get", {"id": identifier})
+        response = client.request("tools/call", {"name": tool, "arguments": dict(
+            id=identifier, expected_revision=current["revision"], **kwargs)})
+        result = response["structuredContent"]
+        if not response.get("isError", False):
+            assert expected_error is None, (expected_error, response)
+            return result
+        error = result["error"]["code"]
+        if error == expected_error:
+            return result
+        assert error in ("stale_revision", "busy"), response
+        time.sleep(.025)
+    raise AssertionError("pin never reached a stable revision")
+
+
+def exercise_pin_actions(client, directory):
+    source = directory / "pin.png"
+    png(source, 240, 180)
+    created = client.tool("snow_shot_pinned_create", {"source": {"kind": "file", "path": str(source)}})
+    identifier = created["result"]["id"]
+
+    def update(**properties):
+        return mutate_pin(client, identifier, "snow_shot_pinned_update", properties=properties)["result"]
+
+    def edit(action, **payload):
+        return mutate_pin(client, identifier, "snow_shot_pinned_edit", action=action, payload=payload)["result"]
+
+    original = created["result"]["geometry"]
+    assert not edit("editing", enabled=False)["editing"]
+    assert update(thumbnail=True)["thumbnail"]
+    for _ in range(2):
+        reply = edit("editing", enabled=True)
+        assert reply["editing"] and not reply["thumbnail"] and reply["geometry"] == original, reply
+    assert update(click_through=True)["click_through"]
+    reply = edit("tool", tool="arrow")
+    assert reply["editing"] and not reply["click_through"] and reply["active_tool"] == "arrow", reply
+    assert update(thumbnail=True)["thumbnail"]
+    reply = edit("tool", tool="rectangle")
+    assert reply["editing"] and not reply["thumbnail"] and reply["geometry"] == original, reply
+    state = client.tool("snow_shot_pinned_get", {"id": identifier})["result"]
+    assert state["active_tool"] == reply["active_tool"] and state["editing"]
+    assert not edit("editing", enabled=False)["editing"]
+    for key, value in (("scale_percent", 501), ("opacity_percent", 9)):
+        current = client.tool("snow_shot_pinned_get", {"id": identifier})
+        client.request("tools/call", {"name": "snow_shot_pinned_update", "arguments": {
+            "id": identifier, "expected_revision": current["revision"],
+            "properties": {key: value, "thumbnail": True}}}, expected_rpc_error=-32602)
+        assert not client.tool("snow_shot_pinned_get", {"id": identifier})["result"]["thumbnail"]
+    assert update(click_through_opacity_percent=0)["click_through_opacity_percent"] == 0
+    mutate_pin(client, identifier, "snow_shot_pinned_action", action="destroy")
+    return {"domains": ["pinned_editing", "pinned_tools", "pinned_geometry", "quit_acknowledgement"],
+            "scope": "Pinned action replies and subsequent reads through the local MCP bridge"}
+
+
 def exercise_animation(client, directory):
     for kind in ("gif", "webp", "apng"):
         source = directory / f"animation-source.{kind}"
@@ -615,22 +736,8 @@ def exercise_animation(client, directory):
         def state():
             return client.tool("snow_shot_pinned_get", {"id": identifier})
 
-        def mutate(tool, expected_error=None, **kwargs):
-            deadline = time.monotonic() + 10
-            while time.monotonic() < deadline:
-                current = state()
-                response = client.request("tools/call", {"name": tool, "arguments": dict(
-                    id=identifier, expected_revision=current["revision"], **kwargs)})
-                result = response["structuredContent"]
-                if not response.get("isError", False):
-                    assert expected_error is None, (expected_error, response)
-                    return result
-                error = result["error"]["code"]
-                if error == expected_error:
-                    return result
-                assert error in ("stale_revision", "busy"), response
-                time.sleep(.025)
-            raise AssertionError("animated pin never reached a stable revision")
+        def mutate(tool, **kwargs):
+            return mutate_pin(client, identifier, tool, **kwargs)
 
         # Disabling editing verifies that imports retained animation identity,
         # rather than silently pinning only the first decoded frame.
@@ -745,6 +852,8 @@ def main():
     parser.add_argument("bridge", type=lambda value: Path(value).resolve(strict=True))
     parser.add_argument("application", type=lambda value: Path(value).resolve(strict=True))
     parser.add_argument("--platform", default="offscreen", choices=("offscreen", "windows", "cocoa"))
+    parser.add_argument("--recording-only", action="store_true",
+                        help="run only the native recording and export-task checks")
     parser.add_argument("--recording", action="store_true",
                         help="Also record a small native region with microphone and system audio disabled; requires a native platform")
     parser.add_argument("--native-capture", action="store_true",
@@ -753,10 +862,11 @@ def main():
                         help="Verify disabling acknowledges before private IPC teardown")
     parser.add_argument("--clipboard-only", action="store_true",
                         help="Exercise only repeated media clipboard publication and cancellation")
+    parser.add_argument("--pin-actions-only", action="store_true")
     parser.add_argument("--animation-only", action="store_true",
                         help="Exercise only animated media imports, transforms, replacement and exports")
     args = parser.parse_args()
-    if (args.recording or args.native_capture) and args.platform == "offscreen":
+    if (args.recording or args.recording_only or args.native_capture) and args.platform == "offscreen":
         parser.error("native capture and recording require --platform windows or --platform cocoa")
     with LocalProvider() as provider, tempfile.TemporaryDirectory(prefix="snow-shot-mcp-app-") as temporary:
         directory = Path(temporary)
@@ -776,7 +886,11 @@ def main():
                                               (directory / "application.log").read_text(encoding="utf-8"))
                 client = Client(args.bridge, descriptor)
                 try:
-                    if args.animation_only:
+                    if args.recording_only:
+                        report = {"domains": []}
+                    elif args.pin_actions_only:
+                        report = exercise_pin_actions(client, directory)
+                    elif args.animation_only:
                         report = exercise_animation(client, directory)
                     elif args.clipboard_only:
                         report = exercise_clipboard(client, directory)
@@ -786,8 +900,8 @@ def main():
                     if args.native_capture:
                         exercise_native_capture(client, directory)
                         report["domains"].append("native_screenshot_render_save_and_direct_capture")
-                    if args.recording:
-                        exercise_recording(client, directory)
+                    if args.recording or args.recording_only:
+                        exercise_recording(client, directory, args.bridge, descriptor)
                         report["domains"].append("native_recording_finalized_immutable_artifact")
                         report["scope"] = "Isolated storage, local HTTP provider, native region recording; no audio or external providers"
                     if args.disable_mcp:

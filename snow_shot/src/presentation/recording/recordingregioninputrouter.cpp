@@ -45,11 +45,13 @@ class RecordingRegionInputRouter::Impl final {
 #elif defined(Q_OS_MACOS)
         if (QGuiApplication::platformName() != QStringLiteral("cocoa"))
             return;
-        constexpr NSEventMask mask = NSEventMaskMouseMoved | NSEventMaskLeftMouseDragged |
-                                     NSEventMaskRightMouseDragged | NSEventMaskOtherMouseDragged |
-                                     NSEventMaskLeftMouseDown | NSEventMaskRightMouseDown |
-                                     NSEventMaskOtherMouseDown | NSEventMaskLeftMouseUp |
-                                     NSEventMaskRightMouseUp | NSEventMaskOtherMouseUp;
+        constexpr NSEventMask movement = NSEventMaskMouseMoved | NSEventMaskLeftMouseDragged |
+                                         NSEventMaskRightMouseDragged |
+                                         NSEventMaskOtherMouseDragged;
+        constexpr NSEventMask buttons = NSEventMaskLeftMouseDown | NSEventMaskRightMouseDown |
+                                        NSEventMaskOtherMouseDown | NSEventMaskLeftMouseUp |
+                                        NSEventMaskRightMouseUp | NSEventMaskOtherMouseUp;
+        const NSEventMask mask = movement | buttons;
         localMonitor = [NSEvent addLocalMonitorForEventsMatchingMask:mask
                                                              handler:^NSEvent*(NSEvent* event) {
                                                                this->changed(QCursor::pos());

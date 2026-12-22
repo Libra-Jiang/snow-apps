@@ -8,6 +8,10 @@
 #include <QStringList>
 #include <memory>
 
+namespace adqt::widgets {
+class AdColorPicker;
+}
+
 namespace snow_shot::presentation::components {
 class ImageStitchingPdfPageGrid;
 class ImageStitchingPdfTemplateWidget;
@@ -20,16 +24,24 @@ class ImageStitchingPreviewCanvas final : public QWidget {
     ~ImageStitchingPreviewCanvas() override;
     [[nodiscard]] qreal zoom() const;
     [[nodiscard]] QPointF offset() const;
+    [[nodiscard]] bool canFitToCanvas() const;
     [[nodiscard]] QRectF imageViewportRect(quint64 id) const;
     [[nodiscard]] QRectF cellViewportRect(quint64 id) const;
-    void fitToCanvas();
+    void fitToCanvas(bool showZoomReadout = false);
     void centerImage(quint64 id);
     void preserveViewport();
-    void setEditingEnabled(bool enabled);
+    void setEditingEnabled(bool enabled, bool replacementAllowed = true);
     void setRenderingEnabled(bool enabled);
     void retranslateUi();
 
+  signals:
+    void replaceImageRequested(quint64 id);
+    void previewOriginalRequested(quint64 id);
+    void previewSizeChanged(QSize size);
+    void colorSamplingChanged();
+
   protected:
+    bool event(QEvent*) override;
     void paintEvent(QPaintEvent*) override;
     void resizeEvent(QResizeEvent*) override;
     void hideEvent(QHideEvent*) override;
@@ -39,6 +51,8 @@ class ImageStitchingPreviewCanvas final : public QWidget {
     void mouseReleaseEvent(QMouseEvent*) override;
     void wheelEvent(QWheelEvent*) override;
     void keyPressEvent(QKeyEvent*) override;
+    void keyReleaseEvent(QKeyEvent*) override;
+    void focusOutEvent(QFocusEvent*) override;
     void dragEnterEvent(QDragEnterEvent*) override;
     void dragMoveEvent(QDragMoveEvent*) override;
     void dragLeaveEvent(QDragLeaveEvent*) override;
@@ -46,6 +60,11 @@ class ImageStitchingPreviewCanvas final : public QWidget {
     void changeEvent(QEvent*) override;
 
   private:
+    friend class ImageStitchingEditorWidget;
+    bool swapImages(quint64 source, quint64 target);
+    void beginColorSampling(adqt::widgets::AdColorPicker* picker);
+    [[nodiscard]] bool colorSamplingActive() const;
+
     struct Impl;
     std::unique_ptr<Impl> m_impl;
 };

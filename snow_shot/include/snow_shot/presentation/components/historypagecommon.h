@@ -2,6 +2,8 @@
 #define SNOW_SHOT_PRESENTATION_COMPONENTS_HISTORYPAGECOMMON_H
 
 #include "snow_shot/presentation/styles/themecolorscheme.h"
+#include "icon_core.h"
+#include "widgets/image.h"
 
 #include <QDate>
 #include <QDateTime>
@@ -9,22 +11,87 @@
 #include <QString>
 #include <QVariant>
 #include <QVector>
+#include <functional>
 
+class QAction;
 class QBoxLayout;
 class QLabel;
 class QWidget;
 
 namespace adqt::widgets {
 class AdButton;
+class AdContextMenu;
 class AdDateRangePicker;
+class AdModal;
 class AdPagination;
 class AdPopconfirm;
+class AdSegmented;
 class AdSelect;
 } // namespace adqt::widgets
 
+namespace snow_shot::storage {
+enum class HistoryViewMode;
+}
+
 namespace snow_shot::presentation::components::history_page {
 
+// Gallery metadata is generated only for rows queried by the viewer.
+class PreviewModel final : public QAbstractListModel {
+  public:
+    using QAbstractListModel::QAbstractListModel;
+    int rowCount(const QModelIndex& parent = {}) const override;
+    QVariant data(const QModelIndex& index, int role = Qt::DisplayRole) const override;
+    void reset(int count, std::function<adqt::widgets::AdImageItem(int)> itemAt);
+
+  private:
+    int m_count = 0;
+    std::function<adqt::widgets::AdImageItem(int)> m_itemAt;
+};
+
 inline constexpr int kWideEntryBreakpoint = 560;
+
+enum class EntryActionId {
+    Edit,
+    Copy,
+    Preview,
+    Show,
+    Delete,
+    Pin,
+    Stitch,
+    Split,
+    ImageEditing,
+    ImageCompression,
+    CopyImagePath,
+    Reveal
+};
+
+struct EntryAction {
+    QString objectName;
+    QString text;
+    adqt::icons::IconRef icon;
+    QString tooltip = {};
+    bool enabled = true;
+    bool visible = true;
+    bool danger = false;
+};
+
+struct DeletePrompt {
+    QString title;
+    QString body;
+    QString accept;
+    QString cancel;
+};
+
+void configureViewSwitch(adqt::widgets::AdSegmented* control, storage::HistoryViewMode mode);
+[[nodiscard]] QString previewActionText();
+void updateEntryButton(adqt::widgets::AdButton* button, const EntryAction& definition);
+void addEntryAction(adqt::widgets::AdContextMenu* menu, EntryActionId id,
+                    const EntryAction& definition, std::function<void()> activate);
+void updateEntryMenu(adqt::widgets::AdContextMenu* menu,
+                     const std::function<EntryAction(EntryActionId)>& definition);
+[[nodiscard]] adqt::widgets::AdModal* createDeleteModal(QWidget* page, const QString& objectName);
+void setDeletePrompt(adqt::widgets::AdPopconfirm* popconfirm, adqt::widgets::AdModal* modal,
+                     const DeletePrompt& prompt);
 
 struct SelectionControls {
     QWidget* bar = nullptr;
@@ -58,6 +125,7 @@ void copyImagePath(const QString& path, QWidget* parent);
 void configureDateFilter(adqt::widgets::AdDateRangePicker* filter);
 void configurePagination(adqt::widgets::AdPagination* pagination, int pageSize);
 void configureSelectionAction(adqt::widgets::AdButton* button, bool destructive);
+void updateBatchExportActions(QAction* copy, QAction* save, bool enabled);
 void configureDeleteConfirmation(adqt::widgets::AdPopconfirm* confirmation);
 void applyTextTheme(const TextControls& controls, const styles::ThemeColorScheme& scheme);
 void applyEntryDescriptionFont(QLabel* label, const styles::ThemeColorScheme& scheme);

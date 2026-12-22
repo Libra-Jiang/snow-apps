@@ -28,19 +28,6 @@ class ScreenshotPinnedWindow;
 class ScreenshotPendingPinCoordinator;
 class QTextDocument;
 struct ScreenshotPinnedRecognitionProviders;
-struct ScreenshotHistoryEntry;
-
-struct ScreenshotAutomaticSaveRequest final {
-    QPointer<QObject> receiver;
-    QString configuredSaveDirectory;
-    ScreenshotImageFileFormat format = ScreenshotImageFileFormat::Png;
-    QString filenameFormat;
-    ScreenshotImageEncodingOptions encoding;
-    ScreenshotPdfOptions pdf;
-    QDateTime requestedAt;
-    ScreenshotExportCoordinator::Completion completion;
-    snow_shot::storage::ScreenshotWindowNames windowNames{};
-};
 
 namespace snow_shot::presentation {
 class LiveWindowSource;
@@ -61,7 +48,10 @@ class ScreenshotSelectionExportUiServices final : public ScreenshotSelectionExpo
         std::function<void(const QVector<ScreenshotPinnedImageSnapshot>&)> imageStitchingRequested =
             {},
         std::function<void(const ScreenshotPinnedImageSnapshot&)> imageSplittingRequested = {},
-        std::function<void(const QString&)> imageEditingRequested = {});
+        std::function<void(const QString&)> imageEditingRequested = {},
+        // Hosts with application suspension route automatic visibility intent through their
+        // admission owner. Standalone hosts retain immediate automatic restoration.
+        std::function<void()> automaticRestoreRequested = {});
     ~ScreenshotSelectionExportUiServices() override;
 
     [[nodiscard]] bool publishClipboard(QObject* receiver, ScreenshotClipboardPayload payload,
@@ -72,6 +62,8 @@ class ScreenshotSelectionExportUiServices final : public ScreenshotSelectionExpo
     void cancelClipboardPublication();
     // Prepares one hidden native shell for the next Pin to Screen presentation.
     void prewarmPinnedWindow(QScreen* screen = nullptr);
+    // Stop native shell acquisition and retain pool retry/replenishment intent until resume.
+    void setPresentationSuspended(bool suspended);
     [[nodiscard]] bool
     presentLiveWindow(std::shared_ptr<snow_shot::presentation::LiveWindowSource> source,
                       QScreen* screen, const QRect& nativeGeometry, const QSize& initialWindowSize,
@@ -81,6 +73,9 @@ class ScreenshotSelectionExportUiServices final : public ScreenshotSelectionExpo
         ScreenshotClipboardContent content, QScreen* screen, bool autoResizeWindow,
         snow_shot::storage::PinnedWindowCreationSource source, bool initialAnnotationMode = false,
         PinnedCompletion completion = {});
+    [[nodiscard]] QString
+    reservePendingImagePin(const snow_shot::storage::PinnedSourceIdentity& sourceIdentity);
+    void cancelPendingImagePin(const QString& id);
     // A null image is accepted when imageLoader is provided and
     // initialWindowSize supplies the known canvas dimensions.
     [[nodiscard]] bool presentPinnedImage(
@@ -98,7 +93,8 @@ class ScreenshotSelectionExportUiServices final : public ScreenshotSelectionExpo
         std::optional<bool> initialBorderVisible = {},
         std::optional<bool> initialShadowVisible = {},
         std::shared_ptr<const ScreenshotAnimationSource> animationSource = {},
-        bool initialAnnotationMode = false, QImage preparedDisplayImage = {});
+        bool initialAnnotationMode = false, QImage preparedDisplayImage = {},
+        const QString& pendingPinId = {});
     // An already composited selection bitmap placed by screenshotSelectionPinRequest.
     [[nodiscard]] bool
     presentCompositedSelectionImage(const QImage& image,
@@ -107,21 +103,27 @@ class ScreenshotSelectionExportUiServices final : public ScreenshotSelectionExpo
     [[nodiscard]] bool presentPinnedSelection(const ScreenshotPinnedSelectionRequest& request,
                                               ScreenshotPinnedSelectionResultHandle result,
                                               PinnedCompletion completion) override;
-    [[nodiscard]] bool presentPinnedDocument(const QImage& background, QScreen* screen,
-                                             const QRect& nativeGeometry,
-                                             const ScreenshotHistoryEntry& entry,
-                                             PinnedCompletion completion);
-    [[nodiscard]] bool
-    presentPinnedArtifact(const ScreenshotPinnedSelectionRequest& request,
-                          std::shared_ptr<ScreenshotExportArtifact> artifact,
-                          PinnedCompletion completion = {},
-                          std::optional<ScreenshotAutomaticSaveRequest> automaticSave = {});
+    // Place a worker-rendered selection with no desktop anchor on the target screen.
+    [[nodiscard]] bool presentSelectionOnScreen(ScreenshotPinnedSelectionRequest request,
+                                                QImage image, QScreen* screen,
+                                                bool autoResizeWindow,
+                                                std::function<void(bool)> completion);
+    using PinnedArtifactCompletion =
+        std::function<void(bool, std::shared_ptr<ScreenshotExportArtifact>)>;
+    [[nodiscard]] bool presentPinnedArtifact(const ScreenshotPinnedSelectionRequest& request,
+                                             std::shared_ptr<ScreenshotExportArtifact> artifact,
+                                             PinnedArtifactCompletion completion = {},
+                                             std::function<void(bool)> firstFrame = {});
     [[nodiscard]] bool
     presentPinnedImageArtifact(std::shared_ptr<ScreenshotExportArtifact> artifact, QScreen* screen,
                                const QRect& nativeGeometry, const QSize& initialWindowSize,
-                               PinnedCompletion completion = {},
-                               std::optional<ScreenshotAutomaticSaveRequest> automaticSave = {});
+                               PinnedCompletion completion = {});
     void restorePersistedWindows();
+    // Accepted restoration owns its load and native presentation until settlement. A pause
+    // admission check must observe it even after the worker has posted its GUI completion.
+    [[nodiscard]] bool restoringWindows() const {
+        return !m_restoringIds.isEmpty();
+    }
     // Returns whether restoration was queued; completion and failures are asynchronous.
     bool restoreRecord(const QString& id, bool activateGroup = true);
     // Validates the whole selection before activating its common group once.
@@ -144,8 +146,12 @@ class ScreenshotSelectionExportUiServices final : public ScreenshotSelectionExpo
     void setRestoreFailureHandler(std::function<void()> handler) {
         m_restoreFailure = std::move(handler);
     }
-    void setLiveImageEditingHandler(std::function<void(const ScreenshotExportSource&)> handler) {
-        m_liveImageEditingRequested = std::move(handler);
+    void
+    setImageCompressionHandler(std::function<void(const ScreenshotPinnedImageSnapshot&)> handler) {
+        m_imageCompressionRequested = std::move(handler);
+    }
+    void setImageEditingSourceHandler(std::function<void(const ScreenshotExportSource&)> handler) {
+        m_imageEditingSourceRequested = std::move(handler);
     }
     void destroyRecords(const QVector<QString>& ids);
     [[nodiscard]] snow_shot::storage::StorageResult tryDestroyRecords(const QVector<QString>& ids);
@@ -182,12 +188,12 @@ class ScreenshotSelectionExportUiServices final : public ScreenshotSelectionExpo
         std::optional<bool> checkerboardEnabled = {},
         snow_shot::storage::PinnedWindowCreationSource source =
             snow_shot::storage::PinnedWindowCreationSource::Other,
-        const ScreenshotHistoryEntry* document = nullptr,
         snow_shot::storage::PinnedSourceIdentity sourceIdentity = {},
         std::optional<bool> initialBorderVisible = {},
         std::optional<bool> initialShadowVisible = {},
         std::shared_ptr<const ScreenshotAnimationSource> animationSource = {},
-        bool initialAnnotationMode = false, QImage preparedDisplayImage = {});
+        bool initialAnnotationMode = false, QImage preparedDisplayImage = {},
+        const QString& pendingPinId = {});
 
     QHash<QString, QList<QPointer<ScreenshotPinnedWindow>>> m_sourceWindows;
     std::function<void()> m_restoreFailure;
@@ -212,8 +218,10 @@ class ScreenshotSelectionExportUiServices final : public ScreenshotSelectionExpo
     SnowShotApiClient* m_tableRecognition = nullptr;
     std::function<void()> m_showMainWindowRequested;
     std::function<void(const ScreenshotPinnedImageSnapshot&)> m_imageSplittingRequested;
+    std::function<void(const ScreenshotPinnedImageSnapshot&)> m_imageCompressionRequested;
     std::function<void(const QString&)> m_imageEditingRequested;
-    std::function<void(const ScreenshotExportSource&)> m_liveImageEditingRequested;
+    std::function<void()> m_automaticRestoreRequested;
+    std::function<void(const ScreenshotExportSource&)> m_imageEditingSourceRequested;
     std::function<ScreenshotPinnedRecognitionProviders()> m_recognitionProvider;
     snow_shot::presentation::PinnedWindowGroupManager* m_groupManager = nullptr;
     std::unique_ptr<snow_shot::presentation::PinnedWindowStackingCoordinator> m_ownedStacking;

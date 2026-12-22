@@ -31,7 +31,16 @@ if (-not $SkipBuild) {
 
 # Runtime-only preparation intentionally has no dependency on the application,
 # updater, installer, translations, or application symbol bundles.
-$executable = Join-Path $buildRoot "cargo/$($target.RustTarget)/release/snow-ocr-process.exe"
+$cache = Get-Content -LiteralPath (Join-Path $buildRoot 'CMakeCache.txt')
+if (-not ($cache -cmatch "^SNOW_WINDOWS_ARCHITECTURE:(?:STRING|INTERNAL)=$Architecture$") -or
+    -not ($cache -cmatch "^VCPKG_TARGET_TRIPLET:(?:STRING|INTERNAL)=$([regex]::Escape($target.Triplet))$")) {
+    throw 'Configured OCR target architecture/triplet differs.'
+}
+$cargoTargetEntry = $cache -cmatch '^SNOW_RUST_CARGO_TARGET_DIR:[^=]+=' | Select-Object -First 1
+if ($cargoTargetEntry -cnotmatch '^SNOW_RUST_CARGO_TARGET_DIR:[^=]+=(.+)$') {
+    throw 'Configured OCR Cargo target directory was not found.'
+}
+$executable = Join-Path $Matches[1] "$($target.RustTarget)/release/snow-ocr-process.exe"
 $cargoManifest = Get-Content -LiteralPath (Join-Path $repoRoot 'snow-crates/crates/snow-ocr-process/Cargo.toml') -Raw
 if ($cargoManifest -cnotmatch '(?m)^version\s*=\s*"(\d+\.\d+\.\d+)"\s*$') { throw 'OCR package version was not found.' }
 $runtimeVersion = $Matches[1]
@@ -40,7 +49,7 @@ $nativeProbePassed = $false
 if ($nativeTarget) {
     $version = (& $executable --version 2>$null)
     $workerArchitecture = if ($Architecture -eq 'arm64') { 'aarch64' } else { 'x86_64' }
-    if ($LASTEXITCODE -ne 0 -or $version -cne "snow-ocr-process $runtimeVersion windows-$workerArchitecture protocol 7") {
+    if ($LASTEXITCODE -ne 0 -or $version -cne "snow-ocr-process $runtimeVersion windows-$workerArchitecture protocol 8") {
         throw "Unexpected OCR runtime identity: $version"
     }
     $nativeProbePassed = $true
@@ -49,11 +58,6 @@ $platform = $target.Platform
 $runtimeName = "snow-ocr-process-$runtimeVersion-$platform.exe"
 $archiveName = "snow-ocr-runtime-$runtimeVersion-$platform.zip"
 $uploadUrl = "https://www.modelscope.cn/models/mgchao/SnowShotOCR/resolve/master/runtime/$runtimeVersion/$platform/$archiveName"
-$cache = Get-Content -LiteralPath (Join-Path $buildRoot 'CMakeCache.txt')
-if (-not ($cache -cmatch "^SNOW_WINDOWS_ARCHITECTURE:(?:STRING|INTERNAL)=$Architecture$") -or
-    -not ($cache -cmatch "^VCPKG_TARGET_TRIPLET:(?:STRING|INTERNAL)=$([regex]::Escape($target.Triplet))$")) {
-    throw 'Configured OCR target architecture/triplet differs.'
-}
 $dumpbin = (Get-Command dumpbin.exe -ErrorAction Stop).Source
 foreach ($binary in @($executable)) {
     Assert-SnowPeArchitecture -Path $binary -Architecture $Architecture
@@ -82,7 +86,7 @@ $payload = @(
     (Get-RuntimeFile (Join-Path $stage $runtimeName) $runtimeName)
 )
 $runtimeManifest = Join-Path $stage 'runtime-manifest.json'
-[ordered]@{ schema = 1; version = $runtimeVersion; platform = $platform; protocol = 7; files = $payload } |
+[ordered]@{ schema = 1; version = $runtimeVersion; platform = $platform; protocol = 8; files = $payload } |
     ConvertTo-Json -Depth 6 | Set-Content -LiteralPath $runtimeManifest -Encoding utf8
 $files = @($payload) + @((Get-RuntimeFile $runtimeManifest 'runtime-manifest.json'))
 $stagedArchive = Join-Path $buildRoot "$archiveName.pending"

@@ -2,6 +2,348 @@
 <!DOCTYPE TS>
 <TS version="2.1" language="zh_CN" sourcelanguage="en_US">
     <context>
+        <name>AccountPageWidget</name>
+        <message>
+            <source>3–32 letters, numbers, _, . or -</source>
+            <translation>3–32 个字母、数字、_、. 或 -</translation>
+        </message>
+        <message>
+            <source>8–16 characters</source>
+            <translation>8–16 个字符</translation>
+        </message>
+        <message>
+            <source>Account</source>
+            <translation>账号</translation>
+        </message>
+        <message>
+            <source>Account linked</source>
+            <translation>账号已绑定</translation>
+        </message>
+        <message>
+            <source>Account transactions</source>
+            <translation>账号明细</translation>
+        </message>
+        <message>
+            <source>Activate %1</source>
+            <translation>激活 %1</translation>
+        </message>
+        <message>
+            <source>Already have an account? Sign in</source>
+            <translation>已有账号？登录</translation>
+        </message>
+        <message>
+            <source>Available credits</source>
+            <translation>可用积分</translation>
+        </message>
+        <message>
+            <source>Cancel</source>
+            <translation>取消</translation>
+        </message>
+        <message>
+            <source>Cancel payment</source>
+            <translation>取消支付</translation>
+        </message>
+        <message>
+            <source>Code valid for %1:%2 · Valid until %3</source>
+            <translation>二维码剩余有效时间 %1:%2 · 有效至 %3</translation>
+        </message>
+        <message>
+            <source>Completed</source>
+            <translation>已完成</translation>
+        </message>
+        <message>
+            <source>Confirm password</source>
+            <translation>确认密码</translation>
+        </message>
+        <message>
+            <source>Confirming payment</source>
+            <translation>正在确认支付结果</translation>
+        </message>
+        <message>
+            <source>Continue</source>
+            <translation>继续</translation>
+        </message>
+        <message>
+            <source>Create an account</source>
+            <translation>注册账号</translation>
+        </message>
+        <message>
+            <source>Create your account</source>
+            <translation>注册 Snow Shot 账号</translation>
+        </message>
+        <message>
+            <source>Credits</source>
+            <translation>积分</translation>
+        </message>
+        <message>
+            <source>Date</source>
+            <translation>日期</translation>
+        </message>
+        <message>
+            <source>Dismiss</source>
+            <translation>关闭</translation>
+        </message>
+        <message>
+            <source>Failed</source>
+            <translation>失败</translation>
+        </message>
+        <message>
+            <source>Get a new QR code</source>
+            <translation>重新获取二维码</translation>
+        </message>
+        <message>
+            <source>I have read and agree to the %1 and %2</source>
+            <translation>我已阅读并同意%1和%2</translation>
+        </message>
+        <message>
+            <source>I've paid</source>
+            <translation>我已支付</translation>
+        </message>
+        <message>
+            <source>Image code</source>
+            <translation>图形验证码</translation>
+        </message>
+        <message>
+            <source>Load more</source>
+            <translation>加载更多</translation>
+        </message>
+        <message>
+            <source>Manage and view account data</source>
+            <translation>管理、查看账号数据</translation>
+        </message>
+        <message>
+            <source>No transactions yet</source>
+            <translation>暂无账号明细</translation>
+        </message>
+        <message>
+            <source>Order ID: %1</source>
+            <translation>订单号：%1</translation>
+        </message>
+        <message>
+            <source>Outstanding balance: %1</source>
+            <translation>待偿还欠款：%1</translation>
+        </message>
+        <message>
+            <source>Paid calls are paused. Your free allowance remains available. New purchases pay this balance first</source>
+            <translation>付费调用已暂停，免费额度仍可使用。后续充值将优先抵扣欠款</translation>
+        </message>
+        <message>
+            <source>Password</source>
+            <translation>密码</translation>
+        </message>
+        <message>
+            <source>Payment confirmation continues after the code's original expiry</source>
+            <translation>二维码原有效期结束后，仍会继续确认支付结果</translation>
+        </message>
+        <message>
+            <source>Payment failed or the order was closed</source>
+            <translation>支付失败或订单已关闭</translation>
+        </message>
+        <message>
+            <source>Payment received</source>
+            <translation>已确认到账</translation>
+        </message>
+        <message>
+            <source>Payment refunded</source>
+            <translation>款项已退回</translation>
+        </message>
+        <message>
+            <source>Payment status unavailable</source>
+            <translation>暂时无法查询支付状态</translation>
+        </message>
+        <message>
+            <source>Pending</source>
+            <translation>待处理</translation>
+        </message>
+        <message>
+            <source>Previous registration orders</source>
+            <translation>以前的注册订单</translation>
+        </message>
+        <message>
+            <source>Privacy policy</source>
+            <translation>隐私政策</translation>
+        </message>
+        <message>
+            <source>Processing</source>
+            <translation>处理中</translation>
+        </message>
+        <message>
+            <source>Purchase credits</source>
+            <translation>充值积分</translation>
+        </message>
+        <message>
+            <source>Purchase credits for %1</source>
+            <translation>为 %1 充值积分</translation>
+        </message>
+        <message>
+            <source>Purchases are currently unavailable. Your account and transaction records are still available</source>
+            <translation>充值暂不可用，账号信息和明细仍可查看</translation>
+        </message>
+        <message>
+            <source>Refresh</source>
+            <translation>刷新</translation>
+        </message>
+        <message>
+            <source>Refresh code</source>
+            <translation>换一张</translation>
+        </message>
+        <message>
+            <source>Refund</source>
+            <translation>退款</translation>
+        </message>
+        <message>
+            <source>Register and continue</source>
+            <translation>注册并继续</translation>
+        </message>
+        <message>
+            <source>Registration image code</source>
+            <translation>注册图形验证码</translation>
+        </message>
+        <message>
+            <source>Return to registration and generate a new code. Your previous order records are retained</source>
+            <translation>请返回注册页面生成新二维码。原订单记录仍会保留</translation>
+        </message>
+        <message>
+            <source>Scan this Mini Program code with WeChat</source>
+            <translation>请用微信扫描此小程序码</translation>
+        </message>
+        <message>
+            <source>Scan with your own WeChat account. An existing temporary account will be linked and signed in automatically using these desktop credentials. Otherwise, select a package and confirm your order. The WeChat link cannot be changed</source>
+            <translation>请使用本人的微信扫码。已有临时账号将使用在电脑端填写的用户名和密码完成绑定并自动登录；否则，请选择套餐并确认购买。微信绑定后无法更换</translation>
+        </message>
+        <message>
+            <source>Sign in</source>
+            <translation>登录</translation>
+        </message>
+        <message>
+            <source>Sign in to Snow Shot</source>
+            <translation>登录 Snow Shot</translation>
+        </message>
+        <message>
+            <source>Sign in to an existing account</source>
+            <translation>登录已有账号</translation>
+        </message>
+        <message>
+            <source>Sign out</source>
+            <translation>退出登录</translation>
+        </message>
+        <message>
+            <source>Status</source>
+            <translation>状态</translation>
+        </message>
+        <message>
+            <source>The account service is unavailable</source>
+            <translation>账号服务暂不可用</translation>
+        </message>
+        <message>
+            <source>The payment result is still being checked</source>
+            <translation>仍在核实支付结果</translation>
+        </message>
+        <message>
+            <source>This purchase code has expired</source>
+            <translation>此充值二维码已过期</translation>
+        </message>
+        <message>
+            <source>Top-up</source>
+            <translation>充值</translation>
+        </message>
+        <message>
+            <source>Top-ups, usage charges, and refunds</source>
+            <translation>查看充值、使用扣费和退款记录</translation>
+        </message>
+        <message>
+            <source>Top-ups, usage charges, and refunds appear here</source>
+            <translation>充值、消费和退款记录会显示在这里</translation>
+        </message>
+        <message>
+            <source>Total top-ups: %1</source>
+            <translation>累计充值：%1</translation>
+        </message>
+        <message>
+            <source>Transaction</source>
+            <translation>交易类型</translation>
+        </message>
+        <message>
+            <source>Usage</source>
+            <translation>消费</translation>
+        </message>
+        <message>
+            <source>User agreement</source>
+            <translation>用户协议</translation>
+        </message>
+        <message>
+            <source>Username</source>
+            <translation>用户名</translation>
+        </message>
+        <message>
+            <source>View account benefits</source>
+            <translation>查看账号权益</translation>
+        </message>
+        <message>
+            <source>View your balance in the Mini Program with the WeChat account used to pay.</source>
+            <translation>请使用付款时的微信账号，在小程序中查看余额。</translation>
+        </message>
+        <message>
+            <source>Waiting for payment</source>
+            <translation>等待支付</translation>
+        </message>
+    </context>
+    <context>
+        <name>AccountSessionService</name>
+        <message>
+            <source>Complete your first payment to activate this account</source>
+            <translation>请完成首次支付以激活此账号</translation>
+        </message>
+        <message>
+            <source>Payment has not been confirmed. We will keep checking</source>
+            <translation>尚未确认到账，将继续查询支付结果</translation>
+        </message>
+        <message>
+            <source>Purchases are currently unavailable. Please try again later</source>
+            <translation>充值暂不可用，请稍后重试</translation>
+        </message>
+        <message>
+            <source>The image code is incorrect or expired. Refresh it and try again</source>
+            <translation>图形验证码错误或已过期，请更换后重试</translation>
+        </message>
+        <message>
+            <source>The passwords do not match</source>
+            <translation>两次输入的密码不一致</translation>
+        </message>
+        <message>
+            <source>The payment result needs confirmation. Your request remains reserved</source>
+            <translation>支付结果仍需核实，您的申请将继续保留</translation>
+        </message>
+        <message>
+            <source>The username or password is incorrect</source>
+            <translation>用户名或密码错误</translation>
+        </message>
+        <message>
+            <source>This purchase code has expired. Generate a new code to continue</source>
+            <translation>此充值二维码已过期，请生成新二维码后继续</translation>
+        </message>
+        <message>
+            <source>This purchase must use the WeChat account linked to your Snow Shot account</source>
+            <translation>请使用与此 Snow Shot 账号绑定的微信账号支付</translation>
+        </message>
+        <message>
+            <source>This username is already taken or temporarily reserved</source>
+            <translation>此用户名已被使用或暂时保留</translation>
+        </message>
+        <message>
+            <source>Too many requests. Wait a moment and try again</source>
+            <translation>请求过于频繁，请稍后重试</translation>
+        </message>
+        <message>
+            <source>Unable to complete the request. Check your connection and try again</source>
+            <translation>无法完成请求，请检查网络连接后重试</translation>
+        </message>
+        <message>
+            <source>Your session has expired. Sign in again</source>
+            <translation>登录状态已过期，请重新登录</translation>
+        </message>
+    </context>
+    <context>
         <name>AdministratorLaunch</name>
         <message>
             <source> Recovery failed: %1</source>
@@ -148,6 +490,33 @@
         <message>
             <source>Windows startup settings are unavailable</source>
             <translation>Windows 启动设置不可用</translation>
+        </message>
+    </context>
+    <context>
+        <name>CloudSettingsSyncWidget</name>
+        <message>
+            <source>Last sync: %1</source>
+            <translation>上次同步：%1</translation>
+        </message>
+        <message>
+            <source>Not synced yet</source>
+            <translation>尚未同步</translation>
+        </message>
+        <message>
+            <source>Settings</source>
+            <translation>设置</translation>
+        </message>
+        <message>
+            <source>Sign in to sync settings</source>
+            <translation>登录以同步设置</translation>
+        </message>
+        <message>
+            <source>Sync now</source>
+            <translation>立即同步</translation>
+        </message>
+        <message>
+            <source>Sync on this device</source>
+            <translation>在此设备上同步</translation>
         </message>
     </context>
     <context>
@@ -340,6 +709,10 @@
             <translation>添加模型</translation>
         </message>
         <message>
+            <source>Allow reasoning when on. When off, disable reasoning or use the lowest supported effort</source>
+            <translation>开启时允许模型推理。关闭时禁用推理或使用模型支持的最低推理强度</translation>
+        </message>
+        <message>
             <source>Allow this model to convert images to Markdown and HTML</source>
             <translation>允许此模型将图像转换为 Markdown 和 HTML</translation>
         </message>
@@ -408,8 +781,16 @@
             <translation>请输入不含 /chat/completions 的基础 URL</translation>
         </message>
         <message>
-            <source>Explicitly enable or disable reasoning in model requests</source>
-            <translation>在模型请求中显式开启或关闭推理</translation>
+            <source>GLM</source>
+            <translation>GLM</translation>
+        </message>
+        <message>
+            <source>Gemini</source>
+            <translation>Gemini</translation>
+        </message>
+        <message>
+            <source>Kimi</source>
+            <translation>Kimi</translation>
         </message>
         <message>
             <source>Maximum simultaneous translation and image conversion requests for this model (1-16)</source>
@@ -503,10 +884,6 @@
             <translation>箭头</translation>
         </message>
         <message>
-            <source>Bracket annotation</source>
-            <translation>括号标注</translation>
-        </message>
-        <message>
             <source>Brush</source>
             <translation>画笔</translation>
         </message>
@@ -527,10 +904,6 @@
             <translation>橡皮擦</translation>
         </message>
         <message>
-            <source>Filter</source>
-            <translation>滤镜</translation>
-        </message>
-        <message>
             <source>Hidden annotation toolbar tools</source>
             <translation>隐藏的标注工具栏工具</translation>
         </message>
@@ -549,6 +922,10 @@
         <message>
             <source>Magnifier</source>
             <translation>放大镜</translation>
+        </message>
+        <message>
+            <source>Mosaic</source>
+            <translation>马赛克</translation>
         </message>
         <message>
             <source>No hidden tools</source>
@@ -581,6 +958,10 @@
         <message>
             <source>Spotlight</source>
             <translation>聚光灯</translation>
+        </message>
+        <message>
+            <source>Symbol annotation</source>
+            <translation>符号标注</translation>
         </message>
         <message>
             <source>Text</source>
@@ -625,108 +1006,67 @@
     <context>
         <name>GlobalMouseRow</name>
         <message>
-            <source>%1 + %2</source>
-            <translation>%1 + %2</translation>
-        </message>
-        <message>
             <source>Activation keys</source>
             <translation>激活按键</translation>
-        </message>
-        <message>
-            <source>Alt</source>
-            <translation>Alt</translation>
         </message>
         <message>
             <source>Cancel</source>
             <translation>取消</translation>
         </message>
         <message>
-            <source>Command</source>
-            <translation>Command</translation>
-        </message>
-        <message>
-            <source>Configure mouse combination for %1</source>
-            <translation>为%1配置鼠标组合</translation>
-        </message>
-        <message>
-            <source>Control</source>
-            <translation>Control</translation>
-        </message>
-        <message>
-            <source>Ctrl</source>
-            <translation>Ctrl</translation>
-        </message>
-        <message>
-            <source>Left-button drag</source>
-            <translation>左键拖动</translation>
-        </message>
-        <message>
-            <source>Middle-button drag</source>
-            <translation>中键拖动</translation>
-        </message>
-        <message>
-            <source>Mouse button</source>
-            <translation>鼠标按键</translation>
-        </message>
-        <message>
-            <source>Mouse configuration for "%1"</source>
-            <translation>“%1”的鼠标配置</translation>
-        </message>
-        <message>
-            <source>None</source>
-            <translation>无</translation>
+            <source>Mouse operation</source>
+            <translation>鼠标操作</translation>
         </message>
         <message>
             <source>OK</source>
             <translation>确定</translation>
         </message>
         <message>
-            <source>Option</source>
-            <translation>Option</translation>
-        </message>
-        <message>
-            <source>Right-button drag</source>
-            <translation>右键拖动</translation>
-        </message>
-        <message>
-            <source>Select a mouse button</source>
-            <translation>请选择一个鼠标按键</translation>
+            <source>Select a mouse operation</source>
+            <translation>请选择鼠标操作</translation>
         </message>
         <message>
             <source>Select at least one activation key</source>
             <translation>请至少选择一个激活按键</translation>
         </message>
         <message>
-            <source>Shift</source>
-            <translation>Shift</translation>
+            <source>Set mouse operation for "%1"</source>
+            <translation>为“%1”设置鼠标操作</translation>
         </message>
         <message>
-            <source>Side button 1 (back) drag</source>
-            <translation>侧键 1（后退）拖动</translation>
+            <source>This mouse operation is assigned to %1</source>
+            <translation>此鼠标操作已被“%1”占用</translation>
+        </message>
+    </context>
+    <context>
+        <name>ImageEditingToolbarEditorSettingsWidget</name>
+        <message>
+            <source>Drag tools here to hide them from the image editing toolbar</source>
+            <translation>将工具拖到此处，即可在图像编辑工具栏中隐藏它们</translation>
         </message>
         <message>
-            <source>Side button 2 (forward) drag</source>
-            <translation>侧键 2（前进）拖动</translation>
+            <source>Drop beside a tool to create a position. Drop above a tool to stack it. The bottom tool stays on the main toolbar row</source>
+            <translation>拖放到工具旁边可新建位置；拖放到工具上方可将其堆叠。最下方的工具会保留在主工具栏上</translation>
         </message>
         <message>
-            <source>This mouse combination is already assigned to another action. Choose a different combination</source>
-            <translation>此鼠标组合已分配给其他操作。请选择其他组合</translation>
+            <source>Hidden image editing toolbar tools</source>
+            <translation>隐藏的图像编辑工具栏工具</translation>
         </message>
         <message>
-            <source>Unset</source>
-            <translation>未设置</translation>
+            <source>Hidden tools</source>
+            <translation>隐藏的工具</translation>
         </message>
         <message>
-            <source>Windows</source>
-            <translation>Windows</translation>
+            <source>Image editing toolbar preview</source>
+            <translation>图像编辑工具栏预览</translation>
+        </message>
+        <message>
+            <source>No hidden tools</source>
+            <translation>没有隐藏的工具</translation>
         </message>
     </context>
     <context>
         <name>LoginItemService</name>
-        <message>
-            <source>%1 needs a valid code signature to use launch at login. Reinstall the signed app</source>
-            <translation>%1 需要有效的代码签名才能在登录时启动。请重新安装已签名的应用</translation>
-        </message>
         <message>
             <source>A launch-at-login change is already in progress</source>
             <translation>正在更改登录时启动设置</translation>
@@ -740,24 +1080,8 @@
             <translation>无法更改登录时启动设置：%1</translation>
         </message>
         <message>
-            <source>Could not save launch-at-login initialization. Registration was not changed</source>
-            <translation>无法保存登录时启动初始化状态。注册状态未更改</translation>
-        </message>
-        <message>
             <source>Could not save the launch-at-login preference. The displayed macOS status is still current</source>
             <translation>无法保存登录时启动偏好设置。显示的 macOS 状态仍为当前状态</translation>
-        </message>
-        <message>
-            <source>Move the signed %1 app to /Applications or ~/Applications to use launch at login</source>
-            <translation>请将已签名的 %1 应用移至 /Applications 或 ~/Applications，以便在登录时启动</translation>
-        </message>
-        <message>
-            <source>Move the signed Snow Shot app to /Applications or ~/Applications to use launch at login</source>
-            <translation>请将已签名的 Snow Shot 应用移至 /Applications 或 ~/Applications，以使用登录时启动功能</translation>
-        </message>
-        <message>
-            <source>Snow Shot needs a valid code signature to use launch at login. Reinstall the signed app</source>
-            <translation>Snow Shot 需要有效的代码签名才能使用登录时启动功能。请重新安装已签名的应用</translation>
         </message>
         <message>
             <source>macOS did not apply the launch-at-login change. Check Login Items in System Settings</source>
@@ -789,6 +1113,284 @@
         <message>
             <source>The skin image exceeds processing limits</source>
             <translation>皮肤图像超出处理限制</translation>
+        </message>
+    </context>
+    <context>
+        <name>MouseOperationRow</name>
+        <message>
+            <source>Keyboard modifiers</source>
+            <translation>键盘修饰键</translation>
+        </message>
+        <message>
+            <source>Mouse operation</source>
+            <translation>鼠标操作</translation>
+        </message>
+        <message>
+            <source>Set mouse operation for "%1"</source>
+            <translation>为“%1”设置鼠标操作</translation>
+        </message>
+        <message>
+            <source>The mouse operation could not be saved.</source>
+            <translation>无法保存鼠标操作。</translation>
+        </message>
+        <message>
+            <source>The unmodified left single-click is reserved for selection</source>
+            <translation>不带修饰键的左键单击已保留用于选择</translation>
+        </message>
+        <message>
+            <source>This mouse operation is assigned to %1</source>
+            <translation>此鼠标操作已被“%1”占用</translation>
+        </message>
+        <message>
+            <source>Without modifiers, right-button single-click and double-click are reserved for "Go back one step"</source>
+            <translation>不按修饰键时，右键单击和双击均保留给“返回上一步”</translation>
+        </message>
+    </context>
+    <context>
+        <name>MouseOperations</name>
+        <message>
+            <source>Adjust opacity</source>
+            <translation>调整不透明度</translation>
+        </message>
+        <message>
+            <source>Alt</source>
+            <translation>Alt</translation>
+        </message>
+        <message>
+            <source>Annotation mode</source>
+            <translation>标注模式</translation>
+        </message>
+        <message>
+            <source>Apply crop</source>
+            <translation>应用裁剪</translation>
+        </message>
+        <message>
+            <source>Cancel crop</source>
+            <translation>取消裁剪</translation>
+        </message>
+        <message>
+            <source>Cancel screenshot</source>
+            <translation>取消截图</translation>
+        </message>
+        <message>
+            <source>Click-through</source>
+            <translation>鼠标穿透</translation>
+        </message>
+        <message>
+            <source>Close all windows</source>
+            <translation>关闭所有窗口</translation>
+        </message>
+        <message>
+            <source>Close other windows</source>
+            <translation>关闭其他窗口</translation>
+        </message>
+        <message>
+            <source>Close window</source>
+            <translation>关闭窗口</translation>
+        </message>
+        <message>
+            <source>Command</source>
+            <translation>Command</translation>
+        </message>
+        <message>
+            <source>Control</source>
+            <translation>Control</translation>
+        </message>
+        <message>
+            <source>Copy after text recognition</source>
+            <translation>文本识别后复制</translation>
+        </message>
+        <message>
+            <source>Copy text to clipboard</source>
+            <translation>复制文本到剪贴板</translation>
+        </message>
+        <message>
+            <source>Copy to clipboard</source>
+            <translation>复制到剪贴板</translation>
+        </message>
+        <message>
+            <source>Copy to clipboard and close</source>
+            <translation>复制到剪贴板并关闭</translation>
+        </message>
+        <message>
+            <source>Ctrl</source>
+            <translation>Ctrl</translation>
+        </message>
+        <message>
+            <source>Destroy</source>
+            <translation>销毁</translation>
+        </message>
+        <message>
+            <source>Drag image</source>
+            <translation>拖出图像</translation>
+        </message>
+        <message>
+            <source>Fine opacity adjustment</source>
+            <translation>微调不透明度</translation>
+        </message>
+        <message>
+            <source>Fine zoom</source>
+            <translation>微调缩放</translation>
+        </message>
+        <message>
+            <source>Force window move</source>
+            <translation>强制移动窗口</translation>
+        </message>
+        <message>
+            <source>Go back one step</source>
+            <translation>返回上一步</translation>
+        </message>
+        <message>
+            <source>Hide at top</source>
+            <translation>顶部隐藏</translation>
+        </message>
+        <message>
+            <source>Hide other windows</source>
+            <translation>隐藏其他窗口</translation>
+        </message>
+        <message>
+            <source>Left-button double-click</source>
+            <translation>左键双击</translation>
+        </message>
+        <message>
+            <source>Left-button drag</source>
+            <translation>左键拖动</translation>
+        </message>
+        <message>
+            <source>Left-button single-click</source>
+            <translation>左键单击</translation>
+        </message>
+        <message>
+            <source>Lock mode</source>
+            <translation>锁定模式</translation>
+        </message>
+        <message>
+            <source>Middle-button double-click</source>
+            <translation>中键双击</translation>
+        </message>
+        <message>
+            <source>Middle-button drag</source>
+            <translation>中键拖动</translation>
+        </message>
+        <message>
+            <source>Middle-button single-click</source>
+            <translation>中键单击</translation>
+        </message>
+        <message>
+            <source>Mouse wheel</source>
+            <translation>鼠标滚轮</translation>
+        </message>
+        <message>
+            <source>Move or resize window</source>
+            <translation>移动窗口或调整大小</translation>
+        </message>
+        <message>
+            <source>Multi-select</source>
+            <translation>多选</translation>
+        </message>
+        <message>
+            <source>None</source>
+            <translation>无</translation>
+        </message>
+        <message>
+            <source>Not set</source>
+            <translation>未设置</translation>
+        </message>
+        <message>
+            <source>Open window menu</source>
+            <translation>打开窗口菜单</translation>
+        </message>
+        <message>
+            <source>Option</source>
+            <translation>Option</translation>
+        </message>
+        <message>
+            <source>Pan within crop</source>
+            <translation>平移裁剪区域内的图像</translation>
+        </message>
+        <message>
+            <source>Pin to screen</source>
+            <translation>固定到屏幕</translation>
+        </message>
+        <message>
+            <source>Quick save</source>
+            <translation>快速保存</translation>
+        </message>
+        <message>
+            <source>Reset zoom</source>
+            <translation>重置缩放</translation>
+        </message>
+        <message>
+            <source>Right-button double-click</source>
+            <translation>右键双击</translation>
+        </message>
+        <message>
+            <source>Right-button drag</source>
+            <translation>右键拖动</translation>
+        </message>
+        <message>
+            <source>Right-button single-click</source>
+            <translation>右键单击</translation>
+        </message>
+        <message>
+            <source>Save as file</source>
+            <translation>保存为文件</translation>
+        </message>
+        <message>
+            <source>Select crop region</source>
+            <translation>选择裁剪区域</translation>
+        </message>
+        <message>
+            <source>Shift</source>
+            <translation>Shift</translation>
+        </message>
+        <message>
+            <source>Show all windows</source>
+            <translation>显示所有窗口</translation>
+        </message>
+        <message>
+            <source>Show text recognition results</source>
+            <translation>显示文本识别结果</translation>
+        </message>
+        <message>
+            <source>Side button 1 (back) double-click</source>
+            <translation>侧键 1（后退）双击</translation>
+        </message>
+        <message>
+            <source>Side button 1 (back) drag</source>
+            <translation>侧键 1（后退）拖动</translation>
+        </message>
+        <message>
+            <source>Side button 1 (back) single-click</source>
+            <translation>侧键 1（后退）单击</translation>
+        </message>
+        <message>
+            <source>Side button 2 (forward) double-click</source>
+            <translation>侧键 2（前进）双击</translation>
+        </message>
+        <message>
+            <source>Side button 2 (forward) drag</source>
+            <translation>侧键 2（前进）拖动</translation>
+        </message>
+        <message>
+            <source>Side button 2 (forward) single-click</source>
+            <translation>侧键 2（前进）单击</translation>
+        </message>
+        <message>
+            <source>Text recognition</source>
+            <translation>文本识别</translation>
+        </message>
+        <message>
+            <source>Thumbnail mode</source>
+            <translation>缩略图模式</translation>
+        </message>
+        <message>
+            <source>Win</source>
+            <translation>Win</translation>
+        </message>
+        <message>
+            <source>Zoom</source>
+            <translation>缩放</translation>
         </message>
     </context>
     <context>
@@ -875,6 +1477,37 @@
         <message>
             <source>Pin to screen toolbar preview</source>
             <translation>固定到屏幕工具栏预览</translation>
+        </message>
+    </context>
+    <context>
+        <name>RadialMenuEditor</name>
+        <message>
+            <source>Could not save the wheel layout</source>
+            <translation>无法保存轮盘菜单布局</translation>
+        </message>
+        <message>
+            <source>Drag tools here to hide them from the wheel menu</source>
+            <translation>将工具拖到此处即可从轮盘菜单中隐藏</translation>
+        </message>
+        <message>
+            <source>Hidden wheel menu tools</source>
+            <translation>轮盘菜单的隐藏工具</translation>
+        </message>
+        <message>
+            <source>Large</source>
+            <translation>大</translation>
+        </message>
+        <message>
+            <source>Medium</source>
+            <translation>中</translation>
+        </message>
+        <message>
+            <source>Small</source>
+            <translation>小</translation>
+        </message>
+        <message>
+            <source>Wheel menu preview</source>
+            <translation>轮盘菜单预览</translation>
         </message>
     </context>
     <context>
@@ -1014,6 +1647,10 @@
             <translation>转换为 Markdown</translation>
         </message>
         <message>
+            <source>Document recognition</source>
+            <translation>文档识别</translation>
+        </message>
+        <message>
             <source>Drag tools here to hide them from the screenshot toolbar</source>
             <translation>将工具拖到此处，即可在截图工具栏中隐藏它们</translation>
         </message>
@@ -1028,6 +1665,10 @@
         <message>
             <source>Hidden tools</source>
             <translation>隐藏的工具</translation>
+        </message>
+        <message>
+            <source>Image editing</source>
+            <translation>图像编辑</translation>
         </message>
         <message>
             <source>LaTeX formula recognition</source>
@@ -1089,6 +1730,10 @@
     <context>
         <name>SettingsBackend</name>
         <message>
+            <source>Another clipboard operation replaced the log export</source>
+            <translation>其他剪贴板操作取代了日志导出</translation>
+        </message>
+        <message>
             <source>Could not restore the Windows context menu preference</source>
             <translation>无法恢复 Windows 右键菜单偏好设置</translation>
         </message>
@@ -1099,6 +1744,10 @@
         <message>
             <source>Enter a valid HTTP proxy address, for example http://127.0.0.1:7890</source>
             <translation>请输入有效的 HTTP 代理地址，例如 http://127.0.0.1:7890</translation>
+        </message>
+        <message>
+            <source>Language %1 is unavailable on this device</source>
+            <translation>此设备不支持语言 %1</translation>
         </message>
         <message>
             <source>The clipboard is unavailable</source>
@@ -1216,6 +1865,10 @@
             <translation>辅助功能</translation>
         </message>
         <message>
+            <source>Account</source>
+            <translation>账号</translation>
+        </message>
+        <message>
             <source>Accuracy first</source>
             <translation>准确优先</translation>
         </message>
@@ -1228,12 +1881,16 @@
             <translation>活动窗口</translation>
         </message>
         <message>
+            <source>Adaptive guide colors</source>
+            <translation>自适应辅助线颜色</translation>
+        </message>
+        <message>
             <source>Add a mask to highlight text recognition results</source>
             <translation>添加遮罩以高亮显示文本识别结果</translation>
         </message>
         <message>
-            <source>Add edit with Snow Shot to the Windows context menu to pin a supported image or document file to the screen</source>
-            <translation>将“使用 Snow Shot 编辑”添加到 Windows 右键菜单，以将支持的图像或文档文件固定到屏幕</translation>
+            <source>Add screenshot region</source>
+            <translation>添加截图区域</translation>
         </message>
         <message>
             <source>Adjust MP4 quality and file size</source>
@@ -1282,10 +1939,6 @@
         <message>
             <source>Allow resizing the selection from its borders while non-move tools are active</source>
             <translation>启用非移动工具时，允许从选区边缘调整选区大小</translation>
-        </message>
-        <message>
-            <source>Also copy the screenshot to the clipboard when pinning it to screen</source>
-            <translation>将截图固定到屏幕时，同时将截图复制到剪贴板</translation>
         </message>
         <message>
             <source>Always</source>
@@ -1388,8 +2041,32 @@
             <translation>应用快捷键</translation>
         </message>
         <message>
+            <source>Applies to</source>
+            <translation>适用场景</translation>
+        </message>
+        <message>
             <source>Applies to all three skins. Overlay fills each surface and crops the edges. Contain shows the whole image</source>
             <translation>适用于三种皮肤。覆盖模式填满各个界面并裁剪边缘，适应模式显示完整图像</translation>
+        </message>
+        <message>
+            <source>Applies to pins created from the screenshot window</source>
+            <translation>适用于从截图窗口固定到屏幕的截图</translation>
+        </message>
+        <message>
+            <source>Applies to standard, scrolling, monitor, and focused-window captures</source>
+            <translation>适用于普通截图、滚动截图、当前显示器截图和焦点窗口截图</translation>
+        </message>
+        <message>
+            <source>Applies when Copy current view copies an image</source>
+            <translation>在「复制当前视图」复制图像时执行</translation>
+        </message>
+        <message>
+            <source>Applies when Normal screenshot is selected</source>
+            <translation>选择“普通截图”时生效</translation>
+        </message>
+        <message>
+            <source>Apply crop</source>
+            <translation>应用裁剪</translation>
         </message>
         <message>
             <source>Apply to recognized text when editing or copying</source>
@@ -1410,6 +2087,10 @@
         <message>
             <source>Ask for confirmation when using the cancel screenshot shortcut</source>
             <translation>使用“取消截图”快捷键时请求确认</translation>
+        </message>
+        <message>
+            <source>Audio quality</source>
+            <translation>音频质量</translation>
         </message>
         <message>
             <source>Auto</source>
@@ -1440,8 +2121,24 @@
             <translation>自动识别二维码</translation>
         </message>
         <message>
-            <source>Auto-save after execution</source>
-            <translation>执行后自动保存</translation>
+            <source>Auto-save</source>
+            <translation>自动保存</translation>
+        </message>
+        <message>
+            <source>Auto-save (Current monitor)</source>
+            <translation>自动保存（当前显示器）</translation>
+        </message>
+        <message>
+            <source>Auto-save (Focused window)</source>
+            <translation>自动保存（焦点窗口）</translation>
+        </message>
+        <message>
+            <source>Auto-save (Normal)</source>
+            <translation>自动保存（普通截图）</translation>
+        </message>
+        <message>
+            <source>Auto-save (Scrolling screenshot)</source>
+            <translation>自动保存（滚动截图）</translation>
         </message>
         <message>
             <source>Auto-save image filename format</source>
@@ -1456,6 +2153,10 @@
             <translation>自动禁用</translation>
         </message>
         <message>
+            <source>Automatic disabling in fullscreen windows</source>
+            <translation>全屏窗口自动禁用</translation>
+        </message>
+        <message>
             <source>Automatic text recognition</source>
             <translation>自动文本识别</translation>
         </message>
@@ -1465,19 +2166,19 @@
         </message>
         <message>
             <source>Automatically disable when a focused fullscreen window exists</source>
-            <translation>存在焦点全屏窗口时自动禁用</translation>
+            <translation>焦点窗口全屏时自动禁用</translation>
         </message>
         <message>
-            <source>Automatically enable annotation mode in new pin to screen windows opened with edit with Snow Shot</source>
-            <translation>通过“使用 Snow Shot 编辑”打开新的固定到屏幕窗口时，自动启用标注模式</translation>
-        </message>
-        <message>
-            <source>Automatically exit screen recording after the recording is saved</source>
-            <translation>保存录制内容后自动退出屏幕录制</translation>
+            <source>Automatically downscale exported screenshots based on the display scale factor. Enabling this option will blur the image, so use it with caution</source>
+            <translation>根据显示器缩放自动缩小导出的截图。启用后将导致图像模糊，请谨慎启用</translation>
         </message>
         <message>
             <source>Automatically select newly created elements</source>
             <translation>自动选中新创建的元素</translation>
+        </message>
+        <message>
+            <source>Automatically start Snow Shot in the background when you log in to your Mac</source>
+            <translation>登录 Mac 时自动在后台启动 Snow Shot</translation>
         </message>
         <message>
             <source>Autostart</source>
@@ -1512,8 +2213,8 @@
             <translation>备份设置</translation>
         </message>
         <message>
-            <source>Balance encoding speed against compression efficiency</source>
-            <translation>平衡编码速度与压缩效率</translation>
+            <source>Balance encoding speed against compression efficiency. Some hardware encoders use the same settings for multiple presets</source>
+            <translation>平衡编码速度与压缩效率。部分硬件编码器的多个预设会使用相同的参数</translation>
         </message>
         <message>
             <source>Barcode recognition</source>
@@ -1525,7 +2226,7 @@
         </message>
         <message>
             <source>Batch actions: image stitching</source>
-            <translation>批量操作：图片拼接</translation>
+            <translation>批量操作：图像拼接</translation>
         </message>
         <message>
             <source>Batch actions: save as file</source>
@@ -1548,6 +2249,10 @@
             <translation>边框颜色</translation>
         </message>
         <message>
+            <source>Border width</source>
+            <translation>边框宽度</translation>
+        </message>
+        <message>
             <source>Bottom center</source>
             <translation>底部居中</translation>
         </message>
@@ -1558,10 +2263,6 @@
         <message>
             <source>Bottom right</source>
             <translation>右下角</translation>
-        </message>
-        <message>
-            <source>Bracket annotation</source>
-            <translation>括号标注</translation>
         </message>
         <message>
             <source>Browse</source>
@@ -1576,20 +2277,24 @@
             <translation>画笔</translation>
         </message>
         <message>
-            <source>Brush filter</source>
-            <translation>画笔滤镜</translation>
-        </message>
-        <message>
             <source>Brush highlight</source>
             <translation>画笔高亮</translation>
         </message>
         <message>
-            <source>Cached history thumbnails will be removed and rebuilt on demand</source>
-            <translation>已缓存的历史缩略图将被删除，并在需要时重新生成</translation>
+            <source>Brush mosaic</source>
+            <translation>画笔马赛克</translation>
+        </message>
+        <message>
+            <source>Button size</source>
+            <translation>按钮大小</translation>
         </message>
         <message>
             <source>Cancel</source>
             <translation>取消</translation>
+        </message>
+        <message>
+            <source>Cancel crop</source>
+            <translation>取消裁剪</translation>
         </message>
         <message>
             <source>Cancel screenshot</source>
@@ -1629,7 +2334,7 @@
         </message>
         <message>
             <source>Capture every monitor and copy the monitor under the pointer</source>
-            <translation>截取所有显示器并复制指针所在显示器</translation>
+            <translation>截取所有显示器并复制鼠标指针所在显示器</translation>
         </message>
         <message>
             <source>Capture interface</source>
@@ -1668,10 +2373,6 @@
             <translation>自动检查</translation>
         </message>
         <message>
-            <source>Check for new versions on GitHub and Gitee</source>
-            <translation>在 GitHub 和 Gitee 上检查新版本</translation>
-        </message>
-        <message>
             <source>Child elements</source>
             <translation>子元素</translation>
         </message>
@@ -1688,16 +2389,16 @@
             <translation>选择自动选取窗口或窗口子元素，或手动选择</translation>
         </message>
         <message>
+            <source>Choose how Windows throttles the application's execution speed</source>
+            <translation>选择 Windows 如何限制应用程序的执行速度</translation>
+        </message>
+        <message>
             <source>Choose how much execution time the application receives</source>
             <translation>选择应用程序获得的执行时间</translation>
         </message>
         <message>
             <source>Choose how network requests connect through a proxy</source>
             <translation>选择网络请求连接代理的方式</translation>
-        </message>
-        <message>
-            <source>Choose how text detection resizes images. Limiting the long side is faster; enlarging the short side may find smaller text</source>
-            <translation>选择文字检测时的图像缩放方式。限制长边可提高速度；放大短边可能识别出更小的文字</translation>
         </message>
         <message>
             <source>Choose how the area behind recognized text is filled</source>
@@ -1720,20 +2421,8 @@
             <translation>选择 OCR 模型版本和大小，以平衡识别速度和准确率</translation>
         </message>
         <message>
-            <source>Choose the action for double-clicking a draggable area of a pinned screenshot</source>
-            <translation>选择双击固定到屏幕的截图可拖动区域时执行的操作</translation>
-        </message>
-        <message>
-            <source>Choose the action for double-clicking while moving or annotating in a screenshot</source>
-            <translation>选择在截图中移动或标注时双击执行的操作</translation>
-        </message>
-        <message>
-            <source>Choose the action for middle-clicking a draggable area of a pinned screenshot</source>
-            <translation>选择在固定到屏幕的截图可拖动区域单击鼠标中键时执行的操作</translation>
-        </message>
-        <message>
-            <source>Choose the action for middle-clicking while moving or annotating in a screenshot</source>
-            <translation>选择在截图中移动或标注时单击鼠标中键执行的操作</translation>
+            <source>Choose the actions to show in File Explorer</source>
+            <translation>选择在文件资源管理器中显示的操作</translation>
         </message>
         <message>
             <source>Choose the bundled icon used in dark theme, or reuse the regular icon settings</source>
@@ -1820,6 +2509,10 @@
             <translation>选择截图、固定到屏幕和屏幕录制工具栏的大小</translation>
         </message>
         <message>
+            <source>Choose the size of the wheel menu buttons and icons</source>
+            <translation>选择轮盘菜单中按钮和图标的大小</translation>
+        </message>
+        <message>
             <source>Choose the source language or detect it automatically</source>
             <translation>选择源语言或自动检测</translation>
         </message>
@@ -1828,8 +2521,16 @@
             <translation>选择翻译服务或 AI 模型</translation>
         </message>
         <message>
+            <source>Choose tools for each wheel sector</source>
+            <translation>为轮盘的各个扇区选择工具</translation>
+        </message>
+        <message>
             <source>Choose what happens automatically when text recognition completes</source>
             <translation>选择文本识别完成后自动执行的操作</translation>
+        </message>
+        <message>
+            <source>Choose what happens when content is dropped on the floating toolbar</source>
+            <translation>选择将内容拖放到悬浮工具栏时执行的操作</translation>
         </message>
         <message>
             <source>Choose what happens when the clipboard content or selected file is already pinned</source>
@@ -1848,6 +2549,14 @@
             <translation>选择何时可以在固定到屏幕的截图上选择识别出的文本</translation>
         </message>
         <message>
+            <source>Choose when to play the shutter sound</source>
+            <translation>选择在哪些截图场景播放快门声</translation>
+        </message>
+        <message>
+            <source>Choose when to show the captured mouse cursor by default</source>
+            <translation>选择默认显示所捕获鼠标指针的场景</translation>
+        </message>
+        <message>
             <source>Choose where images are written for automatic save and copy-file actions</source>
             <translation>选择自动保存和复制文件操作写入图像的位置</translation>
         </message>
@@ -1856,20 +2565,28 @@
             <translation>选择录制输出文件的保存位置</translation>
         </message>
         <message>
-            <source>Choose which actions also save an image in the selected image format and save directory</source>
-            <translation>选择执行哪些操作时，同时以所选图像格式保存到指定目录</translation>
+            <source>Choose whether to keep editable screenshot sessions, only final images, or no new history</source>
+            <translation>选择保留可编辑的截图会话、仅保留最终图像或停用新历史记录</translation>
         </message>
         <message>
-            <source>Choose which fullscreen windows automatically disable global shortcuts</source>
-            <translation>选择哪些全屏窗口会自动禁用全局快捷键</translation>
+            <source>Choose which file types show Snow Shot actions in File Explorer</source>
+            <translation>选择哪些文件类型显示 Snow Shot 操作</translation>
+        </message>
+        <message>
+            <source>Choose which fullscreen windows trigger automatic disabling</source>
+            <translation>选择哪些全屏窗口会触发自动禁用</translation>
+        </message>
+        <message>
+            <source>Choose which inputs to disable</source>
+            <translation>选择要禁用的输入功能</translation>
+        </message>
+        <message>
+            <source>Choose which tasks run after a successful image export</source>
+            <translation>选择图像导出成功后执行的任务</translation>
         </message>
         <message>
             <source>Clear</source>
             <translation>清除</translation>
-        </message>
-        <message>
-            <source>Clear cache</source>
-            <translation>清除缓存</translation>
         </message>
         <message>
             <source>Clear closed records</source>
@@ -1892,12 +2609,8 @@
             <translation>清除截图历史？</translation>
         </message>
         <message>
-            <source>Clear the thumbnail cache?</source>
-            <translation>清除缩略图缓存？</translation>
-        </message>
-        <message>
-            <source>Clear thumbnail cache</source>
-            <translation>清除缩略图缓存</translation>
+            <source>Click, wheel, and drag actions for pinned windows</source>
+            <translation>固定到屏幕窗口的点击、滚轮和拖动操作</translation>
         </message>
         <message>
             <source>Click-through</source>
@@ -1916,12 +2629,36 @@
             <translation>关闭</translation>
         </message>
         <message>
+            <source>Close all windows</source>
+            <translation>关闭所有窗口</translation>
+        </message>
+        <message>
+            <source>Close other windows</source>
+            <translation>关闭其他窗口</translation>
+        </message>
+        <message>
+            <source>Close recording window</source>
+            <translation>关闭录制窗口</translation>
+        </message>
+        <message>
+            <source>Close the recording controls when export starts</source>
+            <translation>导出开始时关闭录制控件</translation>
+        </message>
+        <message>
+            <source>Close the screenshot window after selection and finish the action in the background</source>
+            <translation>选定区域后，自动关闭截图界面并在后台完成操作</translation>
+        </message>
+        <message>
             <source>Close window</source>
             <translation>关闭窗口</translation>
         </message>
         <message>
             <source>Closed window count</source>
             <translation>已关闭窗口数量</translation>
+        </message>
+        <message>
+            <source>Cloud settings sync</source>
+            <translation>云端设置同步</translation>
         </message>
         <message>
             <source>Cloud upload</source>
@@ -1938,6 +2675,14 @@
         <message>
             <source>Color picker display mode</source>
             <translation>颜色拾取器显示模式</translation>
+        </message>
+        <message>
+            <source>Compress images</source>
+            <translation>进行图像压缩</translation>
+        </message>
+        <message>
+            <source>Compress selected images</source>
+            <translation>压缩选中的图像</translation>
         </message>
         <message>
             <source>Compression level</source>
@@ -1960,8 +2705,8 @@
             <translation>配置标注工具和截图标注工具栏</translation>
         </message>
         <message>
-            <source>Configure mouse combinations for screenshot actions</source>
-            <translation>配置截图操作的鼠标组合</translation>
+            <source>Configure global mouse actions for screenshots, screen recording, and the wheel menu</source>
+            <translation>设置全局鼠标，用于截图、屏幕录制和打开轮盘菜单</translation>
         </message>
         <message>
             <source>Configure proxy use for network requests</source>
@@ -2000,12 +2745,16 @@
             <translation>控制截图颜色拾取器何时显示</translation>
         </message>
         <message>
-            <source>Copy after pinning to screen</source>
-            <translation>固定到屏幕后复制</translation>
+            <source>Copy</source>
+            <translation>复制</translation>
         </message>
         <message>
             <source>Copy after text recognition</source>
             <translation>文本识别后复制</translation>
+        </message>
+        <message>
+            <source>Copy all logs and crash reports as a ZIP archive to the clipboard</source>
+            <translation>将所有日志和崩溃报告打包为 ZIP 压缩包并复制到剪贴板</translation>
         </message>
         <message>
             <source>Copy application settings as a zip archive to the clipboard</source>
@@ -2020,12 +2769,16 @@
             <translation>复制颜色</translation>
         </message>
         <message>
-            <source>Copy current monitor</source>
-            <translation>复制当前显示器</translation>
+            <source>Copy file</source>
+            <translation>复制文件</translation>
         </message>
         <message>
-            <source>Copy focused window</source>
-            <translation>复制焦点窗口</translation>
+            <source>Copy file (Normal)</source>
+            <translation>复制文件（普通截图）</translation>
+        </message>
+        <message>
+            <source>Copy file (Scrolling screenshot)</source>
+            <translation>复制文件（滚动截图）</translation>
         </message>
         <message>
             <source>Copy image file to clipboard</source>
@@ -2036,20 +2789,12 @@
             <translation>复制原始内容</translation>
         </message>
         <message>
-            <source>Copy pinned window</source>
-            <translation>复制固定到屏幕窗口</translation>
-        </message>
-        <message>
             <source>Copy recording</source>
             <translation>复制录制内容</translation>
         </message>
         <message>
             <source>Copy screenshot</source>
             <translation>复制截图</translation>
-        </message>
-        <message>
-            <source>Copy scrolling screenshot</source>
-            <translation>复制滚动截图</translation>
         </message>
         <message>
             <source>Copy text</source>
@@ -2069,23 +2814,35 @@
         </message>
         <message>
             <source>Copy the confirmed screenshot selection to the clipboard</source>
-            <translation>将确认的截图选区复制到剪贴板</translation>
+            <translation>将已确认的截图选区复制到剪贴板</translation>
         </message>
         <message>
             <source>Copy the full translation result as an image when no text is selected</source>
-            <translation>未选中文本时，将完整翻译结果复制为图片</translation>
+            <translation>未选中文本时，将完整翻译结果复制为图像</translation>
         </message>
         <message>
             <source>Copy to clipboard</source>
             <translation>复制到剪贴板</translation>
         </message>
         <message>
+            <source>Copy to clipboard (Normal)</source>
+            <translation>复制到剪贴板（普通截图）</translation>
+        </message>
+        <message>
+            <source>Copy to clipboard (Scrolling screenshot)</source>
+            <translation>复制到剪贴板（滚动截图）</translation>
+        </message>
+        <message>
             <source>Copy translation results as an image</source>
-            <translation>将翻译结果复制为图片</translation>
+            <translation>将翻译结果复制为图像</translation>
         </message>
         <message>
             <source>Core application settings</source>
             <translation>核心应用程序设置</translation>
+        </message>
+        <message>
+            <source>Crash reports</source>
+            <translation>崩溃报告</translation>
         </message>
         <message>
             <source>Current monitor</source>
@@ -2136,6 +2893,10 @@
             <translation>自定义悬浮工具栏中的工具</translation>
         </message>
         <message>
+            <source>Customize the image editing action toolbar</source>
+            <translation>自定义图像编辑操作工具栏</translation>
+        </message>
+        <message>
             <source>Customize the main interface, toolbar rows and custom tray menu</source>
             <translation>自定义主界面、工具栏和自定义托盘菜单</translation>
         </message>
@@ -2148,6 +2909,10 @@
             <translation>自定义标注填充颜色的快捷设置按钮</translation>
         </message>
         <message>
+            <source>Customize the quick-set buttons for annotation highlight colors</source>
+            <translation>自定义标注高亮颜色的快捷设置按钮</translation>
+        </message>
+        <message>
             <source>Customize the quick-set buttons for annotation stroke colors</source>
             <translation>自定义标注描边颜色的快捷设置按钮</translation>
         </message>
@@ -2158,6 +2923,10 @@
         <message>
             <source>Customize the screenshot action toolbar</source>
             <translation>自定义截图操作工具栏</translation>
+        </message>
+        <message>
+            <source>Cycle annotation tool options</source>
+            <translation>循环切换标注工具选项</translation>
         </message>
         <message>
             <source>DXGI</source>
@@ -2184,12 +2953,12 @@
             <translation>不透明度减少 10%</translation>
         </message>
         <message>
-            <source>Decrease scale by 10%</source>
-            <translation>缩放比例减少 10%</translation>
+            <source>Decrease playback speed</source>
+            <translation>降低播放速度</translation>
         </message>
         <message>
-            <source>Decrease speed</source>
-            <translation>降低速度</translation>
+            <source>Decrease scale by 10%</source>
+            <translation>缩放比例减少 10%</translation>
         </message>
         <message>
             <source>Default</source>
@@ -2276,12 +3045,24 @@
             <translation>销毁</translation>
         </message>
         <message>
+            <source>Diagnostics</source>
+            <translation>诊断</translation>
+        </message>
+        <message>
+            <source>Disable global mouse</source>
+            <translation>禁用全局鼠标</translation>
+        </message>
+        <message>
             <source>Disable global shortcuts</source>
             <translation>禁用全局快捷键</translation>
         </message>
         <message>
-            <source>Disable shortcuts in fullscreen windows</source>
-            <translation>在全屏窗口中禁用快捷键</translation>
+            <source>Disable scope</source>
+            <translation>禁用范围</translation>
+        </message>
+        <message>
+            <source>Disable/enable global mouse</source>
+            <translation>禁用/启用全局鼠标</translation>
         </message>
         <message>
             <source>Disable/enable global shortcuts</source>
@@ -2304,10 +3085,6 @@
             <translation>在识别和翻译结果旁显示原始图像</translation>
         </message>
         <message>
-            <source>Display translated text in the original image</source>
-            <translation>在原始图像中显示翻译后的文字</translation>
-        </message>
-        <message>
             <source>Distance annotation</source>
             <translation>距离标注</translation>
         </message>
@@ -2316,16 +3093,16 @@
             <translation>不自动选中使用这些工具创建的元素</translation>
         </message>
         <message>
-            <source>Double-click action</source>
-            <translation>双击操作</translation>
-        </message>
-        <message>
             <source>Download automatically</source>
             <translation>自动下载</translation>
         </message>
         <message>
             <source>Drag annotation tools to reorder them or stack them in the same toolbar position</source>
             <translation>拖动标注工具可重新排序，或将它们堆叠到同一工具栏位置</translation>
+        </message>
+        <message>
+            <source>Drag from a blank area to select text in a rectangle</source>
+            <translation>从空白区域拖动可框选文本</translation>
         </message>
         <message>
             <source>Drag pinned tools to reorder them or stack them in the same toolbar position</source>
@@ -2344,6 +3121,10 @@
             <translation>拖动工具可调整悬浮工具栏中的顺序、分组或隐藏工具</translation>
         </message>
         <message>
+            <source>Drag tools to reorder, stack, or hide them on the image editing toolbar</source>
+            <translation>拖动工具可在图像编辑工具栏中调整顺序、堆叠或隐藏工具</translation>
+        </message>
+        <message>
             <source>Draw a dashed crosshair at the pointer while guides are enabled</source>
             <translation>启用辅助线时在鼠标指针处绘制虚线十字辅助线</translation>
         </message>
@@ -2360,28 +3141,36 @@
             <translation>在取样中心像素周围绘制四段辅助线</translation>
         </message>
         <message>
-            <source>Duplicate latest region</source>
-            <translation>复制最新选区</translation>
+            <source>Draw solid grid lines along the screenshot selection edges</source>
+            <translation>沿截图选区边缘绘制实线网格辅助线</translation>
+        </message>
+        <message>
+            <source>Drop tools into wheel sectors to arrange them</source>
+            <translation>将工具拖到轮盘扇区以调整布局</translation>
+        </message>
+        <message>
+            <source>Duplicate the most recently added region at the pointer</source>
+            <translation>在鼠标指针处复制最近添加的区域</translation>
+        </message>
+        <message>
+            <source>Each group's main button shows the active tool's icon and tooltip. When the group has no active tool, it shows the first item in its popover.</source>
+            <translation>分组主按钮显示当前工具的图标和工具提示。分组内没有选中的工具时，主按钮显示弹出面板中的第一项。</translation>
+        </message>
+        <message>
+            <source>Edit images</source>
+            <translation>进行图像编辑</translation>
+        </message>
+        <message>
+            <source>Edit selected images</source>
+            <translation>编辑选中的图像</translation>
         </message>
         <message>
             <source>Edit selection</source>
             <translation>编辑选区</translation>
         </message>
         <message>
-            <source>Edit with Snow Shot</source>
-            <translation>使用 Snow Shot 编辑</translation>
-        </message>
-        <message>
-            <source>Edit with Snow Shot Mini</source>
-            <translation>使用 Snow Shot Mini 编辑</translation>
-        </message>
-        <message>
             <source>Enable MCP integration</source>
             <translation>启用 MCP 集成</translation>
-        </message>
-        <message>
-            <source>Enable annotation mode when opening for editing</source>
-            <translation>打开编辑时启用标注模式</translation>
         </message>
         <message>
             <source>Enable edit mode</source>
@@ -2408,14 +3197,6 @@
             <translation>编码预设</translation>
         </message>
         <message>
-            <source>End recording</source>
-            <translation>结束屏幕录制</translation>
-        </message>
-        <message>
-            <source>Enlarge short side (more detail)</source>
-            <translation>放大短边（更多细节）</translation>
-        </message>
-        <message>
             <source>Enter an HTTP or HTTPS address. Changes apply immediately. Clear to use the default server</source>
             <translation>输入 HTTP 或 HTTPS 地址。更改立即生效。清空可使用默认服务器</translation>
         </message>
@@ -2434,6 +3215,10 @@
         <message>
             <source>Eraser</source>
             <translation>橡皮擦</translation>
+        </message>
+        <message>
+            <source>Excluded actions</source>
+            <translation>排除的操作</translation>
         </message>
         <message>
             <source>Execution order</source>
@@ -2464,12 +3249,28 @@
             <translation>导出配置</translation>
         </message>
         <message>
-            <source>Export recording</source>
-            <translation>导出屏幕录制</translation>
+            <source>Export encoding preset</source>
+            <translation>导出编码预设</translation>
+        </message>
+        <message>
+            <source>Export logs</source>
+            <translation>导出日志</translation>
+        </message>
+        <message>
+            <source>Export recognition result as image</source>
+            <translation>将识别结果导出为图像</translation>
+        </message>
+        <message>
+            <source>Export recording content</source>
+            <translation>导出录制内容</translation>
         </message>
         <message>
             <source>Export settings</source>
             <translation>导出设置</translation>
+        </message>
+        <message>
+            <source>Export tasks</source>
+            <translation>导出任务</translation>
         </message>
         <message>
             <source>Extended features settings</source>
@@ -2490,10 +3291,6 @@
         <message>
             <source>Fill style</source>
             <translation>填充样式</translation>
-        </message>
-        <message>
-            <source>Filter</source>
-            <translation>滤镜</translation>
         </message>
         <message>
             <source>Fix bottom-left corner</source>
@@ -2536,6 +3333,14 @@
             <translation>焦点窗口</translation>
         </message>
         <message>
+            <source>Focused window and current display</source>
+            <translation>焦点窗口和当前显示器</translation>
+        </message>
+        <message>
+            <source>Follow guide visibility</source>
+            <translation>跟随辅助线显示状态</translation>
+        </message>
+        <message>
             <source>Follow mouse movement</source>
             <translation>跟随鼠标移动</translation>
         </message>
@@ -2562,6 +3367,10 @@
         <message>
             <source>Full-screen canvas (enable/disable click-through)</source>
             <translation>全屏画布（开启/关闭鼠标穿透）</translation>
+        </message>
+        <message>
+            <source>Fullscreen input settings</source>
+            <translation>全屏输入设置</translation>
         </message>
         <message>
             <source>Fullscreen suppression</source>
@@ -2612,14 +3421,6 @@
             <translation>全局鼠标</translation>
         </message>
         <message>
-            <source>Global mouse gestures</source>
-            <translation>全局鼠标手势</translation>
-        </message>
-        <message>
-            <source>Global shortcut activation behavior</source>
-            <translation>全局快捷键启用行为</translation>
-        </message>
-        <message>
             <source>Global shortcuts</source>
             <translation>全局快捷键</translation>
         </message>
@@ -2630,6 +3431,10 @@
         <message>
             <source>Group recognized text before translating</source>
             <translation>翻译前整理识别出的文本</translation>
+        </message>
+        <message>
+            <source>Group two or more checked actions in a submenu in the classic File Explorer context menu</source>
+            <translation>在文件资源管理器的经典右键菜单中，将两个或更多已勾选的操作合并到一个子菜单</translation>
         </message>
         <message>
             <source>H.264</source>
@@ -2656,6 +3461,10 @@
             <translation>硬件加速</translation>
         </message>
         <message>
+            <source>HiDPI image scaling</source>
+            <translation>HiDPI 图像缩放</translation>
+        </message>
+        <message>
             <source>Hidden tools</source>
             <translation>隐藏的工具</translation>
         </message>
@@ -2666,6 +3475,14 @@
         <message>
             <source>Hide or show all windows in the current group</source>
             <translation>隐藏或显示当前分组中的所有窗口</translation>
+        </message>
+        <message>
+            <source>Hide other windows</source>
+            <translation>隐藏其他窗口</translation>
+        </message>
+        <message>
+            <source>Hide the mask and hints while selecting an area</source>
+            <translation>框选时隐藏遮罩和提示</translation>
         </message>
         <message>
             <source>Hide the toolbar near the left or right screen edge. Hover over the edge control to show it again</source>
@@ -2684,20 +3501,48 @@
             <translation>高</translation>
         </message>
         <message>
+            <source>Highest</source>
+            <translation>最高</translation>
+        </message>
+        <message>
             <source>Highlight</source>
             <translation>高亮</translation>
+        </message>
+        <message>
+            <source>Highlight color preset %1</source>
+            <translation>高亮颜色预设 %1</translation>
+        </message>
+        <message>
+            <source>Highlight color presets</source>
+            <translation>高亮颜色预设</translation>
         </message>
         <message>
             <source>Icon</source>
             <translation>图标</translation>
         </message>
         <message>
-            <source>Ignore global shortcuts while a matching focused window occupies an entire monitor</source>
-            <translation>符合筛选条件的焦点窗口占满整个显示器时忽略全局快捷键</translation>
+            <source>Ignore image processing on export</source>
+            <translation>导出时忽略图像处理</translation>
         </message>
         <message>
             <source>Image and document files</source>
             <translation>图像和文档文件</translation>
+        </message>
+        <message>
+            <source>Image compression</source>
+            <translation>图像压缩</translation>
+        </message>
+        <message>
+            <source>Image editing</source>
+            <translation>图像编辑</translation>
+        </message>
+        <message>
+            <source>Image editing action toolbar</source>
+            <translation>图像编辑操作工具栏</translation>
+        </message>
+        <message>
+            <source>Image editing toolbar settings</source>
+            <translation>图像编辑工具栏设置</translation>
         </message>
         <message>
             <source>Image export</source>
@@ -2720,6 +3565,10 @@
             <translation>图像格式</translation>
         </message>
         <message>
+            <source>Image processing options</source>
+            <translation>图像处理选项</translation>
+        </message>
+        <message>
             <source>Image quality</source>
             <translation>图像质量</translation>
         </message>
@@ -2728,12 +3577,32 @@
             <translation>图像识别</translation>
         </message>
         <message>
+            <source>Image rendering</source>
+            <translation>图像渲染</translation>
+        </message>
+        <message>
+            <source>Image sampling for pinned content and scaled exports</source>
+            <translation>固定内容和缩放导出时的图像采样方式</translation>
+        </message>
+        <message>
             <source>Image save directory</source>
             <translation>图像保存目录</translation>
         </message>
         <message>
+            <source>Image scaling effect</source>
+            <translation>图像缩放效果</translation>
+        </message>
+        <message>
             <source>Image size</source>
             <translation>图像大小</translation>
+        </message>
+        <message>
+            <source>Image splitting</source>
+            <translation>图像分割</translation>
+        </message>
+        <message>
+            <source>Image stitching</source>
+            <translation>图像拼接</translation>
         </message>
         <message>
             <source>Import</source>
@@ -2752,12 +3621,12 @@
             <translation>导入设置</translation>
         </message>
         <message>
-            <source>Include saved annotation styles in the configuration archive</source>
-            <translation>在配置归档中包含已保存的标注样式</translation>
+            <source>Include recognition results when exporting an image with the text recognition tool active.</source>
+            <translation>文本识别工具启用时，在导出的图像中包含识别结果。</translation>
         </message>
         <message>
-            <source>Include the displayed text recognition or original-image translation result when saving a screenshot selection</source>
-            <translation>保存截图选区时包含当前显示的文本识别或原图翻译结果</translation>
+            <source>Include saved annotation styles in the configuration archive</source>
+            <translation>在配置归档中包含已保存的标注样式</translation>
         </message>
         <message>
             <source>Include the pointer and capture controls in screenshots</source>
@@ -2776,12 +3645,12 @@
             <translation>不透明度增加 10%</translation>
         </message>
         <message>
-            <source>Increase scale by 10%</source>
-            <translation>缩放比例增加 10%</translation>
+            <source>Increase playback speed</source>
+            <translation>提高播放速度</translation>
         </message>
         <message>
-            <source>Increase speed</source>
-            <translation>提高速度</translation>
+            <source>Increase scale by 10%</source>
+            <translation>缩放比例增加 10%</translation>
         </message>
         <message>
             <source>Input Monitoring</source>
@@ -2796,6 +3665,10 @@
             <translation>界面设置</translation>
         </message>
         <message>
+            <source>Invert guide colors that are similar to their sampled background color</source>
+            <translation>辅助线颜色与采样的背景颜色相近时反转辅助线颜色</translation>
+        </message>
+        <message>
             <source>JPEG</source>
             <translation>JPEG</translation>
         </message>
@@ -2808,8 +3681,16 @@
             <translation>跳转到翻译页面</translation>
         </message>
         <message>
+            <source>Keep annotations editable after pinning to screen</source>
+            <translation>固定到屏幕后保持标注可编辑</translation>
+        </message>
+        <message>
             <source>Keep closed windows available for restoration; disabling does not delete existing records</source>
             <translation>保留已关闭窗口以便恢复；禁用不会删除现有记录</translation>
+        </message>
+        <message>
+            <source>Keep full history</source>
+            <translation>保留完整历史</translation>
         </message>
         <message>
             <source>Keep group main buttons visible</source>
@@ -2820,16 +3701,20 @@
             <translation>永久保留记录</translation>
         </message>
         <message>
-            <source>Keep screenshots available after the application closes</source>
-            <translation>关闭应用程序后仍保留可用的截图</translation>
+            <source>Keep results only</source>
+            <translation>仅保留结果</translation>
+        </message>
+        <message>
+            <source>Keep screenshot annotations editable with undo and redo history. Pinned images retain the original layout without layout compaction</source>
+            <translation>保留截图标注的可编辑状态及撤销、重做历史。固定的图像保留原始布局，不使用紧凑布局</translation>
+        </message>
+        <message>
+            <source>Keep selection width and height consistent</source>
+            <translation>保持选区宽高一致</translation>
         </message>
         <message>
             <source>Keep the Snow Shot save dialog open after saving to show the result</source>
             <translation>保存后保持 Snow Shot 保存对话框打开，以显示保存结果</translation>
-        </message>
-        <message>
-            <source>Keep the first button of each toolbar group visible instead of the last used button</source>
-            <translation>工具栏的每个分组始终显示第一个按钮，而不是上次使用的按钮</translation>
         </message>
         <message>
             <source>Keep the recognition process running to avoid startup delays. Uses memory while idle</source>
@@ -2842,6 +3727,10 @@
         <message>
             <source>Keyboard shortcuts used within Snow Shot tools</source>
             <translation>Snow Shot 工具内使用的键盘快捷键</translation>
+        </message>
+        <message>
+            <source>Korean V5</source>
+            <translation>韩语 V5</translation>
         </message>
         <message>
             <source>Landscape A4</source>
@@ -2900,10 +3789,6 @@
             <translation>限制截图历史可使用的磁盘空间</translation>
         </message>
         <message>
-            <source>Limit long side (faster)</source>
-            <translation>限制长边（更快）</translation>
-        </message>
-        <message>
             <source>Limit the width of pinned text, including padding</source>
             <translation>限制固定到屏幕的文本宽度，包括内边距</translation>
         </message>
@@ -2926,6 +3811,10 @@
         <message>
             <source>Locked shadow color</source>
             <translation>锁定阴影颜色</translation>
+        </message>
+        <message>
+            <source>Logs archive copied to the clipboard</source>
+            <translation>日志压缩包已复制到剪贴板</translation>
         </message>
         <message>
             <source>Loop animated images</source>
@@ -2962,14 +3851,6 @@
         <message>
             <source>Main interface skin position</source>
             <translation>主界面皮肤位置</translation>
-        </message>
-        <message>
-            <source>Maintain selection aspect ratio</source>
-            <translation>保持选区宽高比</translation>
-        </message>
-        <message>
-            <source>Manage Snow Shot's login permission in macOS System Settings</source>
-            <translation>在 macOS 系统设置中管理 Snow Shot 的登录权限</translation>
         </message>
         <message>
             <source>Manage macOS permissions for Snow Shot</source>
@@ -3020,6 +3901,10 @@
             <translation>中型 V6</translation>
         </message>
         <message>
+            <source>Membership, credits and transactions</source>
+            <translation>会员、余额和账号明细</translation>
+        </message>
+        <message>
             <source>Memory optimization policy</source>
             <translation>内存优化策略</translation>
         </message>
@@ -3028,12 +3913,20 @@
             <translation>菜单选项</translation>
         </message>
         <message>
+            <source>Merge Windows context menu items</source>
+            <translation>合并 Windows 右键菜单项</translation>
+        </message>
+        <message>
             <source>Microphone</source>
             <translation>麦克风</translation>
         </message>
         <message>
             <source>Middle mouse button action</source>
             <translation>鼠标中键操作</translation>
+        </message>
+        <message>
+            <source>Minimal mode</source>
+            <translation>简洁模式</translation>
         </message>
         <message>
             <source>Minimum confidence required to switch to the secondary target language</source>
@@ -3056,8 +3949,24 @@
             <translation>显示器中心辅助线颜色</translation>
         </message>
         <message>
+            <source>Mosaic</source>
+            <translation>马赛克</translation>
+        </message>
+        <message>
+            <source>Mouse actions for the current selection or smart selection preview</source>
+            <translation>当前选区或智能选择预览的鼠标操作</translation>
+        </message>
+        <message>
             <source>Mouse combinations for screenshot actions</source>
             <translation>截图操作的鼠标组合</translation>
+        </message>
+        <message>
+            <source>Mouse gestures for screenshots and pinned windows</source>
+            <translation>截图和固定到屏幕窗口的鼠标操作</translation>
+        </message>
+        <message>
+            <source>Mouse operations</source>
+            <translation>鼠标操作</translation>
         </message>
         <message>
             <source>Mouse pointer</source>
@@ -3124,10 +4033,6 @@
             <translation>下一条截图历史</translation>
         </message>
         <message>
-            <source>Next selection area</source>
-            <translation>下一个选区</translation>
-        </message>
-        <message>
             <source>Next selection type</source>
             <translation>下一种选区类型</translation>
         </message>
@@ -3150,6 +4055,10 @@
         <message>
             <source>Normal</source>
             <translation>正常</translation>
+        </message>
+        <message>
+            <source>Normal screenshot</source>
+            <translation>普通截图</translation>
         </message>
         <message>
             <source>Notify after export completes</source>
@@ -3176,24 +4085,32 @@
             <translation>仅在显示时</translation>
         </message>
         <message>
-            <source>Open</source>
-            <translation>打开</translation>
-        </message>
-        <message>
-            <source>Open Login Items settings</source>
-            <translation>打开登录项设置</translation>
+            <source>Opacity</source>
+            <translation>不透明度</translation>
         </message>
         <message>
             <source>Open a canvas on the current display or toggle click-through</source>
             <translation>在当前显示器上打开画布或切换鼠标穿透</translation>
         </message>
         <message>
+            <source>Open at login</source>
+            <translation>登录时打开</translation>
+        </message>
+        <message>
+            <source>Open image compression for each selected image file, or an empty window if no images are selected</source>
+            <translation>为每个选中的图像文件打开图像压缩窗口；未选中图像时打开空窗口</translation>
+        </message>
+        <message>
+            <source>Open image editing for each selected image file, or an empty window if no images are selected</source>
+            <translation>为每个选中的图像文件打开图像编辑窗口；未选中图像时打开空窗口</translation>
+        </message>
+        <message>
             <source>Open image splitting for each selected image file, or an empty window if no images are selected</source>
-            <translation>为每个选中的图片文件打开图片分割；未选中图片时打开空白窗口</translation>
+            <translation>为每个选中的图像文件打开图像分割；未选中图像时打开空白窗口</translation>
         </message>
         <message>
             <source>Open image stitching with selected image files, or an empty window if no images are selected</source>
-            <translation>使用选中的图片文件打开图片拼接；未选中图片时打开空白窗口</translation>
+            <translation>使用选中的图像文件打开图像拼接；未选中图像时打开空白窗口</translation>
         </message>
         <message>
             <source>Open pin to screen management</source>
@@ -3220,8 +4137,16 @@
             <translation>在主窗口打开固定到屏幕管理页面</translation>
         </message>
         <message>
+            <source>Open the plain-text editor first when this setting is off</source>
+            <translation>关闭此设置时，先打开纯文本编辑器</translation>
+        </message>
+        <message>
             <source>Open the screenshot history page in the main window</source>
             <translation>在主窗口打开截图历史</translation>
+        </message>
+        <message>
+            <source>Open the wheel menu at the pointer</source>
+            <translation>在鼠标指针位置打开轮盘菜单</translation>
         </message>
         <message>
             <source>OpenAI-compatible Chat Completions</source>
@@ -3234,10 +4159,6 @@
         <message>
             <source>Original</source>
             <translation>原始</translation>
-        </message>
-        <message>
-            <source>Original image translation</source>
-            <translation>原图翻译</translation>
         </message>
         <message>
             <source>Other</source>
@@ -3268,6 +4189,18 @@
             <translation>页面</translation>
         </message>
         <message>
+            <source>Pause or resume configured global mouse gestures</source>
+            <translation>暂停或恢复全局鼠标</translation>
+        </message>
+        <message>
+            <source>Pause the selected inputs while a matching focused window occupies an entire monitor</source>
+            <translation>当前焦点窗口符合筛选条件且占据整个显示器时，暂停所选的输入功能</translation>
+        </message>
+        <message>
+            <source>Performance</source>
+            <translation>性能</translation>
+        </message>
+        <message>
             <source>Permanently remove all saved screenshots</source>
             <translation>永久移除所有已保存的截图</translation>
         </message>
@@ -3280,8 +4213,8 @@
             <translation>权限状态与授权</translation>
         </message>
         <message>
-            <source>Persistent screenshot history</source>
-            <translation>持久化截图历史</translation>
+            <source>Pin a live view of the window in the selected area</source>
+            <translation>将选区内窗口的实时画面固定到屏幕</translation>
         </message>
         <message>
             <source>Pin clipboard content to screen</source>
@@ -3290,10 +4223,6 @@
         <message>
             <source>Pin images, supported files, formatted text, or HTML from the clipboard to the screen</source>
             <translation>将剪贴板中的图像、支持的文件、格式化文本或 HTML 固定到屏幕</translation>
-        </message>
-        <message>
-            <source>Pin screenshot to screen</source>
-            <translation>将截图固定到屏幕</translation>
         </message>
         <message>
             <source>Pin selected files to screen</source>
@@ -3313,11 +4242,31 @@
         </message>
         <message>
             <source>Pin the confirmed screenshot selection to the screen</source>
-            <translation>将确认的截图选区固定到屏幕</translation>
+            <translation>将已确认的截图选区固定到屏幕</translation>
         </message>
         <message>
             <source>Pin to screen</source>
             <translation>固定到屏幕</translation>
+        </message>
+        <message>
+            <source>Pin to screen (Current monitor)</source>
+            <translation>固定到屏幕（当前显示器）</translation>
+        </message>
+        <message>
+            <source>Pin to screen (Focused window)</source>
+            <translation>固定到屏幕（焦点窗口）</translation>
+        </message>
+        <message>
+            <source>Pin to screen (Normal)</source>
+            <translation>固定到屏幕（普通截图）</translation>
+        </message>
+        <message>
+            <source>Pin to screen (Scrolling screenshot)</source>
+            <translation>固定到屏幕（滚动截图）</translation>
+        </message>
+        <message>
+            <source>Pin to screen and annotate</source>
+            <translation>固定到屏幕并标注</translation>
         </message>
         <message>
             <source>Pin to screen management</source>
@@ -3388,24 +4337,28 @@
             <translation>固定到屏幕窗口快捷键</translation>
         </message>
         <message>
-            <source>Play / pause</source>
-            <translation>播放 / 暂停</translation>
-        </message>
-        <message>
-            <source>Play a shutter sound when capturing the focused window or current display</source>
-            <translation>截取焦点窗口或当前显示器时播放快门声音</translation>
-        </message>
-        <message>
-            <source>Play a shutter sound when screenshot capture starts</source>
-            <translation>开始截图时播放快门声音</translation>
-        </message>
-        <message>
             <source>Play saved GIF, APNG, and WebP recordings repeatedly</source>
             <translation>循环播放保存的 GIF、APNG 和 WebP 录制文件</translation>
         </message>
         <message>
+            <source>Play shutter sound on export</source>
+            <translation>导出时播放快门声</translation>
+        </message>
+        <message>
+            <source>Play/pause</source>
+            <translation>播放/暂停</translation>
+        </message>
+        <message>
             <source>Portrait A4</source>
             <translation>纵向 A4</translation>
+        </message>
+        <message>
+            <source>Power QoS</source>
+            <translation>电源 QoS</translation>
+        </message>
+        <message>
+            <source>Power saving</source>
+            <translation>节能</translation>
         </message>
         <message>
             <source>Preload the selected model for faster recognition. Requires a resident process and uses additional memory</source>
@@ -3434,10 +4387,6 @@
         <message>
             <source>Previous screenshot history</source>
             <translation>上一条截图历史</translation>
-        </message>
-        <message>
-            <source>Previous selection area</source>
-            <translation>上一个选区</translation>
         </message>
         <message>
             <source>Previous selection type</source>
@@ -3484,6 +4433,10 @@
             <translation>快速来回拖动固定到屏幕的窗口，以显示当前分组中已隐藏的固定到屏幕窗口；如果没有隐藏的窗口，则隐藏其他固定到屏幕窗口</translation>
         </message>
         <message>
+            <source>Re-encode MP4 video to save space</source>
+            <translation>重新编码 MP4 视频以节省空间</translation>
+        </message>
+        <message>
             <source>Real-time</source>
             <translation>实时</translation>
         </message>
@@ -3505,7 +4458,7 @@
         </message>
         <message>
             <source>Recognize global mouse gestures while you use other apps</source>
-            <translation>在使用其他应用时识别全局鼠标手势</translation>
+            <translation>在其他应用中使用全局鼠标</translation>
         </message>
         <message>
             <source>Recognize text</source>
@@ -3517,11 +4470,11 @@
         </message>
         <message>
             <source>Recognize text in the confirmed screenshot selection</source>
-            <translation>识别确认截图选区中的文本</translation>
+            <translation>识别已确认的截图选区中的文本</translation>
         </message>
         <message>
             <source>Recognize text, copy it to the clipboard, and end the screenshot session</source>
-            <translation>识别文字，将识别结果复制到剪贴板并结束截图</translation>
+            <translation>识别文本，将结果复制到剪贴板并结束截图</translation>
         </message>
         <message>
             <source>Recognized text and language tools</source>
@@ -3572,12 +4525,16 @@
             <translation>屏幕录制工具栏</translation>
         </message>
         <message>
-            <source>Rectangle filter</source>
-            <translation>矩形滤镜</translation>
-        </message>
-        <message>
             <source>Rectangle highlight</source>
             <translation>矩形高亮</translation>
+        </message>
+        <message>
+            <source>Rectangle mosaic</source>
+            <translation>矩形马赛克</translation>
+        </message>
+        <message>
+            <source>Rectangular text selection when text is displayed</source>
+            <translation>显示文本时允许框选文本</translation>
         </message>
         <message>
             <source>Redo</source>
@@ -3586,10 +4543,6 @@
         <message>
             <source>Remember last used tool</source>
             <translation>记住上次使用的工具</translation>
-        </message>
-        <message>
-            <source>Remove cached screenshot-history thumbnails</source>
-            <translation>删除已缓存的截图历史缩略图</translation>
         </message>
         <message>
             <source>Remove closed windows</source>
@@ -3620,16 +4573,12 @@
             <translation>重置画布</translation>
         </message>
         <message>
-            <source>Reset speed</source>
-            <translation>重置速度</translation>
+            <source>Reset playback speed</source>
+            <translation>重置播放速度</translation>
         </message>
         <message>
             <source>Reset transform</source>
             <translation>重置变换</translation>
-        </message>
-        <message>
-            <source>Reset zoom</source>
-            <translation>重置缩放</translation>
         </message>
         <message>
             <source>Resident recognition process</source>
@@ -3676,8 +4625,16 @@
             <translation>恢复上次关闭的窗口</translation>
         </message>
         <message>
+            <source>Restore next selection</source>
+            <translation>恢复下一个选区</translation>
+        </message>
+        <message>
             <source>Restore original screen colors</source>
             <translation>还原屏幕原始颜色</translation>
+        </message>
+        <message>
+            <source>Restore previous selection</source>
+            <translation>恢复上一个选区</translation>
         </message>
         <message>
             <source>Restore settings</source>
@@ -3690,6 +4647,10 @@
         <message>
             <source>Retain closed windows</source>
             <translation>保留已关闭窗口</translation>
+        </message>
+        <message>
+            <source>Retain screenshot history</source>
+            <translation>保留截图历史</translation>
         </message>
         <message>
             <source>Retention limits apply only to closed windows; retained windows are always protected</source>
@@ -3716,6 +4677,78 @@
             <translation>延时 %1 秒执行</translation>
         </message>
         <message>
+            <source>Run after copying a pinned window</source>
+            <translation>固定到屏幕窗口复制后执行</translation>
+        </message>
+        <message>
+            <source>Run after copying a screenshot</source>
+            <translation>截图复制后执行</translation>
+        </message>
+        <message>
+            <source>Run after pinning a screenshot to the screen</source>
+            <translation>截图固定到屏幕后执行</translation>
+        </message>
+        <message>
+            <source>Run after printing a pinned window</source>
+            <translation>固定到屏幕窗口打印后执行</translation>
+        </message>
+        <message>
+            <source>Run after printing a screenshot</source>
+            <translation>截图打印后执行</translation>
+        </message>
+        <message>
+            <source>Run after saving a pinned window</source>
+            <translation>固定到屏幕窗口保存后执行</translation>
+        </message>
+        <message>
+            <source>Run after saving a screenshot</source>
+            <translation>截图保存后执行</translation>
+        </message>
+        <message>
+            <source>Run after sharing a pinned window via AirDrop</source>
+            <translation>固定到屏幕窗口通过隔空投送分享后执行</translation>
+        </message>
+        <message>
+            <source>Run after sharing a screenshot via AirDrop</source>
+            <translation>截图通过隔空投送分享后执行</translation>
+        </message>
+        <message>
+            <source>Run after uploading a pinned window</source>
+            <translation>固定到屏幕窗口上传后执行</translation>
+        </message>
+        <message>
+            <source>Run after uploading a screenshot</source>
+            <translation>截图上传后执行</translation>
+        </message>
+        <message>
+            <source>Run screenshot actions in the background</source>
+            <translation>在后台执行截图操作</translation>
+        </message>
+        <message>
+            <source>Runs after a successful manual cloud upload</source>
+            <translation>手动上传到云端成功后执行</translation>
+        </message>
+        <message>
+            <source>Runs after each successful Quick save or Save as file</source>
+            <translation>每次快速保存或另存为文件成功后执行</translation>
+        </message>
+        <message>
+            <source>Runs after each successful individual save</source>
+            <translation>每次单独保存成功后执行</translation>
+        </message>
+        <message>
+            <source>Runs after the print job is submitted</source>
+            <translation>打印作业提交后执行</translation>
+        </message>
+        <message>
+            <source>Runs when AirDrop confirms sharing</source>
+            <translation>在隔空投送确认分享成功后执行</translation>
+        </message>
+        <message>
+            <source>Russian V5</source>
+            <translation>俄语 V5</translation>
+        </message>
+        <message>
             <source>Save as file</source>
             <translation>保存为文件</translation>
         </message>
@@ -3736,24 +4769,64 @@
             <translation>保存位置、剪贴板行为、历史与清理</translation>
         </message>
         <message>
-            <source>Save recognition result as image</source>
-            <translation>将识别结果保存为图片</translation>
-        </message>
-        <message>
-            <source>Save system audio and microphone audio as separate MP4 tracks for independent editing. Most players play one track at a time</source>
-            <translation>将系统音频和麦克风音频保存为独立的 MP4 音轨，以便分别编辑。大多数播放器一次只播放一个音轨</translation>
+            <source>Save system audio and microphone audio as separate MP4 or M4A tracks for independent editing. Most players play one track at a time</source>
+            <translation>将系统音频和麦克风音频保存为 MP4 或 M4A 文件中的独立音轨，方便分别编辑。大多数播放器每次只播放一条音轨</translation>
         </message>
         <message>
             <source>Save the confirmed screenshot selection to a file</source>
-            <translation>将确认的截图选区保存为文件</translation>
+            <translation>将已确认的截图选区保存为文件</translation>
         </message>
         <message>
             <source>Save the confirmed screenshot selection to the configured folder</source>
-            <translation>将确认的截图选区保存到配置的文件夹</translation>
+            <translation>将已确认的截图选区保存到配置的文件夹</translation>
         </message>
         <message>
             <source>Saved screenshots</source>
             <translation>已保存截图</translation>
+        </message>
+        <message>
+            <source>Scale</source>
+            <translation>缩放</translation>
+        </message>
+        <message>
+            <source>Scale down to 28.6% (350%)</source>
+            <translation>缩小至 28.6% (350%)</translation>
+        </message>
+        <message>
+            <source>Scale down to 30.8% (325%)</source>
+            <translation>缩小至 30.8% (325%)</translation>
+        </message>
+        <message>
+            <source>Scale down to 33.3% (300%)</source>
+            <translation>缩小至 33.3% (300%)</translation>
+        </message>
+        <message>
+            <source>Scale down to 36.4% (275%)</source>
+            <translation>缩小至 36.4% (275%)</translation>
+        </message>
+        <message>
+            <source>Scale down to 40% (250%)</source>
+            <translation>缩小至 40% (250%)</translation>
+        </message>
+        <message>
+            <source>Scale down to 44.4% (225%)</source>
+            <translation>缩小至 44.4% (225%)</translation>
+        </message>
+        <message>
+            <source>Scale down to 50% (200%)</source>
+            <translation>缩小至 50% (200%)</translation>
+        </message>
+        <message>
+            <source>Scale down to 57.1% (175%)</source>
+            <translation>缩小至 57.1% (175%)</translation>
+        </message>
+        <message>
+            <source>Scale down to 66.7% (150%)</source>
+            <translation>缩小至 66.7% (150%)</translation>
+        </message>
+        <message>
+            <source>Scale down to 80% (125%)</source>
+            <translation>缩小至 80% (125%)</translation>
         </message>
         <message>
             <source>Scale recordings that exceed the selected maximum resolution</source>
@@ -3864,10 +4937,6 @@
             <translation>截图快捷键和操作</translation>
         </message>
         <message>
-            <source>Screenshot sound notification</source>
-            <translation>截图声音通知</translation>
-        </message>
-        <message>
             <source>Screenshot toolbar</source>
             <translation>截图工具栏</translation>
         </message>
@@ -3892,6 +4961,10 @@
             <translation>次要目标语言</translation>
         </message>
         <message>
+            <source>Select actions</source>
+            <translation>选择操作</translation>
+        </message>
+        <message>
             <source>Select dark theme tray icon</source>
             <translation>选择深色主题托盘图标</translation>
         </message>
@@ -3910,6 +4983,10 @@
         <message>
             <source>Select skin image</source>
             <translation>选择皮肤图像</translation>
+        </message>
+        <message>
+            <source>Select tasks</source>
+            <translation>选择任务</translation>
         </message>
         <message>
             <source>Select the language used throughout the application</source>
@@ -3946,6 +5023,10 @@
         <message>
             <source>Selection center guide color</source>
             <translation>选区中心辅助线颜色</translation>
+        </message>
+        <message>
+            <source>Selection grid guide color</source>
+            <translation>选区网格辅助线颜色</translation>
         </message>
         <message>
             <source>Selection mask color</source>
@@ -3990,6 +5071,10 @@
         <message>
             <source>Set the border color of the screenshot selection</source>
             <translation>设置截图选区的边框颜色</translation>
+        </message>
+        <message>
+            <source>Set the border width of pinned windows in logical pixels</source>
+            <translation>设置固定到屏幕窗口的边框宽度，单位为逻辑像素</translation>
         </message>
         <message>
             <source>Set the color and opacity outside the screenshot selection</source>
@@ -4040,24 +5125,28 @@
             <translation>设置固定到屏幕的截图获得焦点时的阴影颜色</translation>
         </message>
         <message>
+            <source>Set the target bitrate for each MP4 or M4A audio track</source>
+            <translation>设置每条 MP4 或 M4A 音轨的目标比特率</translation>
+        </message>
+        <message>
             <source>Set the zoom percentage levels used by the mouse wheel</source>
             <translation>设置鼠标滚轮使用的缩放百分比档位</translation>
         </message>
         <message>
-            <source>Set up to two keys for this pinned window action</source>
+            <source>Set up to two shortcuts for this pinned window action</source>
             <translation>为此固定到屏幕窗口操作设置最多两个快捷键</translation>
         </message>
         <message>
-            <source>Set up to two keys for this recording action</source>
+            <source>Set up to two shortcuts for this recording action</source>
             <translation>为此屏幕录制操作设置最多两个快捷键</translation>
         </message>
         <message>
-            <source>Set up to two keys for this screenshot action</source>
-            <translation>为此截图操作设置最多两个按键</translation>
+            <source>Set up to two shortcuts for this screenshot action</source>
+            <translation>为此截图操作设置最多两个快捷键</translation>
         </message>
         <message>
-            <source>Set up to two keys for this screenshot annotation tool</source>
-            <translation>为此截图标注工具设置最多两个按键</translation>
+            <source>Set up to two shortcuts for this screenshot annotation tool</source>
+            <translation>为此截图标注工具设置最多两个快捷键</translation>
         </message>
         <message>
             <source>Settings</source>
@@ -4084,8 +5173,20 @@
             <translation>图形</translation>
         </message>
         <message>
+            <source>Share preferences across devices signed in to the same account</source>
+            <translation>在登录了同一账号的设备间共享偏好设置</translation>
+        </message>
+        <message>
             <source>Shared image export settings for screenshot and pin-to-screen windows</source>
             <translation>截图窗口和固定到屏幕窗口共用的图像导出设置</translation>
+        </message>
+        <message>
+            <source>Sharp</source>
+            <translation>锐利</translation>
+        </message>
+        <message>
+            <source>Sharp keeps pixel edges crisp when enlarging. Both modes smooth reductions</source>
+            <translation>锐利模式在放大时保留清晰的像素边缘。两种模式在缩小时均使用平滑采样</translation>
         </message>
         <message>
             <source>Shortcut hint opacity</source>
@@ -4109,7 +5210,7 @@
         </message>
         <message>
             <source>Shortcut keys for screenshot tools and cursor movement</source>
-            <translation>截图工具和光标移动的快捷键</translation>
+            <translation>截图工具和鼠标指针移动的快捷键</translation>
         </message>
         <message>
             <source>Show a button in the text recognition toolbar that sends recognized text to the translation page</source>
@@ -4118,6 +5219,10 @@
         <message>
             <source>Show a system notification when export finishes. Click it to locate the exported file</source>
             <translation>导出完成后显示系统通知。点击通知可定位导出的文件</translation>
+        </message>
+        <message>
+            <source>Show all windows</source>
+            <translation>显示所有窗口</translation>
         </message>
         <message>
             <source>Show border</source>
@@ -4176,10 +5281,6 @@
             <translation>显示文本高亮</translation>
         </message>
         <message>
-            <source>Show text recognition results</source>
-            <translation>显示文本识别结果</translation>
-        </message>
-        <message>
             <source>Show the annotation and close buttons in the upper-right corner of pinned windows</source>
             <translation>显示固定到屏幕窗口右上角的标注和关闭按钮</translation>
         </message>
@@ -4196,12 +5297,12 @@
             <translation>在新建的固定到屏幕窗口中显示边框</translation>
         </message>
         <message>
-            <source>Show the captured mouse cursor by default in new normal screenshots</source>
-            <translation>在新的普通截图中默认显示捕获的鼠标光标</translation>
-        </message>
-        <message>
             <source>Show the floating toolbar on the desktop</source>
             <translation>在桌面上显示悬浮工具栏</translation>
+        </message>
+        <message>
+            <source>Show the recording format and audio source states in the recording region</source>
+            <translation>在录制区域内显示录制格式和音频源状态</translation>
         </message>
         <message>
             <source>Show the shadow on new pinned windows</source>
@@ -4212,12 +5313,12 @@
             <translation>显示编辑选区工具的子工具栏</translation>
         </message>
         <message>
-            <source>Show the video format and microphone and system audio status in the center of the motion preview area</source>
-            <translation>在动效预览区域中央显示视频格式以及麦克风和系统音频状态</translation>
-        </message>
-        <message>
             <source>Show toolbar</source>
             <translation>显示工具栏</translation>
+        </message>
+        <message>
+            <source>Show translation on the original image by default</source>
+            <translation>默认在原图上显示翻译结果</translation>
         </message>
         <message>
             <source>Show window buttons</source>
@@ -4226,6 +5327,10 @@
         <message>
             <source>Shutter sound notification</source>
             <translation>快门声音通知</translation>
+        </message>
+        <message>
+            <source>Silent execution</source>
+            <translation>静默执行</translation>
         </message>
         <message>
             <source>Skin blur level</source>
@@ -4260,16 +5365,16 @@
             <translation>智能控制会在应用空闲时释放未使用的堆内存。正在进行的捕获和已固定到屏幕的图像会保留</translation>
         </message>
         <message>
-            <source>Smart control trims resident memory while the app is idle. The next use may briefly take longer</source>
-            <translation>智能控制会在应用空闲时缩减驻留内存。下次使用时可能会短暂增加响应时间</translation>
-        </message>
-        <message>
             <source>Smart merge</source>
             <translation>智能合并</translation>
         </message>
         <message>
             <source>Smart selection</source>
             <translation>智能选择</translation>
+        </message>
+        <message>
+            <source>Smooth</source>
+            <translation>平滑</translation>
         </message>
         <message>
             <source>Snow Shot</source>
@@ -4324,8 +5429,12 @@
             <translation>速度优先会减少短文字的计算量，并可能改变识别结果</translation>
         </message>
         <message>
+            <source>Split images</source>
+            <translation>进行图像分割</translation>
+        </message>
+        <message>
             <source>Split selected images</source>
-            <translation>分割选中图像</translation>
+            <translation>分割选中的图像</translation>
         </message>
         <message>
             <source>Spotlight</source>
@@ -4357,7 +5466,7 @@
         </message>
         <message>
             <source>Start a screen recording from a confirmed selection</source>
-            <translation>从确认的选区开始屏幕录制</translation>
+            <translation>从已确认的截图选区开始屏幕录制</translation>
         </message>
         <message>
             <source>Start a screen recording, or stop and copy the current recording</source>
@@ -4384,8 +5493,12 @@
             <translation>启动与更新</translation>
         </message>
         <message>
+            <source>Stitch images</source>
+            <translation>进行图像拼接</translation>
+        </message>
+        <message>
             <source>Stitch selected images</source>
-            <translation>拼接选中的图片</translation>
+            <translation>拼接选中的图像</translation>
         </message>
         <message>
             <source>Storage and privacy</source>
@@ -4412,8 +5525,20 @@
             <translation>描边颜色预设</translation>
         </message>
         <message>
+            <source>Subtract screenshot region</source>
+            <translation>减去截图区域</translation>
+        </message>
+        <message>
             <source>Switch window group</source>
             <translation>切换窗口分组</translation>
+        </message>
+        <message>
+            <source>Symbol annotation</source>
+            <translation>符号标注</translation>
+        </message>
+        <message>
+            <source>Sync tool colors</source>
+            <translation>同步工具颜色</translation>
         </message>
         <message>
             <source>System</source>
@@ -4462,10 +5587,6 @@
         <message>
             <source>Text detection processing</source>
             <translation>文字检测处理</translation>
-        </message>
-        <message>
-            <source>Text detection scaling</source>
-            <translation>文字检测缩放</translation>
         </message>
         <message>
             <source>Text recognition</source>
@@ -4520,20 +5641,24 @@
             <translation>主题、字体、皮肤和工具栏尺寸</translation>
         </message>
         <message>
-            <source>Thumbnail cache</source>
-            <translation>缩略图缓存</translation>
-        </message>
-        <message>
             <source>Thumbnail mode</source>
             <translation>缩略图模式</translation>
         </message>
         <message>
             <source>Toggle always on top for the window under the cursor</source>
-            <translation>切换鼠标所在窗口的置顶状态</translation>
+            <translation>切换鼠标指针所在窗口的置顶状态</translation>
+        </message>
+        <message>
+            <source>Toggle automatic disabling in fullscreen windows</source>
+            <translation>切换全屏自动禁用</translation>
+        </message>
+        <message>
+            <source>Toggle automatic disabling of the selected inputs in fullscreen windows. This shortcut stays active while automatic disabling is enabled</source>
+            <translation>切换全屏时自动禁用所选输入功能。启用自动禁用后，此快捷键仍然有效</translation>
         </message>
         <message>
             <source>Toggle cursor visibility</source>
-            <translation>切换光标显示</translation>
+            <translation>切换鼠标指针显示</translation>
         </message>
         <message>
             <source>Toggle global/relative coordinates</source>
@@ -4549,11 +5674,15 @@
         </message>
         <message>
             <source>Toggle whether the window under the cursor stays above other windows</source>
-            <translation>切换鼠标指针下的窗口是否始终显示在其他窗口之上</translation>
+            <translation>切换鼠标指针所在窗口是否始终显示在其他窗口之上</translation>
         </message>
         <message>
             <source>Tool positions</source>
             <translation>工具位置</translation>
+        </message>
+        <message>
+            <source>Toolbar drop behavior</source>
+            <translation>工具栏拖放行为</translation>
         </message>
         <message>
             <source>Toolbar opacity</source>
@@ -4592,6 +5721,14 @@
             <translation>右上角</translation>
         </message>
         <message>
+            <source>Transform</source>
+            <translation>变换</translation>
+        </message>
+        <message>
+            <source>Transform includes rotation and both flips</source>
+            <translation>变换包括旋转、水平翻转和垂直翻转</translation>
+        </message>
+        <message>
             <source>Translate selected text</source>
             <translation>翻译选中文本</translation>
         </message>
@@ -4605,7 +5742,7 @@
         </message>
         <message>
             <source>Translate text in the confirmed screenshot selection</source>
-            <translation>翻译已确认截图选区中的文本</translation>
+            <translation>翻译已确认的截图选区中的文本</translation>
         </message>
         <message>
             <source>Translation</source>
@@ -4644,8 +5781,8 @@
             <translation>托盘</translation>
         </message>
         <message>
-            <source>Tray &amp; floating toolbar</source>
-            <translation>托盘与悬浮工具栏</translation>
+            <source>Tray and Auxiliary Tools</source>
+            <translation>托盘和辅助工具</translation>
         </message>
         <message>
             <source>Tray appearance</source>
@@ -4672,10 +5809,6 @@
             <translation>关闭或重新开启所有全局快捷键；即使全局快捷键已被禁用，此快捷键仍然有效</translation>
         </message>
         <message>
-            <source>Turn off or back on the suppression of global shortcuts while the focused window is fullscreen; this shortcut stays active while fullscreen suppression is enabled</source>
-            <translation>关闭或重新开启焦点窗口全屏时对全局快捷键的抑制；即使全屏抑制已生效，此快捷键仍然有效</translation>
-        </message>
-        <message>
             <source>UIA</source>
             <translation>UIA</translation>
         </message>
@@ -4700,6 +5833,22 @@
             <translation>上传到云端</translation>
         </message>
         <message>
+            <source>Upload to cloud (Current monitor)</source>
+            <translation>上传到云端（当前显示器）</translation>
+        </message>
+        <message>
+            <source>Upload to cloud (Focused window)</source>
+            <translation>上传到云端（焦点窗口）</translation>
+        </message>
+        <message>
+            <source>Upload to cloud (Normal)</source>
+            <translation>上传到云端（普通截图）</translation>
+        </message>
+        <message>
+            <source>Upload to cloud (Scrolling screenshot)</source>
+            <translation>上传到云端（滚动截图）</translation>
+        </message>
+        <message>
             <source>Use GPU acceleration when available. Recognition uses the CPU while acceleration is unavailable</source>
             <translation>在可用时使用 GPU 加速。加速不可用时，识别将使用 CPU</translation>
         </message>
@@ -4709,11 +5858,15 @@
         </message>
         <message>
             <source>Use global mouse gestures, select individual window elements, and translate selected text</source>
-            <translation>使用全局鼠标手势、选择窗口内的单个元素，以及翻译选中的文本</translation>
+            <translation>使用全局鼠标、选择窗口内的单个元素，以及翻译选中的文本</translation>
         </message>
         <message>
             <source>Use one letter (A–Z) or digit (0–9) when the classic Windows context menu is open</source>
             <translation>在经典 Windows 右键菜单打开时，使用一个字母（A–Z）或数字（0–9）</translation>
+        </message>
+        <message>
+            <source>Use one shared stroke, fill, and highlight color for newly created annotations</source>
+            <translation>为新建标注使用统一的描边、填充和高亮颜色</translation>
         </message>
         <message>
             <source>Use regular icon settings</source>
@@ -4722,6 +5875,10 @@
         <message>
             <source>Use system proxy</source>
             <translation>使用系统代理</translation>
+        </message>
+        <message>
+            <source>Use the standard screenshot interface for these actions</source>
+            <translation>选定的操作仍使用常规截图界面</translation>
         </message>
         <message>
             <source>Use the theme background until customized. Reset text style to restore it</source>
@@ -4772,10 +5929,6 @@
             <translation>视频画质</translation>
         </message>
         <message>
-            <source>Video recording</source>
-            <translation>视频录制</translation>
-        </message>
-        <message>
             <source>Video save directory</source>
             <translation>视频保存目录</translation>
         </message>
@@ -4802,6 +5955,18 @@
         <message>
             <source>WebP</source>
             <translation>WebP</translation>
+        </message>
+        <message>
+            <source>Wheel Menu</source>
+            <translation>轮盘菜单</translation>
+        </message>
+        <message>
+            <source>Wheel layout</source>
+            <translation>轮盘布局</translation>
+        </message>
+        <message>
+            <source>Wheel menu</source>
+            <translation>轮盘菜单</translation>
         </message>
         <message>
             <source>When pinning duplicate content</source>
@@ -4844,6 +6009,14 @@
             <translation>Windows 右键菜单</translation>
         </message>
         <message>
+            <source>Windows context menu options</source>
+            <translation>Windows 右键菜单选项</translation>
+        </message>
+        <message>
+            <source>Windows context menu scope</source>
+            <translation>Windows 右键菜单范围</translation>
+        </message>
+        <message>
             <source>Zip archives (*.zip);;All files (*.*)</source>
             <translation>Zip 压缩包 (*.zip);;所有文件 (*.*)</translation>
         </message>
@@ -4872,7 +6045,7 @@
         </message>
         <message>
             <source>Global mouse actions need access to: %1</source>
-            <translation>全局鼠标操作需要以下权限：%1</translation>
+            <translation>全局鼠标需要以下权限：%1</translation>
         </message>
         <message>
             <source>Go to settings</source>
@@ -4910,28 +6083,72 @@
     <context>
         <name>SettingsVariableHelp</name>
         <message>
-            <source>%1: Application name</source>
-            <translation>%1：应用程序名称</translation>
+            <source>Application name</source>
+            <translation>应用程序名称</translation>
         </message>
         <message>
-            <source>%1: Current time</source>
-            <translation>%1: 当前时间</translation>
+            <source>Date and time</source>
+            <translation>日期和时间</translation>
         </message>
         <message>
-            <source>%1: Window name</source>
-            <translation>%1：窗口名称</translation>
+            <source>Desktop</source>
+            <translation>桌面</translation>
+        </message>
+        <message>
+            <source>Documents</source>
+            <translation>文档</translation>
+        </message>
+        <message>
+            <source>Downloads</source>
+            <translation>下载</translation>
+        </message>
+        <message>
+            <source>Home</source>
+            <translation>主目录</translation>
         </message>
         <message>
             <source>OK</source>
             <translation>确定</translation>
         </message>
         <message>
+            <source>Path prefix only</source>
+            <translation>仅用于路径开头</translation>
+        </message>
+        <message>
+            <source>Pictures</source>
+            <translation>图片</translation>
+        </message>
+        <message>
+            <source>Source display (Display-1, Display-2, or Multi)</source>
+            <translation>来源显示器（Display-1、Display-2 或 Multi）</translation>
+        </message>
+        <message>
+            <source>System folders</source>
+            <translation>系统目录</translation>
+        </message>
+        <message>
+            <source>Time and source</source>
+            <translation>时间与来源</translation>
+        </message>
+        <message>
             <source>Variable description</source>
             <translation>变量说明</translation>
+        </message>
+        <message>
+            <source>Videos</source>
+            <translation>视频</translation>
+        </message>
+        <message>
+            <source>Window name</source>
+            <translation>窗口名称</translation>
         </message>
     </context>
     <context>
         <name>ShellContextMenuRegistration</name>
+        <message>
+            <source>Compress images</source>
+            <translation>进行图像压缩</translation>
+        </message>
         <message>
             <source>Could not access the Windows context menu registry. Windows error %1</source>
             <translation>无法访问 Windows 右键菜单注册表。Windows 错误 %1</translation>
@@ -4949,12 +6166,24 @@
             <translation>无法保存 Windows 右键菜单偏好设置</translation>
         </message>
         <message>
-            <source>Edit with Snow Shot</source>
-            <translation>使用 Snow Shot 编辑</translation>
+            <source>Edit images</source>
+            <translation>进行图像编辑</translation>
         </message>
         <message>
-            <source>Edit with Snow Shot Mini</source>
-            <translation>使用 Snow Shot Mini 编辑</translation>
+            <source>Pin to screen</source>
+            <translation>固定到屏幕</translation>
+        </message>
+        <message>
+            <source>Pin to screen and annotate</source>
+            <translation>固定到屏幕并标注</translation>
+        </message>
+        <message>
+            <source>Split images</source>
+            <translation>进行图像分割</translation>
+        </message>
+        <message>
+            <source>Stitch images</source>
+            <translation>进行图像拼接</translation>
         </message>
         <message>
             <source>The Windows context menu entry is owned by another application</source>
@@ -4963,10 +6192,6 @@
         <message>
             <source>The Windows context menu is only supported on Windows</source>
             <translation>Windows 右键菜单仅在 Windows 上受支持</translation>
-        </message>
-        <message>
-            <source>The context menu access key must be one letter (A–Z) or digit (0–9)</source>
-            <translation>右键菜单访问键必须为一个字母（A–Z）或数字（0–9）</translation>
         </message>
     </context>
     <context>
@@ -5000,20 +6225,12 @@
             <translation>此平台不支持全局快捷键</translation>
         </message>
         <message>
-            <source>Key configuration for "%1"</source>
-            <translation>“%1”的按键配置</translation>
-        </message>
-        <message>
             <source>No configured shortcut is available
 %1
 Change the shortcut and try again</source>
             <translation>没有可用的已配置快捷键
 %1
 请更改快捷键后重试</translation>
-        </message>
-        <message>
-            <source>Not configured</source>
-            <translation>未配置</translation>
         </message>
         <message>
             <source>Not set</source>
@@ -5042,6 +6259,14 @@ Change the shortcut and try again</source>
         <message>
             <source>Registration failed</source>
             <translation>注册失败</translation>
+        </message>
+        <message>
+            <source>Set access key for "%1"</source>
+            <translation>为“%1”设置访问键</translation>
+        </message>
+        <message>
+            <source>Set shortcut for "%1"</source>
+            <translation>为“%1”设置快捷键</translation>
         </message>
         <message>
             <source>Some shortcuts are unavailable
@@ -5087,6 +6312,10 @@ Unavailable: %2</source>
             <translation>请输入存储目录的绝对路径</translation>
         </message>
         <message>
+            <source>Could not change the storage directory</source>
+            <translation>无法更改存储目录</translation>
+        </message>
+        <message>
             <source>Could not copy %1</source>
             <translation>无法复制 %1</translation>
         </message>
@@ -5111,6 +6340,10 @@ Unavailable: %2</source>
             <translation>正在迁移存储数据</translation>
         </message>
         <message>
+            <source>The default directory already contains %1. Snow Shot cannot merge existing data</source>
+            <translation>默认目录中已有 %1，Snow Shot 无法合并现有数据</translation>
+        </message>
+        <message>
             <source>The destination does not have enough writable disk space</source>
             <translation>目标目录没有足够的可写磁盘空间</translation>
         </message>
@@ -5121,6 +6354,10 @@ Unavailable: %2</source>
         <message>
             <source>The new storage directory is active, but some old files could not be removed: %1</source>
             <translation>新存储目录已启用，但部分旧文件无法删除：%1</translation>
+        </message>
+        <message>
+            <source>The saved storage directory does not match the current directory</source>
+            <translation>已保存的存储目录与当前目录不一致</translation>
         </message>
         <message>
             <source>The saved storage directory selection could not be read</source>
@@ -5164,14 +6401,6 @@ Unavailable: %2</source>
         <message>
             <source>Choose storage directory</source>
             <translation>选择存储目录</translation>
-        </message>
-        <message>
-            <source>Copy today's log file</source>
-            <translation>复制今日日志文件</translation>
-        </message>
-        <message>
-            <source>Could not copy the log file: %1</source>
-            <translation>无法复制日志文件：%1</translation>
         </message>
         <message>
             <source>Current storage location: %1</source>
@@ -5228,10 +6457,6 @@ Unavailable: %2</source>
         <message>
             <source>Latest storage error</source>
             <translation>最近的存储错误</translation>
-        </message>
-        <message>
-            <source>Log file copied</source>
-            <translation>日志文件已复制</translation>
         </message>
         <message>
             <source>Log location</source>
@@ -5338,6 +6563,10 @@ Unavailable: %2</source>
             <translation>正在删除旧文件 — %1/%2</translation>
         </message>
         <message>
+            <source>Restore default directory</source>
+            <translation>恢复默认目录</translation>
+        </message>
+        <message>
             <source>Scanning…</source>
             <translation>正在扫描…</translation>
         </message>
@@ -5372,14 +6601,6 @@ Unavailable: %2</source>
         <message>
             <source>Switching storage directory…</source>
             <translation>正在切换存储目录…</translation>
-        </message>
-        <message>
-            <source>Thumbnail cache</source>
-            <translation>缩略图缓存</translation>
-        </message>
-        <message>
-            <source>Thumbnail cache disk usage</source>
-            <translation>缩略图缓存磁盘用量</translation>
         </message>
         <message>
             <source>Total app storage</source>
@@ -5538,14 +6759,59 @@ Unavailable: %2</source>
         </message>
     </context>
     <context>
+        <name>snow_shot::app::AccountSessionService</name>
+        <message numerus="yes">
+            <source>%1 credits</source>
+            <translation>
+            <numerusform>%1 积分</numerusform>
+        </translation>
+        </message>
+        <message>
+            <source>Confirm your password</source>
+            <translation>请确认密码</translation>
+        </message>
+        <message>
+            <source>Enter the image code</source>
+            <translation>请输入图形验证码</translation>
+        </message>
+        <message>
+            <source>Enter your password</source>
+            <translation>请输入密码</translation>
+        </message>
+        <message>
+            <source>Enter your username</source>
+            <translation>请输入用户名</translation>
+        </message>
+        <message>
+            <source>This payment is already being processed. We will keep checking its result</source>
+            <translation>这笔支付正在处理中，我们将继续查询支付结果</translation>
+        </message>
+        <message>
+            <source>Use 3–32 letters, numbers, underscores, dots, or hyphens for your username</source>
+            <translation>用户名须为 3–32 个字母、数字、下划线、点或连字符</translation>
+        </message>
+        <message>
+            <source>Use a password between 8 and 16 characters</source>
+            <translation>密码长度须为 8–16 个字符</translation>
+        </message>
+        <message>
+            <source>Your account is activated. Sign in with your username and password if automatic sign-in does not complete</source>
+            <translation>账号已激活。如果未能自动登录，请使用用户名和密码登录</translation>
+        </message>
+        <message>
+            <source>Your session could not be saved securely. Keep this app open until payment is confirmed; you may need to sign in again after restarting</source>
+            <translation>无法安全保存登录信息。请保持应用开启，直到支付结果确认；重启后可能需要重新登录</translation>
+        </message>
+    </context>
+    <context>
         <name>snow_shot::presentation::GlobalMouseManager</name>
         <message>
             <source>Allow Snow Shot in System Settings &gt; Privacy &amp; Security &gt; Accessibility to use global mouse gestures</source>
-            <translation>请在“系统设置 &gt; 隐私与安全性 &gt; 辅助功能”中允许 Snow Shot，以使用全局鼠标手势</translation>
+            <translation>请在“系统设置 &gt; 隐私与安全性 &gt; 辅助功能”中允许 Snow Shot，以使用全局鼠标</translation>
         </message>
         <message>
             <source>Allow Snow Shot in System Settings &gt; Privacy &amp; Security &gt; Input Monitoring to use global mouse gestures</source>
-            <translation>请在“系统设置 &gt; 隐私与安全性 &gt; 输入监控”中允许 Snow Shot，以使用全局鼠标手势</translation>
+            <translation>请在“系统设置 &gt; 隐私与安全性 &gt; 输入监控”中允许 Snow Shot，以使用全局鼠标</translation>
         </message>
         <message>
             <source>Checking global mouse permissions...</source>
@@ -5553,11 +6819,11 @@ Unavailable: %2</source>
         </message>
         <message>
             <source>Global mouse gestures are paused while this session is inactive</source>
-            <translation>当前会话处于非活动状态，全局鼠标手势已暂停</translation>
+            <translation>当前会话处于非活动状态，全局鼠标已暂停</translation>
         </message>
         <message>
             <source>Global mouse gestures are ready</source>
-            <translation>全局鼠标手势已就绪</translation>
+            <translation>全局鼠标已就绪</translation>
         </message>
         <message>
             <source>Global mouse input is unavailable (error %1)</source>
@@ -5615,6 +6881,14 @@ Unavailable: %2</source>
         <message>
             <source>Some custom API configurations are invalid and were ignored</source>
             <translation>部分自定义 API 配置无效，已被忽略</translation>
+        </message>
+        <message>
+            <source>This context menu access key is already assigned</source>
+            <translation>此右键菜单访问键已被占用</translation>
+        </message>
+        <message>
+            <source>This mouse operation is already assigned</source>
+            <translation>此鼠标操作已被占用</translation>
         </message>
     </context>
 </TS>

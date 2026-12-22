@@ -31,10 +31,6 @@
             <translation>OK</translation>
         </message>
         <message>
-            <source>Original image translation</source>
-            <translation>Original image translation</translation>
-        </message>
-        <message>
             <source>Primary target language</source>
             <translation>Primary target language</translation>
         </message>
@@ -45,6 +41,10 @@
         <message>
             <source>Secondary target language</source>
             <translation>Secondary target language</translation>
+        </message>
+        <message>
+            <source>Show translation on the original image by default</source>
+            <translation>Show translation on the original image by default</translation>
         </message>
         <message>
             <source>Source language</source>
@@ -204,6 +204,10 @@
             <source>Translation service</source>
             <translation>Translation service</translation>
         </message>
+        <message>
+            <source>Zoom text (%1+Mouse wheel)</source>
+            <translation>Zoom text (%1+Mouse wheel)</translation>
+        </message>
     </context>
     <context>
         <name>TranslationService</name>
@@ -260,6 +264,10 @@
     <context>
         <name>snow_shot::translation::TranslationService</name>
         <message>
+            <source>Fast Translation</source>
+            <translation>Fast Translation</translation>
+        </message>
+        <message>
             <source>Free translation</source>
             <translation>Free translation</translation>
         </message>
@@ -270,6 +278,10 @@
         <message>
             <source>No translation services are available</source>
             <translation>No translation services are available</translation>
+        </message>
+        <message>
+            <source>Translation service is unavailable</source>
+            <translation>Translation service is unavailable</translation>
         </message>
         <message>
             <source>Unable to load translation services: %1</source>

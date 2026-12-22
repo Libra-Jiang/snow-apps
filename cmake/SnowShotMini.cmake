@@ -5,7 +5,7 @@ include("${CMAKE_CURRENT_LIST_DIR}/SnowShotMiniBuildContract.cmake")
 add_library(snow_shot_edition_full INTERFACE)
 target_compile_definitions(snow_shot_edition_full INTERFACE SNOW_SHOT_EDITION_MINI=0)
 foreach(_feature IN ITEMS QR_RECOGNITION TABLE_RECOGNITION IMAGE_CONVERSION
-        LATEX_RECOGNITION TEXT_TRANSLATION API_CONFIGURATION EXTENDED_FEATURES)
+        LATEX_RECOGNITION DOCUMENT_RECOGNITION TEXT_TRANSLATION API_CONFIGURATION EXTENDED_FEATURES)
     target_compile_definitions(snow_shot_edition_full INTERFACE SNOW_SHOT_ENABLE_${_feature}=1)
 endforeach()
 
@@ -26,7 +26,7 @@ endif()
 add_library(snow_shot_edition_mini INTERFACE)
 target_compile_definitions(snow_shot_edition_mini INTERFACE SNOW_SHOT_EDITION_MINI=1)
 foreach(_feature IN ITEMS QR_RECOGNITION TABLE_RECOGNITION IMAGE_CONVERSION
-        LATEX_RECOGNITION TEXT_TRANSLATION API_CONFIGURATION EXTENDED_FEATURES)
+        LATEX_RECOGNITION DOCUMENT_RECOGNITION TEXT_TRANSLATION API_CONFIGURATION EXTENDED_FEATURES)
     target_compile_definitions(snow_shot_edition_mini INTERFACE SNOW_SHOT_ENABLE_${_feature}=0)
 endforeach()
 
@@ -146,13 +146,13 @@ function(_snow_add_mini_helpers)
     set(SNOW_RUST_CARGO_TARGET_DIR "${CMAKE_BINARY_DIR}/cargo-mini")
     if(NOT APPLE)
         snow_add_rust_executable(snow-shot-mini-updater-binary
-            PACKAGE snow-shot-updater MANIFEST_DIR "${CMAKE_CURRENT_SOURCE_DIR}/rust/snow-shot-updater"
+            PACKAGE snow-shot-updater MANIFEST_DIR "${_snow_shot_updater_manifest_dir}"
             OUTPUT_NAME snow-shot-updater PRODUCTION_PROFILE release-size
-            FEATURES mini REPRODUCIBLE SIZE_OPTIMIZED
-            ENVIRONMENT
-                "SNOW_SHOT_UPDATE_KEYS_PATH=${CMAKE_CURRENT_SOURCE_DIR}/resources/update-trusted-keys.json"
-                "SNOW_SHOT_VERSION=${SNOW_SHOT_VERSION}"
-                "SNOW_SHOT_ICON_PATH=${CMAKE_CURRENT_SOURCE_DIR}/resources/app-icon.ico")
+            FEATURES mini ${SNOW_UPDATER_CRASH_FEATURE} REPRODUCIBLE SIZE_OPTIMIZED
+            ENVIRONMENT ${_snow_shot_updater_environment})
+        if(TARGET snow_ocr_diagnostics_bridge)
+            add_dependencies(snow-shot-mini-updater-binary_build snow_ocr_diagnostics_bridge)
+        endif()
     endif()
     if(SNOW_SHOT_ENABLE_MCP)
         snow_add_rust_executable(snow_shot_mini_mcp
@@ -273,7 +273,7 @@ else()
         COMPONENT SnowShotMini)
     install(DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/third-party-licenses/third-party/"
         DESTINATION "${_mini_datadir}/snow-shot-mini/licenses/third-party" OPTIONAL COMPONENT SnowShotMini)
-    foreach(_project IN ITEMS snow_image ant_design_qt snow-crates snow_draw_engine_qt snow_rust_ffi)
+    foreach(_project IN ITEMS snow_image ant_design_qt snow-crates snow-draw-engine snow_draw_qt snow_rust_ffi)
         install(FILES "${CMAKE_CURRENT_SOURCE_DIR}/../${_project}/LICENSE"
             "${CMAKE_CURRENT_SOURCE_DIR}/../${_project}/COPYRIGHT"
             DESTINATION "${_mini_datadir}/snow-shot-mini/licenses/components/${_project}"
@@ -383,7 +383,7 @@ if(SNOW_SHOT_BUILD_TESTS)
         snow_shot_set_source_dependency_edition(snow-shot-${_edition}-mcp-edition-tests ${_edition})
         target_include_directories(snow-shot-${_edition}-mcp-edition-tests PRIVATE include)
         target_link_libraries(snow-shot-${_edition}-mcp-edition-tests PRIVATE
-            snow_shot_edition_${_edition} Qt6::Core)
+            snow_shot_edition_${_edition} Qt6::Gui)
     endforeach()
     get_target_property(_branding_sources snow-shot-about-page-tests SOURCES)
     list(REMOVE_ITEM _branding_sources tests/about_page_tests.cpp)
@@ -397,7 +397,7 @@ if(SNOW_SHOT_BUILD_TESTS)
             set(_branding_translation_target snow_shot_mini_release_translations)
         endif()
         add_executable(snow-shot-${_edition}-branding-tests ${_branding_sources}
-            tests/mini_branding_tests.cpp src/app/updateconfirmationdialog.cpp)
+            tests/mini_branding_tests.cpp)
         snow_shot_set_source_dependency_edition(snow-shot-${_edition}-branding-tests ${_edition})
         target_include_directories(snow-shot-${_edition}-branding-tests PRIVATE include)
         target_compile_definitions(snow-shot-${_edition}-branding-tests PRIVATE

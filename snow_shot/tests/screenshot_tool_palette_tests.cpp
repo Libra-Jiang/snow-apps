@@ -1,11 +1,18 @@
+#include "shortcut_layout_test_support.h"
 #include <QVBoxLayout>
+#include <QScrollArea>
+#include "snow_shot/app/editionfeatures.h"
 #include "snow_shot/presentation/screenshotcanvastools.h"
 #include "palette_style_edit_test_support.h"
+#include "test_require.h"
+#include "snow_shot/shortcuts/annotationoptionshortcut.h"
 #include "physical_key_test_support.h"
 #include "cloud_upload_test_support.h"
 #include "snow_shot/presentation/screenshotregiontypecontrol.h"
+#include "snow_shot/presentation/recordinginputs.h"
 #include "snow_shot/presentation/screenshottoolpalette.h"
 #include "snow_shot/presentation/screenshottoolbarmainpanel.h"
+#include "snow_shot/presentation/wheeladjustmentcursor.h"
 #include "snow_shot/ocrtextoptions.h"
 #include "snow_shot/translation/translationlanguagecatalog.h"
 #include "snow_shot/presentation/screenshotcanvastoolstyles.h"
@@ -21,9 +28,9 @@
 #include "snow_shot/storage/configurationschema.h"
 #include "snow_shot/storage/configurationstore.h"
 #include "snow_shot/storage/settingsadapters.h"
-#include "snow_shot/shortcuts/shortcutdisplayservice.h"
-#include "snow_draw_engine_qt/snow_canvas_widget.h"
-#include "snow_draw_engine_qt/snow_canvas_runtime.h"
+#include "snow_shot/presentation/shortcutdisplaytext.h"
+#include "snow_draw_qt/snow_canvas_widget.h"
+#include "snow_draw_qt/snow_canvas_runtime.h"
 #include "../src/presentation/tools/screenshottoolpalettebuttons.h"
 #include "../src/presentation/tools/screenshottoolpalettestylecomponents.h"
 #include "../src/presentation/tools/screenshottoolpalettestylepresets.h"
@@ -45,6 +52,7 @@
 #include <QCursor>
 #include <QEventLoop>
 #include <QComboBox>
+#include <QFocusEvent>
 #include <QFrame>
 #include <QFont>
 #include <QFontDatabase>
@@ -52,6 +60,7 @@
 #include <QGuiApplication>
 #include <QScreen>
 #include <QStyle>
+#include <QStyleOptionFrame>
 #include <QGridLayout>
 #include <QHash>
 #include <QHelpEvent>
@@ -72,7 +81,9 @@
 #include <QStandardItemModel>
 #include <QString>
 #include <QTemporaryDir>
+#include <QTextDocument>
 #include <QTimer>
+#include <QToolButton>
 #include <QTranslator>
 #include <QWindow>
 #include <QSlider>
@@ -89,6 +100,7 @@
 #include "widgets/control_scale.h"
 #include "widgets/input_line_edit.h"
 #include "widgets/input_number.h"
+#include "widgets/input_text_edit.h"
 #include "widgets/form.h"
 #include "widgets/modal.h"
 #include "widgets/popover.h"
@@ -101,20 +113,23 @@
 
 #include <tuple>
 #include <algorithm>
+#include <array>
 #include <cstddef>
 #include <cmath>
 #include <cstdlib>
 #include <iostream>
 #include <iterator>
 #include <memory>
+#include <stdexcept>
+#include <string>
 #include <utility>
 
 namespace {
-void require(bool condition, const char* message) {
-    if (!condition) {
-        std::cerr << message << '\n';
-        std::exit(1);
-    }
+using snow_shot::tests::require;
+
+bool hasWheelAdjustmentCursor(const QWidget* widget) {
+    return widget->cursor() ==
+           snow_shot::presentation::wheelAdjustmentCursor(widget->devicePixelRatioF());
 }
 
 void canvasToolBindingsRespectCapabilitiesAndLifetime() {
@@ -130,10 +145,9 @@ void canvasToolBindingsRespectCapabilitiesAndLifetime() {
         });
         for (const auto& descriptor : screenshotCanvasTools) {
             require(paletteToolForCanvasTool(descriptor.canvasTool) == descriptor.paletteTool &&
-                        activeToolForCanvasTool(descriptor.canvasTool) == descriptor.activeTool,
+                        activeToolForCanvasTool(descriptor.canvasTool) == descriptor.activeTool &&
+                        paletteToolForActiveTool(descriptor.activeTool) == descriptor.paletteTool,
                     "drawing commands share one round-trip tool mapping");
-        }
-        for (const auto& descriptor : screenshotCanvasToolRequests) {
             const int before = requests;
             (palette.*descriptor.requested)();
             require(requested == descriptor.canvasTool && requests == before + 1,
@@ -141,7 +155,7 @@ void canvasToolBindingsRespectCapabilitiesAndLifetime() {
         }
     }
     const int afterOwnerDestroyed = requests;
-    for (const auto& descriptor : screenshotCanvasToolRequests)
+    for (const auto& descriptor : screenshotCanvasTools)
         (palette.*descriptor.requested)();
     require(requests == afterOwnerDestroyed, "destroyed hosts disconnect all drawing commands");
     QObject globalOwner;
@@ -150,7 +164,7 @@ void canvasToolBindingsRespectCapabilitiesAndLifetime() {
         [](SnowCanvasTool tool) {
             return tool != SnowCanvasTool::AutoFilter && tool != SnowCanvasTool::Magnifier;
         });
-    for (const auto& descriptor : screenshotCanvasToolRequests) {
+    for (const auto& descriptor : screenshotCanvasTools) {
         const int before = requests;
         (palette.*descriptor.requested)();
         const bool enabled = descriptor.canvasTool != SnowCanvasTool::AutoFilter &&
@@ -160,7 +174,7 @@ void canvasToolBindingsRespectCapabilitiesAndLifetime() {
 }
 
 QString shortcutTooltip(const QString& label, const QStringList& portable) {
-    const QString display = snow_shot::shortcuts::formatShortcutListDisplayText(
+    const QString display = snow_shot::presentation::formatShortcutListDisplayText(
         snow_shot::shortcuts::bindingsFromPortableText(portable));
     return display.isEmpty() ? label : QStringLiteral("%1 (%2)").arg(label, display);
 }
@@ -201,6 +215,24 @@ void translucentColorSwatchesShowCheckerboardUnderlay() {
             adqt::widgets::AdControlScaleContext::fromDprsAndContentScale(1.0, 1.0, scale);
         triggerScope.publishScale(context);
         referenceScope.publishScale(context);
+        const QImage transparent = renderButton(*referenceTrigger);
+        drawingTrigger->setNoFill(true);
+        require(renderButton(*drawingTrigger) == transparent,
+                "a transparent No fill swatch must draw the slash only once");
+        const QColor stored(23, 67, 109);
+        drawingTrigger->setSwatchColor(stored);
+        const QImage noFill = renderButton(*drawingTrigger);
+        for (const int offset : {-4, 0, 4}) {
+            const int x = noFill.width() / 2 + qRound(offset * scale);
+            const int y = noFill.height() - 1 - x;
+            require(noFill.pixelColor(x, y) == transparent.pixelColor(x, y) &&
+                        noFill.pixelColor(x, y) == scheme.map.colorError,
+                    "No fill must use the transparent swatch's red diagonal at every scale");
+        }
+        const QPoint sample = noFill.rect().center() - QPoint(qRound(3 * scale), qRound(3 * scale));
+        require(noFill.pixelColor(sample) == stored && drawingTrigger->swatchColor() == stored,
+                "No fill must leave the stored color visible under the slash");
+        drawingTrigger->setNoFill(false);
         for (const bool summary : {false, true}) {
             std::unique_ptr<ColorSwatchButton> button(createScreenshotToolPaletteColorButton(
                 nullptr, nullptr, Qt::red, summary, true, metrics));
@@ -591,6 +623,18 @@ void recordingCursorOptionsAreIndependentAndLazy() {
             "busy recording must dismiss and disable cursor options");
 }
 
+class RecordingOptionsTranslator final : public QTranslator {
+  public:
+    bool isEmpty() const override {
+        return false;
+    }
+    QString translate(const char* context, const char* source, const char*, int) const override {
+        return qstrcmp(context, "ScreenshotToolPalette") == 0
+                   ? QStringLiteral("Translated ") + QString::fromUtf8(source)
+                   : QString();
+    }
+};
+
 void recordingKeyboardOptionsAreIndependentAndLazy() {
     ScreenshotToolPalette::Options options;
     options.showShapeTool = true;
@@ -685,21 +729,10 @@ void recordingKeyboardOptionsAreIndependentAndLazy() {
                 number->isChecked() && letter->isChecked() && !control->isChecked() &&
                 shortcut->isChecked() && !shortcut->isEnabled(),
             "programmatic keystroke synchronization must not emit user changes");
-    require(palette.setPhysicalScale(1.5) && layout->spacing() == 12 &&
-                number->font().pixelSize() == 21,
-            "materialized keyboard options must follow the toolbar scale");
-    class KeyboardOptionsTranslator final : public QTranslator {
-      public:
-        bool isEmpty() const override {
-            return false;
-        }
-        QString translate(const char* context, const char* source, const char*,
-                          int) const override {
-            return qstrcmp(context, "ScreenshotToolPalette") == 0
-                       ? QStringLiteral("Translated ") + QString::fromUtf8(source)
-                       : QString();
-        }
-    } translator;
+    require(palette.setPhysicalScale(1.5) && layout->spacing() == 8 &&
+                number->font().pixelSize() == 14,
+            "materialized keyboard options must retain their own scale");
+    RecordingOptionsTranslator translator;
     QCoreApplication::installTranslator(&translator);
     QCoreApplication::processEvents();
     require(number->text() == QStringLiteral("Translated Number keys") &&
@@ -743,6 +776,332 @@ void recordingKeyboardOptionsAreIndependentAndLazy() {
     require(!popover->isEnabled(), "active recording must keep keyboard filters disabled");
 }
 
+void recordingFollowMouseOptionsAreIndependentAndLazy() {
+    ScreenshotToolPalette::Options options;
+    options.showShapeTool = true;
+    options.showRecordingControls = true;
+    options.recordingDrawingMode = true;
+    ScreenshotToolPalette palette(options);
+    auto* exportSettings = palette.findChild<adqt::widgets::AdButton*>(
+        QStringLiteral("screenRecordingExportSettings"));
+    require(exportSettings, "Follow mouse options require the export settings row");
+    if (!palette.recordingExportSettingsVisible())
+        exportSettings->click();
+    palette.show();
+    palette.prepareForDisplay();
+    QCoreApplication::processEvents();
+    auto* trigger =
+        palette.findChild<adqt::widgets::AdButton*>(QStringLiteral("screenRecordingFollowMouse"));
+    auto* popover = palette.recordingFollowMousePopover();
+    require(trigger && popover && !popover->contentWidget() && popover->sourceWidget() == trigger &&
+                popover->triggers() == adqt::widgets::AdPopover::Trigger::Hover &&
+                popover->placement() == adqt::widgets::AdPopover::Placement::Bottom &&
+                popover->popupLayerMode() == adqt::widgets::AdPopover::PopupLayerMode::QtTool,
+            "Follow mouse exposes a lazy hover popover matching the recording controls");
+
+    const auto checkbox = [popover](const QString& name) {
+        return popover->contentWidget()->findChild<adqt::widgets::AdCheckbox*>(name);
+    };
+    const auto smoothName = QStringLiteral("screenRecordingFollowMouseSmoothMovement");
+    const auto jitterName = QStringLiteral("screenRecordingFollowMouseReduceJitter");
+    const auto optimizeName = QStringLiteral("screenRecordingFollowMouseOptimizeFullScreen");
+    const QPoint previousCursor = QCursor::pos();
+    const auto restoreCursor = qScopeGuard([&] { QCursor::setPos(previousCursor); });
+    const QPoint local = trigger->rect().center();
+    QCursor::setPos(trigger->mapToGlobal(local));
+    QEventLoop loop;
+    QObject::connect(popover, &adqt::widgets::AdPopover::visibleChanged, &loop,
+                     [&loop](bool visible) {
+                         if (visible)
+                             loop.quit();
+                     });
+    QEnterEvent enter(local, trigger->mapTo(trigger->window(), local), trigger->mapToGlobal(local));
+    QCoreApplication::sendEvent(trigger, &enter);
+    QTimer::singleShot(2000, &loop, &QEventLoop::quit);
+    if (!popover->isVisible())
+        loop.exec();
+    require(popover->isVisible() && popover->contentWidget(),
+            "hovering Follow mouse opens its options without a click");
+    popover->show();
+    auto* smooth = checkbox(smoothName);
+    auto* jitter = checkbox(jitterName);
+    auto* optimize = checkbox(optimizeName);
+    auto* layout = popover->contentWidget()->layout();
+    require(popover->isVisible() && !trigger->isChecked() && smooth && jitter && optimize &&
+                layout && layout->count() == 3 && layout->itemAt(0)->widget() == smooth &&
+                layout->itemAt(1)->widget() == jitter && layout->itemAt(2)->widget() == optimize &&
+                smooth->text() == QStringLiteral("Smooth movement") &&
+                jitter->text() == QStringLiteral("Reduce jitter") &&
+                optimize->text() == QStringLiteral("Optimize full-screen recording"),
+            "Follow mouse options can be configured with the main toggle off");
+    for (auto* option : {smooth, jitter, optimize}) {
+        require(option->isChecked() && option->isEnabled() &&
+                    option->accessibleName() == option->text() &&
+                    !option->accessibleDescription().isEmpty(),
+                "each Follow mouse option defaults to checked and exposes accessible text");
+    }
+    int smoothChanges = 0;
+    int jitterChanges = 0;
+    int optimizeChanges = 0;
+    QObject::connect(&palette,
+                     &ScreenshotToolPalette::recordingFollowMouseOptimizeFullScreenChanged,
+                     &palette, [&](bool) { ++optimizeChanges; });
+    QObject::connect(&palette, &ScreenshotToolPalette::recordingFollowMouseSmoothMovementChanged,
+                     &palette, [&](bool) { ++smoothChanges; });
+    QObject::connect(&palette, &ScreenshotToolPalette::recordingFollowMouseReduceJitterChanged,
+                     &palette, [&](bool) { ++jitterChanges; });
+    smooth->click();
+    require(!smooth->isChecked() && jitter->isChecked() && !trigger->isChecked(),
+            "changing Smooth movement leaves Reduce jitter and Follow mouse untouched");
+    jitter->click();
+    optimize->click();
+    trigger->click();
+    require(smoothChanges == 1 && jitterChanges == 1 && optimizeChanges == 1 &&
+                !optimize->isChecked() && !smooth->isChecked() && !jitter->isChecked() &&
+                trigger->isChecked(),
+            "the options and main toggle act independently");
+    palette.setRecordingFollowMouseOptions(false, true, false);
+    require(!smooth->isChecked() && jitter->isChecked() && smoothChanges == 1 && jitterChanges == 1,
+            "programmatic preference changes update the options without emitting user signals");
+    require(palette.setPhysicalScale(1.5) && layout->spacing() == 8 &&
+                smooth->font().pixelSize() == 14,
+            "open Follow mouse options must retain their own scale");
+    RecordingOptionsTranslator translator;
+    QCoreApplication::installTranslator(&translator);
+    QCoreApplication::processEvents();
+    require(popover->isVisible() &&
+                smooth->text() == QStringLiteral("Translated Smooth movement") &&
+                jitter->text() == QStringLiteral("Translated Reduce jitter") &&
+                optimize->text() == QStringLiteral("Translated Optimize full-screen recording") &&
+                optimize->accessibleName() == optimize->text() &&
+                smooth->accessibleName() == smooth->text() &&
+                jitter->accessibleName() == jitter->text() &&
+                smooth->accessibleDescription().startsWith(QStringLiteral("Translated ")) &&
+                jitter->accessibleDescription().startsWith(QStringLiteral("Translated ")),
+            "open Follow mouse options retranslate their labels and accessible descriptions");
+    QCoreApplication::removeTranslator(&translator);
+    QCoreApplication::processEvents();
+
+    trigger->click();
+    palette.setActiveTool(ScreenshotToolPalette::Tool::Shape);
+    require(!popover->isVisible() && !popover->contentWidget(),
+            "closing the export settings row releases Follow mouse options");
+    exportSettings->click();
+    popover->show();
+    require(popover->isVisible() && !checkbox(smoothName)->isChecked() &&
+                checkbox(jitterName)->isChecked() && !checkbox(optimizeName)->isChecked(),
+            "recreated Follow mouse options restore their individual preferences");
+    palette.setRecordingSession(ScreenshotToolPalette::RecordingSessionStatus::starting());
+    require(!popover->isEnabled() && !popover->isVisible() && !trigger->isEnabled(),
+            "starting a recording disables and dismisses Follow mouse options");
+}
+
+void recordingWebcamShapeOptionsBindState() {
+    ScreenshotToolPalette::Options options;
+    options.showRecordingControls = true;
+    options.recordingDrawingMode = true;
+    ScreenshotToolPalette palette(options);
+    auto* exportSettings = palette.findChild<adqt::widgets::AdButton*>(
+        QStringLiteral("screenRecordingExportSettings"));
+    require(exportSettings, "webcam options require the export settings row");
+    if (!palette.recordingExportSettingsVisible())
+        exportSettings->click();
+    auto* trigger =
+        palette.findChild<adqt::widgets::AdButton*>(QStringLiteral("screenRecordingWebcam"));
+    auto* popover = palette.findChild<adqt::widgets::AdPopover*>(
+        QStringLiteral("screenRecordingWebcamPopover"));
+    require(trigger && popover && !popover->contentWidget() && popover->sourceWidget() == trigger &&
+                popover->triggers() == adqt::widgets::AdPopover::Trigger::Hover &&
+                popover->placement() == adqt::widgets::AdPopover::Placement::Bottom &&
+                popover->popupLayerMode() == adqt::widgets::AdPopover::PopupLayerMode::QtTool,
+            "webcam shape uses a lazy hover popover on the webcam button");
+    palette.show();
+    palette.prepareForDisplay();
+    QCoreApplication::processEvents();
+
+    QStringList edits;
+    QObject::connect(&palette, &ScreenshotToolPalette::recordingWebcamShapeChanged, &palette,
+                     [&](const QString& shape) { edits.append(shape); });
+    QKeyEvent down(QEvent::KeyPress, Qt::Key_Down, Qt::NoModifier);
+    QCoreApplication::sendEvent(trigger, &down);
+    require(popover->isVisible() && popover->contentWidget(),
+            "keyboard navigation opens webcam options");
+    const auto squareName = QStringLiteral("screenRecordingWebcamSquare");
+    const auto circleName = QStringLiteral("screenRecordingWebcamCircle");
+    auto* square = popover->contentWidget()->findChild<adqt::widgets::AdRadio*>(squareName);
+    auto* circle = popover->contentWidget()->findChild<adqt::widgets::AdRadio*>(circleName);
+    require(popover->title().isEmpty() && popover->contentWidget()->layout()->count() == 2,
+            "webcam shape popover contains only the two radio options");
+    require(square && circle && square->isChecked() && !circle->isChecked(),
+            "square is the default webcam shape");
+    circle->click();
+    circle->click();
+    require(!square->isChecked() && circle->isChecked() && !palette.recordingWebcamEnabled() &&
+                palette.recordingWebcamShape() == QStringLiteral("circle") &&
+                edits == QStringList{QStringLiteral("circle")},
+            "changing shape emits one edit and leaves webcam capture off");
+    square->click();
+    palette.setRecordingWebcamShape(QStringLiteral("circle"));
+    require(circle->isChecked() && !square->isChecked() &&
+                edits == QStringList{QStringLiteral("circle"), QStringLiteral("square")},
+            "each radio changes the shape and preference synchronization emits no edits");
+
+    RecordingOptionsTranslator translator;
+    QCoreApplication::installTranslator(&translator);
+    QCoreApplication::processEvents();
+    require(popover->title().isEmpty() && square->text() == QStringLiteral("Translated Square") &&
+                circle->text() == QStringLiteral("Translated Circle") &&
+                square->accessibleName() == square->text() &&
+                circle->accessibleName() == circle->text() && circle->isChecked(),
+            "open webcam options retranslate and keep the selected shape");
+    QCoreApplication::removeTranslator(&translator);
+
+    QKeyEvent escape(QEvent::KeyPress, Qt::Key_Escape, Qt::NoModifier);
+    QCoreApplication::sendEvent(circle, &escape);
+    require(!popover->isVisible() && !popover->contentWidget(),
+            "Escape closes and releases the webcam options");
+    popover->show();
+    require(
+        popover->contentWidget() &&
+            popover->contentWidget()->findChild<adqt::widgets::AdRadio*>(circleName)->isChecked(),
+        "reopening restores the selected shape");
+    palette.setRecordingOutputFormat(QStringLiteral("m4a"));
+    require(!popover->isEnabled() && !popover->isVisible() && !trigger->isEnabled(),
+            "audio-only recording hides and disables webcam options");
+    palette.setRecordingOutputFormat(QStringLiteral("mp4"));
+    popover->show();
+    palette.setRecordingSession(ScreenshotToolPalette::RecordingSessionStatus::starting());
+    require(!popover->isEnabled() && !popover->isVisible() && !trigger->isEnabled(),
+            "starting a recording disables and dismisses webcam options");
+}
+
+constexpr std::pair<const char*, const char*> kRecordingExportOptions[] = {
+    {"screenRecordingFollowMousePopover", "screenRecordingFollowMouseSmoothMovement"},
+    {"screenRecordingKeyboardPopover", "screenRecordingRecordNumberKeys"},
+    {"screenRecordingCursorPopover", "screenRecordingMouseHighlight"},
+    {"screenRecordingWebcamPopover", "screenRecordingWebcamCircle"},
+    {"screenRecordingPostProcessingPopover", "screenRecordingShowPlaybackTime"},
+};
+
+void recordingExportOptionsKeepTheirSizeWhenToolbarShrinks() {
+    ScreenshotToolPalette::Options options;
+    options.showRecordingControls = true;
+    options.recordingDrawingMode = true;
+    ScreenshotToolPalette palette(options);
+    palette.show();
+    palette.prepareForDisplay();
+    QCoreApplication::processEvents();
+
+    for (const auto& [popupName, optionName] : kRecordingExportOptions) {
+        auto* popup = palette.findChild<adqt::widgets::AdPopover*>(QString::fromLatin1(popupName));
+        require(popup && popup->sourceWidget(), "recording options need a toolbar trigger");
+        const int normalHeight = popup->sourceWidget()->height();
+        const auto metrics = [popup, optionName] {
+            QCoreApplication::processEvents();
+            auto* content = popup->contentWidget();
+            require(popup->isVisible() && popup->surfaceWidget() && content && content->layout(),
+                    "recording options must stay open during a toolbar size change");
+            auto* option = content->findChild<QAbstractButton*>(QString::fromLatin1(optionName));
+            require(option, "the recording option must be present");
+            return std::tuple{popup->surfaceWidget()->size(), content->sizeHint(),
+                              content->layout()->spacing(), option->sizeHint(),
+                              option->font().pixelSize()};
+        };
+        popup->show();
+        const auto normal = metrics();
+        require(palette.setPhysicalScale(0.8) && popup->sourceWidget()->height() < normalHeight,
+                "Small must shrink the recording toolbar trigger");
+        require(metrics() == normal, "Small must preserve open recording option sizes");
+        popup->hide();
+        require(!popup->contentWidget(), "closing must release the recording options");
+        popup->show();
+        require(metrics() == normal, "options created with a Small toolbar must keep normal sizes");
+        require(palette.setPhysicalScale(1.0) && metrics() == normal,
+                "restoring Normal must preserve recording option sizes");
+        popup->hide();
+    }
+}
+
+void recordingExportOptionsCloseAfterPointerEditing() {
+    ScreenshotToolPalette::Options options;
+    options.showRecordingControls = true;
+    options.recordingDrawingMode = true;
+    ScreenshotToolPalette palette(options);
+    auto* exportSettings = palette.findChild<adqt::widgets::AdButton*>(
+        QStringLiteral("screenRecordingExportSettings"));
+    require(exportSettings, "pointer editing requires the export settings row");
+    if (!palette.recordingExportSettingsVisible())
+        exportSettings->click();
+    palette.resize(palette.contentSizeHint());
+    const QRect screen = palette.screen()->availableGeometry();
+    palette.move(screen.center() - palette.rect().center());
+    palette.show();
+    palette.prepareForDisplay();
+    QCoreApplication::processEvents();
+
+    const QPoint previousCursor = QCursor::pos();
+    const auto restoreCursor = qScopeGuard([&] { QCursor::setPos(previousCursor); });
+    const QPoint outside = screen.bottomRight() - QPoint(10, 10);
+    QCursor::setPos(outside);
+    QCoreApplication::processEvents();
+    const auto waitForVisibility = [](adqt::widgets::AdPopover* popup, bool visible) {
+        if (popup->isVisible() != visible) {
+            QEventLoop loop;
+            QObject::connect(popup, &adqt::widgets::AdPopover::visibleChanged, &loop,
+                             [&loop, visible](bool current) {
+                                 if (current == visible)
+                                     loop.quit();
+                             });
+            QTimer::singleShot(1000, &loop, &QEventLoop::quit);
+            loop.exec();
+        }
+        return popup->isVisible() == visible;
+    };
+    const auto movePointer = [](QWidget* target, const QPoint& local) {
+        const QPoint global = target->mapToGlobal(local);
+        QCursor::setPos(global);
+        QMouseEvent move(QEvent::MouseMove, local, global, Qt::NoButton, Qt::NoButton,
+                         Qt::NoModifier);
+        QCoreApplication::sendEvent(target, &move);
+    };
+    for (const auto& [popupName, optionName] : kRecordingExportOptions) {
+        auto* popup = palette.findChild<adqt::widgets::AdPopover*>(QString::fromLatin1(popupName));
+        require(popup && popup->sourceWidget(), "export option needs a hover trigger");
+        auto* trigger = popup->sourceWidget();
+        movePointer(trigger, trigger->rect().center());
+        require(waitForVisibility(popup, true) && popup->surfaceWidget() &&
+                    popup->surfaceWidget()->isVisible() && popup->contentWidget(),
+                "hover must open the export options");
+
+        auto* option =
+            popup->contentWidget()->findChild<QAbstractButton*>(QString::fromLatin1(optionName));
+        require(option && option->isVisible(), "export option must accept a mouse click");
+        const bool checked = option->isChecked();
+        const QPoint local(10, option->rect().center().y());
+        const QPoint global = option->mapToGlobal(local);
+        movePointer(option, local);
+        // The offscreen press is sent directly to the widget, so deliver click focus as well.
+        QFocusEvent focus(QEvent::FocusIn, Qt::MouseFocusReason);
+        QCoreApplication::sendEvent(option, &focus);
+        QMouseEvent press(QEvent::MouseButtonPress, local, global, Qt::LeftButton, Qt::LeftButton,
+                          Qt::NoModifier);
+        QCoreApplication::sendEvent(option, &press);
+        QMouseEvent release(QEvent::MouseButtonRelease, local, global, Qt::LeftButton, Qt::NoButton,
+                            Qt::NoModifier);
+        QCoreApplication::sendEvent(option, &release);
+        require(popup->isVisible() && option->isChecked() != checked,
+                "mouse editing must apply the option and keep it visible under the pointer");
+
+        QCursor::setPos(outside);
+        QEvent leave(QEvent::Leave);
+        QCoreApplication::sendEvent(popup->surfaceWidget(), &leave);
+        if (!waitForVisibility(popup, false))
+            std::cerr << popupName << '\n';
+        require(!popup->isVisible() && !popup->contentWidget(),
+                "moving away after a click must dismiss the popover and release its options");
+    }
+}
+
 void recordingPostProcessingOptionsBindState() {
     ScreenshotToolPalette::Options options;
     options.showShapeTool = true;
@@ -776,6 +1135,26 @@ void recordingPostProcessingOptionsBindState() {
                 popover->placement() == adqt::widgets::AdPopover::Placement::Bottom &&
                 popover->popupLayerMode() == adqt::widgets::AdPopover::PopupLayerMode::QtTool,
             "post-processing must use a downward native hover popover");
+    const auto translated = [](const char* source) {
+        return QCoreApplication::translate("ScreenshotToolPalette", source);
+    };
+    const auto requireRecordingButtonLabels = [&] {
+        const std::pair<const char*, const char*> labels[] = {
+            {"screenRecordingShowCursor", "Show cursor in recording"},
+            {"screenRecordingShowKeyboard", "Show keystrokes in recording"},
+            {"screenRecordingFollowMouse", "Follow mouse"},
+            {"screenRecordingWebcam", "Record webcam"},
+            {"screenRecordingPostProcessing", "Post-processing effects"},
+        };
+        for (const auto& [objectName, source] : labels) {
+            auto* control =
+                palette.findChild<adqt::widgets::AdButton*>(QString::fromLatin1(objectName));
+            require(control && control->toolTip().isEmpty() &&
+                        control->accessibleName() == translated(source),
+                    "recording effect buttons need accessible names without hover tooltips");
+        }
+    };
+    requireRecordingButtonLabels();
     keyboard->click();
     button->click();
     for (const bool hovered : {false, true}) {
@@ -845,9 +1224,10 @@ void recordingPostProcessingOptionsBindState() {
             "controller updates must reconcile already-open post-processing options");
     palette.setRecordingPostProcessingEffect(QStringLiteral("playback_time"));
     require(palette.setPhysicalScale(1.5), "post-processing scale change must apply");
-    require(button->height() == keyboard->height() && progress->font().pixelSize() == 21 &&
-                popover->contentWidget()->layout()->spacing() == 12,
-            "post-processing button and radio options must follow toolbar scale");
+    require(button->height() == keyboard->height() && progress->font().pixelSize() == 14 &&
+                popover->contentWidget()->layout()->spacing() == 8,
+            "the post-processing button scales with the toolbar while its options stay unchanged");
+    requireRecordingButtonLabels();
     require(palette.setPhysicalScale(1.0), "restore the recording toolbar scale");
     auto& language = snow_shot::presentation::LanguageManager::instance();
     const QStringList locales{QStringLiteral("en_US"), QStringLiteral("zh_CN"),
@@ -855,13 +1235,8 @@ void recordingPostProcessingOptionsBindState() {
     for (const auto& locale : locales) {
         require(language.setLanguage(locale), "post-processing translation catalog must load");
         QCoreApplication::processEvents();
-        const auto translated = [](const char* source) {
-            return QCoreApplication::translate("ScreenshotToolPalette", source);
-        };
-        require(progress && playback &&
-                    button->accessibleName() == translated("Post-processing effects") &&
-                    button->toolTip() == translated("Post-processing effects") &&
-                    progress->text() == translated("Show progress bar") &&
+        requireRecordingButtonLabels();
+        require(progress && playback && progress->text() == translated("Show progress bar") &&
                     progress->accessibleName() == translated("Show progress bar") &&
                     playback->text() == translated("Show playback time") &&
                     playback->accessibleName() == translated("Show playback time") &&
@@ -907,12 +1282,14 @@ void recordingEffectSettingsModal() {
     auto* webcam =
         palette.findChild<adqt::widgets::AdButton*>(QStringLiteral("screenRecordingWebcam"));
     require(webcam && !palette.recordingWebcamEnabled() && palette.recordingWebcamSize() == 150 &&
+                palette.recordingWebcamFrameRate() == 30 &&
                 palette.recordingWebcamShape() == QStringLiteral("square"),
             "webcam controls default off at 150 px square");
-    require(webcam->parentWidget() == keyboard->parentWidget() &&
-                webcam->parentWidget()->layout()->indexOf(webcam) ==
-                    keyboard->parentWidget()->layout()->indexOf(keyboard) + 1,
-            "webcam toggle must be immediately after keystrokes");
+    auto* follow = palette.recordingFollowMousePopover()->sourceWidget();
+    auto* optionsRow = keyboard->parentWidget()->layout();
+    require(optionsRow->indexOf(follow) == optionsRow->indexOf(keyboard) + 1 &&
+                optionsRow->indexOf(webcam) == optionsRow->indexOf(follow) + 1,
+            "Follow mouse sits between keystrokes and the webcam toggle");
     int webcamChanges = 0;
     QObject::connect(&palette, &ScreenshotToolPalette::recordingWebcamEnabledChanged, &palette,
                      [&](bool enabled) {
@@ -977,9 +1354,11 @@ void recordingEffectSettingsModal() {
         adqt::widgets::AdModal* modal = nullptr;
         adqt::widgets::AdForm* form = nullptr;
         adqt::widgets::AdInputNumber* duration = nullptr;
+        adqt::widgets::AdInputNumber* mouseRate = nullptr;
         adqt::widgets::AdInputNumber* keyboardSize = nullptr;
         adqt::widgets::AdColorPicker* background = nullptr;
         adqt::widgets::AdColorPicker* foreground = nullptr;
+        adqt::widgets::AdInputNumber* progressSize = nullptr;
         adqt::widgets::AdColorPicker* progressBar = nullptr;
     };
     // Every open rebuilds the dialog, so pointers must be re-acquired and never
@@ -1004,12 +1383,14 @@ void recordingEffectSettingsModal() {
         auto* webcamSize =
             settings.modal->contentWidget()->findChild<adqt::widgets::AdInputNumber*>(
                 QStringLiteral("screenRecordingWebcamSize"));
-        auto* webcamShape = settings.modal->contentWidget()->findChild<adqt::widgets::AdSelect*>(
-            QStringLiteral("screenRecordingWebcamShape"));
         require(webcamSize && webcamSize->minimum() == 50 && webcamSize->maximum() == 500 &&
-                    webcamSize->value() == palette.recordingWebcamSize() && webcamShape &&
-                    webcamShape->currentValue().toString() == palette.recordingWebcamShape(),
-                "dialog recreation restores webcam size and shape");
+                    webcamSize->value() == palette.recordingWebcamSize(),
+                "dialog recreation restores webcam size");
+        auto* rate = settings.modal->contentWidget()->findChild<adqt::widgets::AdInputNumber*>(
+            QStringLiteral("screenRecordingWebcamFrameRate"));
+        require(rate && rate->minimum() == 1 && rate->maximum() == 30 &&
+                    rate->value() == palette.recordingWebcamFrameRate(),
+                "dialog recreation restores webcam frame rate");
         require(settings.modal != nullptr && settings.modal->isOpen(),
                 "clicking Settings must build and open the modal");
         auto* surface = settings.modal->contentWidget()->window();
@@ -1017,26 +1398,36 @@ void recordingEffectSettingsModal() {
                     !surface->windowHandle()->format().hasAlpha() &&
                     settings.modal->contentWidget()->isVisible(),
                 "each Settings open must expose an opaque window with visible form content");
-        require(surface->windowHandle()->transientParent() ==
-                    settings.modal->ownerWindow()->windowHandle(),
+        require(settings.modal->ownerWindow()->windowHandle()->isAncestorOf(
+                    surface->windowHandle(), QWindow::IncludeTransients),
                 "each Settings open must retain native recording-window ownership");
         require(settings.modal == palette.findChild<adqt::widgets::AdModal*>(
                                       QStringLiteral("screenRecordingEffectSettingsModal")),
                 "the rebuilt modal must keep its object name");
-        settings.form = qobject_cast<adqt::widgets::AdForm*>(settings.modal->contentWidget());
+        settings.form = settings.modal->contentWidget()->findChild<adqt::widgets::AdForm*>(
+            QStringLiteral("screenRecordingEffectSettingsForm"));
         require(settings.form != nullptr, "settings must use the Ant Design form");
+        require(!settings.form->field(QStringLiteral("webcamShape")),
+                "webcam shape lives on the toolbar instead of the effect form");
         settings.duration = settings.form->findChild<adqt::widgets::AdInputNumber*>(
             QStringLiteral("screenRecordingMouseTrailDuration"));
+        settings.mouseRate = settings.form->findChild<adqt::widgets::AdInputNumber*>(
+            QStringLiteral("screenRecordingMouseEffectsFrameRate"));
+        require(settings.mouseRate &&
+                    settings.mouseRate->value() == palette.recordingMouseEffectsFrameRate(),
+                "opening effect settings restores the mouse effects frame rate");
         settings.keyboardSize = settings.form->findChild<adqt::widgets::AdInputNumber*>(
             QStringLiteral("screenRecordingKeyboardSize"));
         settings.background = settings.form->findChild<adqt::widgets::AdColorPicker*>(
             QStringLiteral("screenRecordingKeyboardBackgroundColor"));
         settings.foreground = settings.form->findChild<adqt::widgets::AdColorPicker*>(
             QStringLiteral("screenRecordingKeyboardForegroundColor"));
+        settings.progressSize = settings.form->findChild<adqt::widgets::AdInputNumber*>(
+            QStringLiteral("screenRecordingProgressBarSize"));
         settings.progressBar = settings.form->findChild<adqt::widgets::AdColorPicker*>(
             QStringLiteral("screenRecordingProgressBarColor"));
         require(settings.duration && settings.keyboardSize && settings.background &&
-                    settings.foreground && settings.progressBar,
+                    settings.foreground && settings.progressSize && settings.progressBar,
                 "the rebuilt form must expose every effect control");
         return settings;
     };
@@ -1060,7 +1451,7 @@ void recordingEffectSettingsModal() {
     }
 
     require(modal->mode() == adqt::widgets::AdModal::Mode::Window &&
-                modal->windowModality() == Qt::ApplicationModal && modal->centered() &&
+                modal->windowModality() == Qt::WindowModal && modal->centered() &&
                 !modal->maskVisible() && !modal->closeOnMaskClick() &&
                 modal->ownerWindow() == &recordingOwner &&
                 modal->windowTitle() == QStringLiteral("Effect settings") &&
@@ -1079,17 +1470,20 @@ void recordingEffectSettingsModal() {
             "keyboard size must expose pixel bounds and default");
     auto* webcamSize =
         form->findChild<adqt::widgets::AdInputNumber*>(QStringLiteral("screenRecordingWebcamSize"));
-    auto* webcamShape =
-        form->findChild<adqt::widgets::AdSelect*>(QStringLiteral("screenRecordingWebcamShape"));
     webcamSize->setValue(500);
-    webcamShape->setCurrentValue(QStringLiteral("circle"));
-    require(palette.recordingWebcamSize() == 500 &&
-                palette.recordingWebcamShape() == QStringLiteral("circle"),
-            "webcam size and shape apply immediately");
+    require(palette.recordingWebcamSize() == 500, "webcam size applies immediately");
     palette.setRecordingWebcamSize(49);
     require(webcamSize->value() == 50, "webcam size clamps to 50");
     palette.setRecordingWebcamSize(501);
     require(webcamSize->value() == 500, "webcam size clamps to 500");
+    auto* webcamRate = form->findChild<adqt::widgets::AdInputNumber*>(
+        QStringLiteral("screenRecordingWebcamFrameRate"));
+    webcamRate->setValue(12);
+    require(palette.recordingWebcamFrameRate() == 12, "webcam frame rate applies immediately");
+    palette.setRecordingWebcamFrameRate(0);
+    require(webcamRate->value() == 1, "webcam rate clamps to 1 fps");
+    palette.setRecordingWebcamFrameRate(31);
+    require(webcamRate->value() == 30, "webcam rate clamps to 30 fps");
     int sizeChanges = 0;
     int lastSize = 0;
     QObject::connect(&palette, &ScreenshotToolPalette::recordingKeyboardSizeChanged, &palette,
@@ -1123,21 +1517,128 @@ void recordingEffectSettingsModal() {
     if (!snapshotPath.isEmpty()) {
         require(form->window()->grab().save(snapshotPath), "settings snapshot must save");
     }
-    const QRect first = form->field(QStringLiteral("duration"))->geometry();
-    const QRect left = form->field(QStringLiteral("background"))->geometry();
-    const QRect right = form->field(QStringLiteral("foreground"))->geometry();
-    const QRect progressBar = form->field(QStringLiteral("progressBarColor"))->geometry();
-    require(progressBar.top() > form->field(QStringLiteral("highlightColor"))->geometry().top() &&
-                progressBar.width() == form->width() && opened.progressBar->width() == 154 &&
-                opened.progressBar->triggerTextVisible() &&
+    const QList<QStringList> rows{
+        {QStringLiteral("duration")},
+        {QStringLiteral("webcamSize"), QStringLiteral("webcamFrameRate")},
+        {QStringLiteral("keyboardSize"), QStringLiteral("background")},
+        {QStringLiteral("foreground")},
+        {QStringLiteral("highlightColor"), QStringLiteral("highlightRadius")},
+        {QStringLiteral("mouseEffectsFrameRate"), QStringLiteral("highlightPreview")},
+        {QStringLiteral("progressBarSize"), QStringLiteral("progressBarColor")},
+    };
+    int previousBottom = -1;
+    const QRect first = form->field(rows.first().first())->geometry();
+    for (const auto& row : rows) {
+        const QRect left = form->field(row.first())->geometry();
+        require(left.top() > previousBottom && left.left() == first.left() &&
+                    left.width() == first.width() && left.width() < form->width() / 2,
+                "each effect row starts in the same single-width left column");
+        previousBottom = left.bottom();
+        if (row.size() == 2) {
+            const QRect right = form->field(row.last())->geometry();
+            require(right.top() == left.top() && right.left() > left.right() &&
+                        qAbs(right.width() - left.width()) <= 1 && form->rect().contains(right),
+                    "paired effects share one row with equal column widths");
+            previousBottom = qMax(previousBottom, right.bottom());
+        }
+    }
+    QStringList expectedFocusOrder;
+    for (const auto& row : rows)
+        expectedFocusOrder.append(row);
+    expectedFocusOrder.removeAll(QStringLiteral("highlightPreview"));
+    QStringList focusOrder;
+    for (auto* next = form->nextInFocusChain(); next != form; next = next->nextInFocusChain()) {
+        if (!next->isVisible() || !(next->focusPolicy() & Qt::TabFocus))
+            continue;
+        for (auto* item : form->items()) {
+            if (item->isAncestorOf(next) && !focusOrder.contains(item->fieldKey()))
+                focusOrder.append(item->fieldKey());
+        }
+    }
+    require(focusOrder == expectedFocusOrder,
+            qPrintable(QStringLiteral("effect tab order: %1").arg(focusOrder.join(u','))));
+    auto* scroll = qobject_cast<QScrollArea*>(modal->contentWidget());
+    require(scroll != nullptr, "the settings body supports scrolling");
+    const QSize naturalSize = form->window()->size();
+    const int formHeight = form->hasHeightForWidth()
+                               ? form->heightForWidth(scroll->viewport()->width())
+                               : form->sizeHint().height();
+    if (naturalSize.height() < form->window()->screen()->availableGeometry().height() - 32) {
+        require(form->height() == formHeight && scroll->viewport()->height() == formHeight &&
+                    scroll->viewport()->rect().contains(
+                        QRect(opened.progressBar->mapTo(scroll->viewport(), QPoint()),
+                              opened.progressBar->rect().size())),
+                "the effects window fits the form's natural height when the screen has room");
+    }
+    modal->setWindowPreferredSize(QSize(naturalSize.width(), 360));
+    flushLayout();
+    scroll->ensureWidgetVisible(duration);
+    QAbstractButton* action = modal->closeButton();
+    if (action->isHidden())
+        action = modal->acceptButton(); // Cocoa owns the close button.
+    require(action->isVisible(), "the short dialog must expose a keyboard action");
+    form->window()->activateWindow();
+    action->setFocus(Qt::OtherFocusReason);
+    flushLayout();
+    const auto progressPickerBounds = [&] {
+        return QRect(opened.progressBar->mapTo(scroll->viewport(), QPoint()),
+                     opened.progressBar->rect().size());
+    };
+    require(
+        action->hasFocus() && !scroll->viewport()->rect().intersects(progressPickerBounds()),
+        "the picker must be outside the viewport before navigating back from the dialog action");
+    QKeyEvent backtab(QEvent::KeyPress, Qt::Key_Backtab, Qt::ShiftModifier);
+    QCoreApplication::sendEvent(action, &backtab);
+    flushLayout();
+    require(opened.progressBar->isAncestorOf(QApplication::focusWidget()) &&
+                scroll->viewport()->rect().contains(progressPickerBounds()),
+            "Shift+Tab from the dialog action must reveal and focus the final color picker");
+    auto* done = modal->acceptButton();
+    require(done->text() == QStringLiteral("Done") && done->isVisible() &&
+                form->window()->rect().contains(
+                    QRect(done->mapTo(form->window(), QPoint()), done->size())),
+            "Done remains reachable in a short window");
+    modal->setWindowPreferredSize({});
+    flushLayout();
+    require(form->window()->size() == naturalSize,
+            "restoring content-based sizing fits the form again");
+    require(opened.progressBar->triggerTextVisible() &&
                 opened.progressBar->value().solidColor == QColor(22, 119, 255),
-            "progress bar color must use a final full-width form row with the existing picker");
+            "the progress bar color picker shows the saved color");
+    require(opened.progressSize->minimum() == 3 && opened.progressSize->maximum() == 32 &&
+                opened.progressSize->singleStep() == 1 && opened.progressSize->decimals() == 0 &&
+                opened.progressSize->suffixText() == QStringLiteral("px") &&
+                opened.progressSize->value() == 12,
+            "bar size is an integer pixel height");
+    int progressSizeChanges = 0;
+    QObject::connect(&palette, &ScreenshotToolPalette::recordingProgressBarSizeChanged, &palette,
+                     [&](int) { ++progressSizeChanges; });
+    opened.progressSize->setValue(3);
+    opened.progressSize->setValue(32);
+    require(progressSizeChanges == 2 && palette.recordingProgressBarSize() == 32,
+            "both size limits apply immediately");
     const auto configuration =
         snow_shot::storage::ApplicationStorage::instance().configuration().snapshot();
     opened.progressBar->commitValue(adqt::widgets::AdColorValue::solid(QColor(20, 100, 200, 128)));
     require(snow_shot::storage::ApplicationStorage::instance().configuration().snapshot() ==
                 configuration,
             "progress bar color must not write recording configuration");
+    auto* mouseRate = opened.mouseRate;
+    require(mouseRate->minimum() == 30 && mouseRate->maximum() == 120 &&
+                mouseRate->decimals() == 0 && mouseRate->singleStep() == 1 &&
+                mouseRate->value() == 60 && mouseRate->suffixText() == QStringLiteral("fps"),
+            "mouse effects use an integer input from 30 through 120 fps with a 60 fps default");
+    int mouseRateChanges = 0;
+    QObject::connect(&palette, &ScreenshotToolPalette::recordingMouseEffectsFrameRateChanged,
+                     &palette, [&](int) { ++mouseRateChanges; });
+    mouseRate->setValue(95);
+    require(mouseRateChanges == 1 && palette.recordingMouseEffectsFrameRate() == 95,
+            "mouse effects frame rate edits apply immediately");
+    palette.setRecordingMouseEffectsFrameRate(29);
+    require(mouseRate->value() == 30, "mouse effects frame rate clamps to 30 fps");
+    palette.setRecordingMouseEffectsFrameRate(121);
+    require(mouseRate->value() == 120 && mouseRateChanges == 1,
+            "mouse effects frame rate clamps to 120 fps without emitting edits");
     auto& language = snow_shot::presentation::LanguageManager::instance();
     for (const auto& locale :
          {QStringLiteral("zh_CN"), QStringLiteral("zh_TW"), QStringLiteral("en_US")}) {
@@ -1148,6 +1649,11 @@ void recordingEffectSettingsModal() {
         require(form->field(QStringLiteral("progressBarColor"))->label() == label &&
                     opened.progressBar->accessibleName() == label,
                 "progress bar color label and accessible name must retranslate in place");
+        const auto sizeLabel =
+            QCoreApplication::translate("ScreenshotToolPalette", "Progress bar size");
+        require(form->field(QStringLiteral("progressBarSize"))->label() == sizeLabel &&
+                    opened.progressSize->accessibleName() == sizeLabel,
+                "progress bar size retranslates while open");
         const auto radiusLabel =
             QCoreApplication::translate("ScreenshotToolPalette", "Mouse highlight radius");
         require(form->field(QStringLiteral("highlightRadius"))->label() == radiusLabel &&
@@ -1157,34 +1663,24 @@ void recordingEffectSettingsModal() {
                 "highlight radius label and accessible name retranslate in place");
         const auto webcamSizeLabel =
             QCoreApplication::translate("ScreenshotToolPalette", "Webcam size");
-        const auto webcamShapeLabel =
-            QCoreApplication::translate("ScreenshotToolPalette", "Webcam shape");
         require(form->field(QStringLiteral("webcamSize"))->label() == webcamSizeLabel &&
-                    webcamSize->accessibleName() == webcamSizeLabel &&
-                    form->field(QStringLiteral("webcamShape"))->label() == webcamShapeLabel &&
-                    webcamShape->accessibleName() == webcamShapeLabel &&
-                    webcamShape->currentValue().toString() == QStringLiteral("circle"),
-                "webcam controls retranslate in place without changing the selected shape");
-    }
-    const QRect webcamLeft = form->field(QStringLiteral("webcamSize"))->geometry();
-    const QRect webcamRight = form->field(QStringLiteral("webcamShape"))->geometry();
-    require(webcamLeft.top() == webcamRight.top() &&
-                webcamRight.left() - webcamLeft.right() - 1 == 16,
-            "webcam controls retain the standard 16px column gutter");
-    require(first.width() == form->width() && left.top() > first.top() &&
-                left.top() == right.top() && left.width() == right.width() &&
-                right.left() - left.right() - 1 == 16 && left.width() == 218 &&
-                form->width() == 452 && duration->width() == 218,
-            "settings must use the selection editor's field widths, single-column number input and "
-            "16px gutter");
-    for (const auto& key : {QStringLiteral("background"), QStringLiteral("foreground")}) {
-        auto* field = form->field(key);
-        auto* labelHost = field->findChild<QWidget*>(QStringLiteral("ad-form-item-label-host"));
-        auto* controlHost = field->findChild<QWidget*>(QStringLiteral("ad-form-item-control"));
-        require(labelHost && controlHost && labelHost->height() == 30 && controlHost->y() == 30 &&
-                    controlHost->height() == 32 && field->height() == 86,
-                "keyboard colors must use the selection editor's 30px label row and 32px controls "
-                "without extra vertical space");
+                    webcamSize->accessibleName() == webcamSizeLabel,
+                "webcam size label and accessible name retranslate in place");
+        const auto rateLabel =
+            QCoreApplication::translate("ScreenshotToolPalette", "Webcam frame rate");
+        require(form->field(QStringLiteral("webcamFrameRate"))->label() == rateLabel &&
+                    webcamRate->accessibleName() == rateLabel,
+                "webcam frame rate label and accessible name retranslate in place");
+        const auto mouseRateLabel =
+            QCoreApplication::translate("ScreenshotToolPalette", "Mouse effects frame rate");
+        auto* mouseRateField = form->field(QStringLiteral("mouseEffectsFrameRate"));
+        require(mouseRateField->label() == mouseRateLabel &&
+                    mouseRate->accessibleName() == mouseRateLabel &&
+                    mouseRate->suffixText() ==
+                        QCoreApplication::translate("ScreenshotToolPalette", "fps") &&
+                    !mouseRateField->tooltipText().isEmpty() &&
+                    mouseRateField->tooltipText() == mouseRate->accessibleDescription(),
+                "mouse effects frame rate label, units and help stay localized while open");
     }
     require(background->width() == 154 && foreground->width() == 154 &&
                 background->triggerTextVisible() && foreground->triggerTextVisible() &&
@@ -1264,8 +1760,10 @@ void recordingEffectSettingsModal() {
     const int foregroundChangesBeforeRebuild = foregroundChanges;
     const Settings reopened = openSettings();
     require(reopened.duration->value() == 1200 && reopened.keyboardSize->value() == 48 &&
+                reopened.mouseRate->value() == 120 && mouseRateChanges == 1 &&
                 reopened.background->value().solidColor == QColor(40, 80, 120, 128) &&
                 reopened.foreground->value().solidColor == QColor(Qt::white) &&
+                reopened.progressSize->value() == 32 && progressSizeChanges == 2 &&
                 reopened.progressBar->value().solidColor == QColor(20, 100, 200, 128),
             "reopening settings must re-seed every value from the palette state");
     require(changes == changesBeforeRebuild && sizeChanges == sizeChangesBeforeRebuild &&
@@ -1311,6 +1809,80 @@ void recordingEffectSettingsModal() {
             "drawing must hide export settings");
     QCoreApplication::processEvents();
     requireSettingsAbsent("hiding the export toolbar destroys settings");
+}
+
+void recordingExportFormatFitsTranslatedTextAtEachScale() {
+    using namespace snow_shot::presentation;
+    QTranslator chinese;
+    QTranslator russian;
+    require(chinese.load(QStringLiteral(":/i18n/snow_shot_zh_CN.qm")) &&
+                QCoreApplication::installTranslator(&chinese),
+            "load Simplified Chinese");
+
+    ScreenshotToolPalette::Options options;
+    options.showRecordingControls = true;
+    options.recordingDrawingMode = true;
+    ScreenshotToolPalette palette(options);
+    palette.show();
+    QCoreApplication::processEvents();
+
+    auto* panel = palette.recordingExportSettingsPanel();
+    require(panel != nullptr && panel->isVisible(), "show the recording export settings row");
+    auto* format =
+        panel->findChild<adqt::widgets::AdSelect*>(QStringLiteral("screenRecordingOutputFormat"));
+    auto* separator =
+        panel->findChild<QFrame*>(QStringLiteral("screenRecordingExportFormatSeparator"));
+    require(format != nullptr && separator != nullptr, "find recording format and its separator");
+    auto* input = format->findChild<QLineEdit*>(QStringLiteral("adselect-input"));
+    auto* suffix = format->findChild<QToolButton*>(QStringLiteral("adselect-suffix"));
+    require(input != nullptr && suffix != nullptr, "find the select's text field and arrow");
+
+    const QString chooseAtExport = chooseRecordingFormatAtExport.toString();
+    palette.setRecordingOutputFormat(chooseAtExport);
+    const auto verifySelectedLabelFits = [&] {
+        palette.prepareForDisplay();
+        QCoreApplication::processEvents();
+        const QString label = recordingFormatLabel(chooseRecordingFormatAtExport);
+        require(label != QStringLiteral("Choose at export") && input->text() == label,
+                "the format selector should display the translated option");
+        const auto textMargins = input->textMargins();
+        QStyleOptionFrame inputStyle;
+        inputStyle.initFrom(input);
+        inputStyle.rect = input->contentsRect();
+        inputStyle.state |= QStyle::State_Sunken | QStyle::State_ReadOnly;
+        const QRect inputContents =
+            input->style()->subElementRect(QStyle::SE_LineEditContents, &inputStyle, input);
+        require(inputContents.marginsRemoved(textMargins).width() >=
+                    input->fontMetrics().horizontalAdvance(label) + 5,
+                "the format input must have room for the full translated label");
+        require(suffix->isVisible() && format->rect().contains(suffix->geometry()) &&
+                    input->mapTo(format, input->rect().topRight()).x() <
+                        suffix->geometry().left() &&
+                    format->geometry().right() < separator->geometry().left(),
+                "the arrow and next toolbar control must remain clear of the format text");
+    };
+    verifySelectedLabelFits();
+    require(palette.setPhysicalScale(1.25), "switch to a fractional toolbar scale");
+    verifySelectedLabelFits();
+
+    require(russian.load(QStringLiteral(":/i18n/snow_shot_ru.qm")) &&
+                QCoreApplication::installTranslator(&russian),
+            "change the format label to Russian");
+    verifySelectedLabelFits();
+    require(palette.setPhysicalScale(2.0),
+            "increase toolbar scale while the long label is selected");
+    verifySelectedLabelFits();
+
+    const int labelWidth = input->fontMetrics().horizontalAdvance(input->text());
+    format->setCurrentValue(QStringLiteral("mp4"));
+    require(palette.recordingOutputFormat() == QStringLiteral("mp4") &&
+                format->width() == qRound(76 * palette.physicalScale()),
+            "selecting a short format must synchronously restore the compact width");
+    format->showPopup();
+    require(format->popupVisible() && format->view() != nullptr &&
+                format->view()->viewport()->width() > labelWidth,
+            "the dropdown must still fit the long translated option when MP4 is selected");
+    format->hidePopup();
 }
 
 void recordingExportSettingsAndDrawingAvailabilityFollowSessionState() {
@@ -1557,6 +2129,42 @@ void recordingExportSettingsAndDrawingAvailabilityFollowSessionState() {
             exportLayout->indexOf(clickSeparator) < exportLayout->indexOf(cursor),
         "export settings should use compact, separated format, trail, click, and cursor groups");
 
+    {
+        namespace icons = snow_shot::presentation::icons;
+        using snow_shot::presentation::styles::ThemeMode;
+        auto& theme = snow_shot::presentation::styles::ThemeManager::instance();
+        const auto originalMode = theme.themeMode();
+        const auto restoreTheme = qScopeGuard([&] { theme.setThemeMode(originalMode); });
+        const auto effects = {std::pair{trailIcon, icons::custom::outlined::LaserPointer()},
+                              std::pair{clickIcon, icons::custom::outlined::RecordingClick()}};
+        const auto renderEffect = [&](const adqt::icons::IconRef& icon, qreal dpr) {
+            return icons::renderTintedIconPixmap(icon, preferences->iconSize(), dpr,
+                                                 theme.themeColorScheme().map.colorText);
+        };
+        const auto verifyEffects = [&] {
+            for (const auto& [label, icon] : effects) {
+                const auto expected = renderEffect(icon, label->devicePixelRatioF());
+                const auto actual = label->pixmap();
+                require(
+                    actual.deviceIndependentSize() == expected.deviceIndependentSize() &&
+                        actual.toImage() == expected.toImage(),
+                    "mouse effects must use the current tint, toolbar size and display density");
+            }
+        };
+        for (const auto mode : {ThemeMode::Dark, ThemeMode::Light}) {
+            theme.setThemeMode(mode);
+            verifyEffects();
+        }
+        // Reproduce the cached rasters from the previous display with no logical scale change.
+        for (const auto& [label, icon] : effects) {
+            const qreal previousDpr = label->devicePixelRatioF() > 1.0 ? 1.0 : 2.0;
+            label->setPixmap(renderEffect(icon, previousDpr));
+        }
+        QEvent displayChange(QEvent::DevicePixelRatioChange);
+        QApplication::sendEvent(&palette, &displayChange);
+        verifyEffects();
+    }
+
     for (const qreal scale : {1.0, 0.75, 1.25, 1.5, 2.0, 1.0}) {
         palette.setPhysicalScale(scale);
         palette.prepareForDisplay();
@@ -1566,8 +2174,13 @@ void recordingExportSettingsAndDrawingAvailabilityFollowSessionState() {
         require(preferences->size() == QSize(controlSize, controlSize),
                 "recording settings must retain the shared toolbar button size at every scale");
         for (QLabel* icon : {trailIcon, clickIcon}) {
+            // Fractional display scaling rounds the raster to whole device pixels.
+            const qreal dpr = icon->devicePixelRatioF();
+            const int pixels = qRound(iconSize * dpr);
+            const auto pixmap = icon->pixmap();
             require(icon->size() == QSize(controlSize, controlSize) &&
-                        icon->pixmap().deviceIndependentSize() == QSizeF(iconSize, iconSize),
+                        pixmap.size() == QSize(pixels, pixels) &&
+                        qFuzzyCompare(pixmap.devicePixelRatio(), dpr),
                     "mouse effect icons should match drawing style controls at every scale");
         }
         for (auto* picker : {trail, click}) {
@@ -1701,12 +2314,11 @@ void recordingExportSettingsAndDrawingAvailabilityFollowSessionState() {
             "selecting a recording filter should activate drawing and close Export Settings");
     shapeButton->click();
     shapeButton->click();
-    require(!exportPanel->isVisible() &&
-                palette.activeToolForTests() == ScreenshotToolPalette::Tool::Select &&
+    require(exportPanel->isVisible() && !palette.activeToolForTests().has_value() &&
                 !palette.styleToolbarVisible() &&
                 shapeButton->buttonStyle() == adqt::widgets::AdButton::ButtonStyle::Text &&
                 selectRequests == 2,
-            "clicking the active drawing button must return to Select");
+            "clicking the active drawing button must restore Export settings");
     exportButton->click();
 
     int formatChanges = 0;
@@ -1877,10 +2489,10 @@ void recordingExportSettingsAndDrawingAvailabilityFollowSessionState() {
         shapeButton->click();
         const int selectRequestsBeforeClick = selectRequests;
         shapeButton->click();
-        require(palette.activeToolForTests() == ScreenshotToolPalette::Tool::Select &&
-                    !palette.recordingExportSettingsVisible() && !palette.styleToolbarVisible() &&
+        require(!palette.activeToolForTests().has_value() &&
+                    palette.recordingExportSettingsVisible() && !palette.styleToolbarVisible() &&
                     selectRequests == selectRequestsBeforeClick + 1,
-                "clicking active drawing during recording must return to Select");
+                "clicking active drawing during recording must restore Export settings");
         shapeButton->click();
         require(palette.activeToolForTests() == ScreenshotToolPalette::Tool::Shape,
                 "a deactivated drawing tool should activate on the next click");
@@ -1954,8 +2566,9 @@ void dynamicToolbarLabelsUseEveryTranslationCatalog() {
     filterPalette.setActiveTool(ScreenshotToolPalette::Tool::BrushFilter);
     auto* filterTypes = filterPalette.findChild<adqt::widgets::AdSelect*>(
         QStringLiteral("screenshotPenFilterTypeSelect"));
-    require(filterTypes != nullptr && filterTypes->model() != nullptr,
-            "dynamic translation coverage should expose filter options");
+    auto* mosaicButton = controlWithTooltip(filterPalette, "Mosaic");
+    require(filterTypes != nullptr && filterTypes->model() != nullptr && mosaicButton != nullptr,
+            "dynamic translation coverage should expose the mosaic tool and its options");
 
     ScreenshotToolPalette::Options cursorOptions;
     cursorOptions.showMoveTool = true;
@@ -1965,16 +2578,12 @@ void dynamicToolbarLabelsUseEveryTranslationCatalog() {
     auto* cursorButton = cursorPalette.findChild<adqt::widgets::AdButton*>(
         QStringLiteral("screenshotCaptureCursorButton"));
     require(cursorButton != nullptr, "cursor translation action should be present");
-    const QStringList objectNames{
-        QStringLiteral("screenshotToolbarDragHandle"),
-        QStringLiteral("screenRecordingShowKeyboard"),
-    };
-    QVector<QWidget*> controls;
-    for (const QString& objectName : objectNames) {
-        QWidget* control = palette.findChild<QWidget*>(objectName);
-        require(control != nullptr, "dynamic toolbar control should be present");
-        controls.push_back(control);
-    }
+    auto* dragHandle = palette.findChild<QWidget*>(QStringLiteral("screenshotToolbarDragHandle"));
+    auto* recordingKeyboard =
+        palette.findChild<QWidget*>(QStringLiteral("screenRecordingShowKeyboard"));
+    require(dragHandle != nullptr && recordingKeyboard != nullptr,
+            "dynamic toolbar controls should be present");
+    QVector<QWidget*> controls{dragHandle};
     const char* sourceLabels[] = {
         "Send to back",   "Send backward",          "Bring forward",
         "Bring to front", "Copy selected elements", "Delete selected elements",
@@ -1989,23 +2598,33 @@ void dynamicToolbarLabelsUseEveryTranslationCatalog() {
     struct TranslationExpectation {
         QString language;
         QStringList labels;
+        QString recordingKeyboard;
         QString emboss;
+        QString mosaic;
+        QString mosaicType;
+        QString mosaicIntensity;
     };
     const TranslationExpectation expectations[] = {
         {QStringLiteral("zh_CN"),
-         {QStringLiteral("拖动工具栏"), QStringLiteral("在录制中显示按键"),
-          QStringLiteral("置于底层"), QStringLiteral("下移一层"), QStringLiteral("上移一层"),
-          QStringLiteral("置于顶层"), QStringLiteral("复制选中元素"),
+         {QStringLiteral("拖动工具栏"), QStringLiteral("置于底层"), QStringLiteral("下移一层"),
+          QStringLiteral("上移一层"), QStringLiteral("置于顶层"), QStringLiteral("复制选中元素"),
           QStringLiteral("删除选中元素"), QStringLiteral("直线箭头"), QStringLiteral("曲线箭头"),
           QStringLiteral("折线箭头")},
-         QStringLiteral("浮雕")},
+         QStringLiteral("在录制中显示按键"),
+         QStringLiteral("浮雕"),
+         QStringLiteral("马赛克"),
+         QStringLiteral("马赛克类型"),
+         QStringLiteral("马赛克强度")},
         {QStringLiteral("zh_TW"),
-         {QStringLiteral("拖曳工具列"), QStringLiteral("在錄製中顯示按鍵"),
-          QStringLiteral("移至最下層"), QStringLiteral("下移一層"), QStringLiteral("上移一層"),
-          QStringLiteral("移至最上層"), QStringLiteral("複製選取的元素"),
-          QStringLiteral("刪除選取的元素"), QStringLiteral("直線箭頭"), QStringLiteral("曲線箭頭"),
-          QStringLiteral("折線箭頭")},
-         QStringLiteral("浮雕")},
+         {QStringLiteral("拖曳工具列"), QStringLiteral("移至最下層"), QStringLiteral("下移一層"),
+          QStringLiteral("上移一層"), QStringLiteral("移至最上層"),
+          QStringLiteral("複製選取的元素"), QStringLiteral("刪除選取的元素"),
+          QStringLiteral("直線箭頭"), QStringLiteral("曲線箭頭"), QStringLiteral("折線箭頭")},
+         QStringLiteral("在錄製中顯示按鍵"),
+         QStringLiteral("浮雕"),
+         QStringLiteral("馬賽克"),
+         QStringLiteral("馬賽克類型"),
+         QStringLiteral("馬賽克強度")},
     };
     for (const TranslationExpectation& expectation : expectations) {
         require(language.setLanguage(expectation.language),
@@ -2018,6 +2637,9 @@ void dynamicToolbarLabelsUseEveryTranslationCatalog() {
                         controls.at(index)->accessibleName() == expectation.labels.at(index),
                     "dynamic toolbar labels must use the active translation catalog");
         }
+        require(recordingKeyboard->toolTip().isEmpty() &&
+                    recordingKeyboard->accessibleName() == expectation.recordingKeyboard,
+                "the recording popover trigger must retranslate its accessible name");
         const QString cursorLabel =
             QCoreApplication::translate("ScreenshotToolPalette", "Show cursor");
         require(cursorLabel != QStringLiteral("Show cursor") &&
@@ -2032,7 +2654,25 @@ void dynamicToolbarLabelsUseEveryTranslationCatalog() {
                     !cursorButton->isEnabled(),
                 "unavailable cursor explanation and accessible label must retranslate");
         cursorPalette.setCursorAvailable(true);
-        const QModelIndex embossIndex = filterTypes->model()->index(5, 0);
+        require(mosaicButton->accessibleName() == expectation.mosaic &&
+                    mosaicButton->toolTip().startsWith(expectation.mosaic) &&
+                    filterTypes->toolTip() == expectation.mosaicType,
+                "the mosaic tool and style controls must follow language changes");
+
+        ScreenshotToolPalette localizedFilterPalette(filterOptions);
+        localizedFilterPalette.setActiveTool(ScreenshotToolPalette::Tool::BrushFilter);
+        const auto* localizedTypes = localizedFilterPalette.findChild<adqt::widgets::AdSelect*>(
+            QStringLiteral("screenshotPenFilterTypeSelect"));
+        const auto* localizedIntensity = localizedFilterPalette.findChild<adqt::widgets::AdSlider*>(
+            QStringLiteral("screenshotPenFilterIntensitySlider"));
+        require(localizedTypes != nullptr && localizedTypes->toolTip() == expectation.mosaicType &&
+                    localizedTypes->accessibleName() == expectation.mosaicType &&
+                    localizedTypes->placeholder() == expectation.mosaicType &&
+                    localizedIntensity != nullptr &&
+                    localizedIntensity->accessibleName() == expectation.mosaicIntensity,
+                "new mosaic style controls must use the active language when first shown");
+
+        const QModelIndex embossIndex = filterTypes->model()->index(6, 0);
         require(embossIndex.data(adqt::widgets::AdSelect::DefaultLabelRole).toString() ==
                     expectation.emboss,
                 "the Emboss filter option must use the active annotation catalog");
@@ -2299,7 +2939,7 @@ void sizePresetEditorsShareTheSizeCatalog() {
     };
 
     for (const QString& prefix :
-         {QStringLiteral("Brush highlight width "), QStringLiteral("Brush filter width "),
+         {QStringLiteral("Brush highlight width "), QStringLiteral("Brush mosaic width "),
           QStringLiteral("Text font size ")}) {
         const QStringList tooltips = presetTooltips(prefix);
         require(tooltips.size() == 4, "size preset editors should render the S/M/L/XL quartet");
@@ -2453,19 +3093,24 @@ void styleToolReuseMapPreservesEveryCompatibleRole() {
                 "the style reuse map should report exact retained/created/destroyed counts");
     };
 
-    verify(Tool::RectangleHighlight, Tool::BrushHighlight, {"highlight-mode", "highlight-color"}, 1,
-           1);
+    verify(Tool::RectangleHighlight, Tool::BrushHighlight,
+           {"highlight-mode", "highlight-color", "highlight-border", "brush-width"}, 0, 0);
     verify(Tool::RectangleFilter, Tool::BrushFilter,
-           {"filter-mode", "filter-type", "filter-intensity"}, 0, 1);
+           {"filter-mode", "filter-type", "brush-width", "filter-intensity", "filter-color",
+            "filter-regions"},
+           0, 0);
     verify(Tool::Text, Tool::SequenceNumber, {"foreground-color", "text-font", "text-fill"}, 4, 3);
-    verify(Tool::BrushHighlight, Tool::BrushFilter, {"brush-width"}, 2, 3);
-    verify(Tool::Spotlight, Tool::Watermark, {"opacity"}, 3, 6);
+    verify(Tool::BrushHighlight, Tool::BrushFilter, {"brush-width"}, 3, 5);
+    verify(Tool::Spotlight, Tool::Watermark, {"opacity"}, 3, 8);
     verify(Tool::Shape, Tool::Spotlight, {"shape-kind", "corner-radius"}, 3, 2);
     verify(Tool::Spotlight, Tool::Shape, {"shape-kind", "corner-radius"}, 2, 3);
     verify(Tool::Spotlight, Tool::Text, {"corner-radius"}, 3, 6);
     verify(Tool::Text, Tool::Spotlight, {"corner-radius"}, 6, 3);
     verify(Tool::Shape, Tool::Text, {"corner-radius"}, 4, 6);
-    verify(Tool::Text, Tool::Watermark, {"foreground-color"}, 6, 6);
+    verify(Tool::Text, Tool::Watermark, {"foreground-color", "text-emphasis", "text-alignment"}, 4,
+           6);
+    verify(Tool::Watermark, Tool::Text, {"foreground-color", "text-emphasis", "text-alignment"}, 6,
+           4);
 }
 
 void retainedOutlineEditorsRebindStateLabelsAndCommands() {
@@ -2611,6 +3256,17 @@ QWidget* controlWithAccessibleName(ScreenshotToolPalette& palette, const char* a
     return nullptr;
 }
 
+QWidget* numericControlWithLabel(QWidget& scope, const char* label) {
+    const auto expected = QString::fromUtf8(label);
+    for (auto* widget : scope.findChildren<QWidget*>()) {
+        if (widget->property("screenshotNumericSliderTrigger").toBool() &&
+            widget->accessibleName() == expected) {
+            return widget;
+        }
+    }
+    return nullptr;
+}
+
 QList<adqt::widgets::AdButton*> mainToolbarButtons(ScreenshotToolPalette& palette) {
     QList<adqt::widgets::AdButton*> buttons;
     if (palette.mainPanel() == nullptr || palette.mainPanel()->layout() == nullptr) {
@@ -2645,6 +3301,7 @@ QList<adqt::widgets::AdButton*> mainActionToolbarButtons(ScreenshotToolPalette& 
     const QStringList actionIds{
         QStringLiteral("barcode-recognition"),
         QStringLiteral("table-recognition"),
+        QStringLiteral("document-recognition"),
         QStringLiteral("record-screen"),
         QStringLiteral("pin-to-screen"),
         QStringLiteral("text-recognition"),
@@ -2804,6 +3461,52 @@ adqt::widgets::AdPopover* popoverForTrigger(QWidget* trigger) {
         }
     }
     return nullptr;
+}
+
+void numericSliderPointer(QWidget* widget, QEvent::Type type, const QPoint& local) {
+    const QPoint global = widget->mapToGlobal(local);
+    QCursor::setPos(global);
+    QApplication::processEvents();
+    const auto button = type == QEvent::MouseMove ? Qt::NoButton : Qt::LeftButton;
+    const auto buttons = type == QEvent::MouseButtonRelease ? Qt::NoButton : Qt::LeftButton;
+    QMouseEvent event(type, local, global, button, buttons, Qt::NoModifier);
+    QApplication::sendEvent(widget, &event);
+}
+
+adqt::widgets::AdSlider* numericSlider(QWidget* content) {
+    if (!content)
+        return nullptr;
+    return content->findChild<adqt::widgets::AdSlider*>(QStringLiteral("screenshotNumericSlider"));
+}
+
+void enterToolbarControl(QWidget* trigger) {
+    const QPoint point = trigger->rect().center();
+    const QPoint global = trigger->mapToGlobal(point);
+    QCursor::setPos(global);
+    QApplication::processEvents();
+    QEnterEvent enter(point, point, global);
+    QApplication::sendEvent(trigger, &enter);
+}
+
+adqt::widgets::AdPopover* hoverNumericTrigger(QWidget* trigger) {
+    require(trigger != nullptr, "numeric hover trigger exists");
+    auto* popup = popoverForTrigger(trigger);
+    require(popup != nullptr, "numeric hover popover exists");
+    enterToolbarControl(trigger);
+    QApplication::processEvents();
+    if (!popup->isVisible()) {
+        QEventLoop loop;
+        QObject::connect(popup, &adqt::widgets::AdPopover::visibleChanged, &loop,
+                         [&loop](bool visible) {
+                             if (visible)
+                                 loop.quit();
+                         });
+        QTimer::singleShot(750, &loop, &QEventLoop::quit);
+        loop.exec();
+    }
+    require(popup->isVisible() && popup->surfaceWidget()->isVisible(),
+            "hover opens the numeric popover");
+    return popup;
 }
 
 void materializeLazyPopover(QWidget* trigger) {
@@ -3176,8 +3879,7 @@ void requireControlsEnabled(ScreenshotToolPalette& palette, const char* const* t
         }
         require(control != nullptr, "expected toolbar control is missing");
         if (control->isEnabled() != enabled) {
-            std::cerr << message << ": " << tooltips[index] << '\n';
-            std::exit(1);
+            throw std::runtime_error(std::string(message) + ": " + tooltips[index]);
         }
     }
 }
@@ -3223,7 +3925,7 @@ void scrollingScreenshotKeepsDrawingToolsAvailable() {
             "the Select drawing shortcut must activate the selection tool and request it");
     const char* const drawingTools[] = {
         "Select elements", "Shape",  "Arrow",  "Line",      "Brush", "Text",
-        "Sequence number", "Filter", "Eraser", "Watermark",
+        "Sequence number", "Mosaic", "Eraser", "Watermark",
     };
     const char* const enabledDuringScrolling[] = {
         "Edit selection", "Text recognition", "Table recognition", "Scrolling screenshot",
@@ -3296,7 +3998,7 @@ void screenshotToolbarUsesCanonicalOrderAndSectionSeparators() {
         shortcutTooltip(QStringLiteral("Text"), {QStringLiteral("5"), QStringLiteral("T")}),
         shortcutTooltip(QStringLiteral("Sequence number"),
                         {QStringLiteral("6"), QStringLiteral("N")}),
-        shortcutTooltip(QStringLiteral("Filter"), {QStringLiteral("7"), QStringLiteral("F")}),
+        shortcutTooltip(QStringLiteral("Mosaic"), {QStringLiteral("7"), QStringLiteral("F")}),
         shortcutTooltip(QStringLiteral("Eraser"), {QStringLiteral("8"), QStringLiteral("E")}),
         shortcutTooltip(QStringLiteral("Watermark"), {QStringLiteral("9")}),
         shortcutTooltip(QStringLiteral("Table recognition"), {QStringLiteral("Ctrl+X")}),
@@ -3442,32 +4144,14 @@ void groupedDrawingOptionsShowShortcutTooltips() {
     palette.show();
     QCoreApplication::processEvents();
 
-    const QString distanceShortcut = snow_shot::shortcuts::formatShortcutListDisplayText(
-        settings.shortcuts(QStringLiteral("distance")));
-    const QString distanceTooltip =
-        distanceShortcut.isEmpty()
-            ? QStringLiteral("Distance annotation")
-            : QStringLiteral("Distance annotation (%1)").arg(distanceShortcut);
-    const QString angleShortcut = snow_shot::shortcuts::formatShortcutListDisplayText(
-        settings.shortcuts(QStringLiteral("angle")));
-    const QString angleTooltip = angleShortcut.isEmpty()
-                                     ? QStringLiteral("Angle annotation")
-                                     : QStringLiteral("Angle annotation (%1)").arg(angleShortcut);
-    const QMap<QString, QString> expectedTooltips{
-        {QStringLiteral("arrow"), QStringLiteral("Arrow (2)")},
-        {QStringLiteral("distance"), distanceTooltip},
-        {QStringLiteral("angle"), angleTooltip},
-        {QStringLiteral("line"), QStringLiteral("Line (%1)")
-                                     .arg(snow_shot::shortcuts::formatShortcutListDisplayText(
-                                         settings.shortcuts(QStringLiteral("line"))))},
-        {QStringLiteral("highlighter"), QStringLiteral("Highlight (4 / H)")},
-        {QStringLiteral("spotlight"), QStringLiteral("Spotlight (%1)")
-                                          .arg(snow_shot::shortcuts::formatShortcutListDisplayText(
-                                              settings.shortcuts(QStringLiteral("spotlight"))))},
+    const auto tooltip = [&settings](const QString& id, const QString& label) {
+        const QString shortcut =
+            snow_shot::presentation::formatShortcutListDisplayText(settings.shortcuts(id));
+        return shortcut.isEmpty() ? label : QStringLiteral("%1 (%2)").arg(label, shortcut);
     };
-    for (const char* triggerName : {"screenshotArrowLineButton", "screenshotHighlightButton"}) {
-        auto* trigger =
-            palette.findChild<adqt::widgets::AdButton*>(QString::fromLatin1(triggerName));
+    const auto checkGroup = [&palette](const QString& triggerName,
+                                       QMap<QString, QString> expectedTooltips) {
+        auto* trigger = palette.findChild<adqt::widgets::AdButton*>(triggerName);
         require(trigger != nullptr, "drawing group trigger should exist");
         materializeLazyPopover(trigger);
         auto* popover = popoverForTrigger(trigger);
@@ -3477,13 +4161,9 @@ void groupedDrawingOptionsShowShortcutTooltips() {
         require(popover->isVisible(), "drawing group hover menu should be visible");
 
         const auto buttons = popover->contentWidget()->findChildren<adqt::widgets::AdButton*>();
-        const qsizetype expectedCount =
-            QString::fromLatin1(triggerName) == QStringLiteral("screenshotArrowLineButton") ? 4 : 2;
-        require(buttons.size() == expectedCount,
-                "default drawing group should expose all configured tools");
         for (auto* button : buttons) {
             const QString expected =
-                expectedTooltips.value(button->property("screenshotToolbarItemId").toString());
+                expectedTooltips.take(button->property("screenshotToolbarItemId").toString());
             require(!expected.isEmpty() && button->toolTip() == expected,
                     "drawing option should describe its function and assigned shortcuts");
             button->click();
@@ -3506,9 +4186,28 @@ void groupedDrawingOptionsShowShortcutTooltips() {
                 require(visible, "drawing tool hover must display its description and shortcut");
             }
         }
+        require(expectedTooltips.isEmpty(), "default drawing group should expose every tool");
         popover->hide();
         QCoreApplication::processEvents();
-    }
+    };
+    checkGroup(
+        QStringLiteral("screenshotArrowLineButton"),
+        {
+            {QStringLiteral("arrow"), QStringLiteral("Arrow (2)")},
+            {QStringLiteral("bracket"),
+             tooltip(QStringLiteral("bracket"), QStringLiteral("Symbol annotation"))},
+            {QStringLiteral("distance"),
+             tooltip(QStringLiteral("distance"), QStringLiteral("Distance annotation"))},
+            {QStringLiteral("angle"),
+             tooltip(QStringLiteral("angle"), QStringLiteral("Angle annotation"))},
+            {QStringLiteral("line"), tooltip(QStringLiteral("line"), QStringLiteral("Line"))},
+        });
+    checkGroup(QStringLiteral("screenshotHighlightButton"),
+               {
+                   {QStringLiteral("highlighter"), QStringLiteral("Highlight (4 / H)")},
+                   {QStringLiteral("spotlight"),
+                    tooltip(QStringLiteral("spotlight"), QStringLiteral("Spotlight"))},
+               });
 }
 
 void groupedActionOptionsShowShortcutTooltips() {
@@ -3539,13 +4238,24 @@ void groupedActionOptionsShowShortcutTooltips() {
                      palette.rect().center());
         palette.show();
         QCoreApplication::processEvents();
-        int groupCount = 0;
+        // Each expected group contains one of these commands in both layouts.
+        QStringList expectedGroups{QStringLiteral("barcode-recognition"),
+                                   QStringLiteral("save-as-file")};
+        if (customLayout ||
+            snow_shot::app::editionActionToolAvailable(QStringLiteral("pin-window-to-screen"))) {
+            expectedGroups.append(QStringLiteral("pin-to-screen"));
+        }
         for (auto* trigger : mainActionToolbarButtons(palette)) {
             auto* popover = popoverForTrigger(trigger);
             if (popover == nullptr) {
                 continue;
             }
-            ++groupCount;
+            const auto items = trigger->property("screenshotToolbarPositionItems").toStringList();
+            const auto group =
+                std::find_if(expectedGroups.cbegin(), expectedGroups.cend(),
+                             [&items](const QString& id) { return items.contains(id); });
+            require(group != expectedGroups.cend(), "unexpected or duplicate action group");
+            expectedGroups.erase(group);
             materializeLazyPopover(trigger);
             require(popover->contentWidget() != nullptr, "action group should materialize options");
             const auto buttons = popover->contentWidget()->findChildren<adqt::widgets::AdButton*>();
@@ -3589,8 +4299,7 @@ void groupedActionOptionsShowShortcutTooltips() {
             popover->hide();
             QCoreApplication::processEvents();
         }
-        require(groupCount == (customLayout ? 3 : 2),
-                "tooltip audit should cover recognition, save, and all custom action groups");
+        require(expectedGroups.isEmpty(), "tooltip audit should cover every action group");
     }
     require(allTooltipsVisible, "grouped action tooltips must remain visible while menus are open");
 }
@@ -3615,26 +4324,25 @@ void screenshotActionTooltipsUseConfiguredShortcuts() {
         qobject_cast<adqt::widgets::AdButton*>(controlWithTooltip(palette, "Cancel screenshot"));
     auto* copy =
         qobject_cast<adqt::widgets::AdButton*>(controlWithTooltip(palette, "Copy to clipboard"));
-    const auto tooltip = [](const QString& label, const QStringList& portable) {
-        return QStringLiteral("%1 (%2)").arg(
-            label, snow_shot::shortcuts::formatShortcutListDisplayText(
-                       snow_shot::shortcuts::bindingsFromPortableText(portable)));
-    };
     require(pin != nullptr && cancel != nullptr && copy != nullptr && undo != nullptr &&
                 redo != nullptr &&
                 pin->toolTip() ==
-                    tooltip(QStringLiteral("Pin to screen"), {QStringLiteral("Ctrl+F")}) &&
+                    shortcutTooltip(QStringLiteral("Pin to screen"), {QStringLiteral("Ctrl+F")}) &&
                 cancel->toolTip() ==
-                    tooltip(QStringLiteral("Cancel screenshot"), {QStringLiteral("Esc")}) &&
-                copy->toolTip() == tooltip(QStringLiteral("Copy to clipboard"),
-                                           {QStringLiteral("Ctrl+C"), QStringLiteral("Return")}) &&
-                undo->toolTip() == tooltip(QStringLiteral("Undo"), {QStringLiteral("Ctrl+Z")}) &&
-                redo->toolTip() == tooltip(QStringLiteral("Redo"), {QStringLiteral("Ctrl+Y")}),
+                    shortcutTooltip(QStringLiteral("Cancel screenshot"), {QStringLiteral("Esc")}) &&
+                copy->toolTip() ==
+                    shortcutTooltip(QStringLiteral("Copy to clipboard"),
+                                    {QStringLiteral("Ctrl+C"), QStringLiteral("Return")}) &&
+                undo->toolTip() ==
+                    shortcutTooltip(QStringLiteral("Undo"), {QStringLiteral("Ctrl+Z")}) &&
+                redo->toolTip() ==
+                    shortcutTooltip(QStringLiteral("Redo"), {QStringLiteral("Ctrl+Y")}),
             "screenshot toolbar actions must show their configured shortcuts");
 
     pin->setToolTip(QStringLiteral("stale shortcut legend"));
     snow_shot::shortcuts::ShortcutDisplayService::instance().refresh();
-    require(pin->toolTip() == tooltip(QStringLiteral("Pin to screen"), {QStringLiteral("Ctrl+F")}),
+    require(pin->toolTip() ==
+                shortcutTooltip(QStringLiteral("Pin to screen"), {QStringLiteral("Ctrl+F")}),
             "a keyboard-layout refresh must rebuild screenshot toolbar shortcut legends");
 
     const snow_shot::storage::ScreenshotShortcutSettings shortcutSettings;
@@ -3649,9 +4357,17 @@ void screenshotActionTooltipsUseConfiguredShortcuts() {
             "pin shortcut fixture must expose the updated mapping immediately");
     QEvent languageChange(QEvent::LanguageChange);
     QCoreApplication::sendEvent(&palette, &languageChange);
-    require(pin->toolTip() == tooltip(QStringLiteral("Pin to screen"),
-                                      {QStringLiteral("Ctrl++"), QStringLiteral("Num+1")}),
+    require(pin->toolTip() == shortcutTooltip(QStringLiteral("Pin to screen"),
+                                              {QStringLiteral("Ctrl++"), QStringLiteral("Num+1")}),
             "screenshot toolbar shortcuts must survive runtime retranslation");
+    require(shortcutSettings.setShortcuts(QStringLiteral("pin_to_screen"),
+                                          {QStringLiteral("Ctrl+Shift+W")}),
+            "configure the W position for toolbar layout refresh");
+    snow_shot::shortcuts::ShortcutDisplayServiceTestAccess::switchLayouts(
+        Qt::Key_W, QStringLiteral("Z"), [&](const QString& legend) {
+            require(pin->toolTip().endsWith(legend + u')'),
+                    "the toolbar must refresh its shortcut without reopening");
+        });
     require(shortcutSettings.setAllShortcutsAtomic(originalShortcuts),
             "pin shortcut fixture must restore the original mapping");
     QCoreApplication::sendEvent(&palette, &languageChange);
@@ -3784,27 +4500,36 @@ void moveToolPresentationUsesTheOwningShortcutScope() {
     QCoreApplication::processEvents();
 }
 
-void toolbarGroupsKeepFirstButtonWhenEnabled() {
+void drawingGroupButtonsFollowActiveToolWhenEnabled() {
+    using Tool = ScreenshotToolPalette::Tool;
     using snow_shot::storage::DrawingSettings;
     using snow_shot::storage::ScreenshotToolbarLayout;
-    using snow_shot::storage::ScreenshotToolbarLayoutKind;
+    using LayoutKind = snow_shot::storage::ScreenshotToolbarLayoutKind;
     const DrawingSettings settings;
     const bool original = settings.alwaysShowFirstToolbarGroupButton();
     const auto restore = qScopeGuard(
         [&] { static_cast<void>(settings.setAlwaysShowFirstToolbarGroupButton(original)); });
-    for (const auto kind :
-         {ScreenshotToolbarLayoutKind::ActionTools, ScreenshotToolbarLayoutKind::PinnedActionTools,
-          ScreenshotToolbarLayoutKind::RecordingActionTools}) {
+    for (const auto& [kind, showMove] :
+         {std::pair{LayoutKind::ActionTools, true}, std::pair{LayoutKind::ActionTools, false},
+          std::pair{LayoutKind::PinnedActionTools, true},
+          std::pair{LayoutKind::RecordingActionTools, false}}) {
         require(settings.setAlwaysShowFirstToolbarGroupButton(false),
-                "disable fixed group buttons");
+                "disable the group button preference");
         ScreenshotToolPalette::Options options;
         options.showLineTool = true;
-        options.showRecordingControls = kind == ScreenshotToolbarLayoutKind::RecordingActionTools;
+        options.showRecordingControls = kind == LayoutKind::RecordingActionTools;
+        options.recordingDrawingMode = options.showRecordingControls;
+        options.showMoveTool = showMove;
+        options.moveToolPresentation =
+            kind == LayoutKind::PinnedActionTools
+                ? ScreenshotToolPalette::MoveToolPresentation::ResizeWindow
+                : ScreenshotToolPalette::MoveToolPresentation::EditSelection;
         options.actionToolsLayoutKind = kind;
         options.enableStyleToolbar = false;
         options.toolbarLayout = ScreenshotToolbarLayout{
-            {{QStringLiteral("free-draw"), QStringLiteral("line"), QStringLiteral("shape")}},
-            {QStringLiteral("select"), QStringLiteral("arrow")}};
+            {{QStringLiteral("free-draw"), QStringLiteral("line"), QStringLiteral("shape")},
+             {QStringLiteral("arrow")}},
+            {}};
         ScreenshotToolPalette palette(options);
         palette.show();
         QCoreApplication::processEvents();
@@ -3812,43 +4537,69 @@ void toolbarGroupsKeepFirstButtonWhenEnabled() {
         require(trigger != nullptr && trigger->accessibleName() == QStringLiteral("Shape"),
                 "the first available popup option must be the initial group button");
         const auto shapeIcon = adqt::icons::describeIcon(trigger->iconRef()).key;
-        require(palette.activateToolShortcut(ScreenshotToolPalette::Tool::Line) &&
-                    trigger->accessibleName() == QStringLiteral("Line"),
-                "default-off groups must continue showing the last used tool");
+        const auto shapeTooltip = trigger->toolTip();
+        require(palette.activateDrawingShortcut(QStringLiteral("line")),
+                "the line shortcut must activate the grouped tool");
+        const auto lineIcon = adqt::icons::describeIcon(trigger->iconRef()).key;
+        const auto lineTooltip = trigger->toolTip();
+        require(lineIcon != shapeIcon && tooltipMatches(lineTooltip, QStringLiteral("Line")),
+                "the shortcut must update the group icon and tooltip");
         require(settings.setAlwaysShowFirstToolbarGroupButton(true) &&
-                    trigger->accessibleName() == QStringLiteral("Shape") &&
-                    trigger->toolTip() == QStringLiteral("Shape (1)") &&
-                    adqt::icons::describeIcon(trigger->iconRef()).key == shapeIcon &&
-                    palette.activeTool() == ScreenshotToolPalette::Tool::Line,
-                "enabling the preference must immediately restore the first icon and tooltip");
+                    trigger->toolTip() == lineTooltip &&
+                    adqt::icons::describeIcon(trigger->iconRef()).key == lineIcon &&
+                    palette.activeTool() == Tool::Line,
+                "enabling the preference must show the active tool immediately");
         trigger->click();
-        require(palette.activeTool() == ScreenshotToolPalette::Tool::Shape,
-                "clicking the fixed group button must activate its displayed tool");
+        require(options.recordingDrawingMode
+                    ? !palette.activeTool().has_value() && palette.recordingExportSettingsVisible()
+                    : palette.activeTool() == (showMove ? Tool::Move : Tool::Select),
+                "clicking the active group button must return to its toolbar's default");
+        require(trigger->toolTip() == shapeTooltip &&
+                    adqt::icons::describeIcon(trigger->iconRef()).key == shapeIcon,
+                "exiting the active tool must immediately restore the first icon and tooltip");
         trigger->click();
-        require(palette.activeTool() == ScreenshotToolPalette::Tool::Select,
-                "clicking the active first tool must still toggle back to selection");
+        require(palette.activeTool() == Tool::Shape,
+                "clicking an inactive group button must activate its default item");
         materializeLazyPopover(trigger);
         auto* line = popoverButtonWithTooltip(popoverForTrigger(trigger), "Line");
-        require(line != nullptr, "the fixed group must still expose its other tools");
+        require(line != nullptr && line->toolTip() == lineTooltip &&
+                    adqt::icons::describeIcon(line->iconRef()).key == lineIcon,
+                "the popup must expose the same appearance for Line");
         line->click();
-        require(palette.activeTool() == ScreenshotToolPalette::Tool::Line &&
-                    trigger->property("screenshotToolbarItemId").toString() ==
-                        QStringLiteral("shape"),
-                "selecting a popup option must activate it without replacing the first button");
+        require(palette.activeTool() == Tool::Line && trigger->toolTip() == lineTooltip &&
+                    adqt::icons::describeIcon(trigger->iconRef()).key == lineIcon,
+                "the group button must display the active popover selection");
         palette.refreshShortcutTooltips();
-        require(trigger->accessibleName() == QStringLiteral("Shape"),
-                "tooltip refreshes must preserve the first group button");
+        require(trigger->toolTip() == lineTooltip,
+                "tooltip refreshes must preserve the active group item");
+        require(palette.activateDrawingShortcut(QStringLiteral("arrow")) &&
+                    trigger->toolTip() == shapeTooltip &&
+                    adqt::icons::describeIcon(trigger->iconRef()).key == shapeIcon,
+                "switching outside the group must immediately restore its default item");
         require(settings.setAlwaysShowFirstToolbarGroupButton(false) &&
-                    trigger->accessibleName() == QStringLiteral("Line"),
+                    trigger->toolTip() == lineTooltip,
                 "disabling the preference must restore the remembered group entry");
-        require(settings.setAlwaysShowFirstToolbarGroupButton(true),
-                "re-enable fixed group buttons");
-        palette.setToolbarLayout(
-            ScreenshotToolbarLayout{{{QStringLiteral("shape"), QStringLiteral("line")}},
-                                    {QStringLiteral("select"), QStringLiteral("arrow")}});
-        require(mainDrawingToolbarButtons(palette).value(0)->accessibleName() ==
-                    QStringLiteral("Line"),
-                "fixed groups must follow the first popup option after a layout reorder");
+        require(settings.setAlwaysShowFirstToolbarGroupButton(true) &&
+                    trigger->toolTip() == shapeTooltip &&
+                    palette.activateDrawingShortcut(QStringLiteral("line")) &&
+                    trigger->toolTip() == lineTooltip,
+                "with the preference enabled, a shortcut must update the group button");
+        palette.setToolbarLayout(ScreenshotToolbarLayout{
+            {{QStringLiteral("shape"), QStringLiteral("line"), QStringLiteral("arrow")}}, {}});
+        auto* reordered = mainDrawingToolbarButtons(palette).value(0);
+        require(reordered != nullptr && reordered->toolTip() == lineTooltip,
+                "a rebuilt group must show its current tool");
+        require(reordered->property("screenshotToolbarPositionItems").toStringList() ==
+                    QStringList{QStringLiteral("shape"), QStringLiteral("line"),
+                                QStringLiteral("arrow")},
+                "the reordered group must contain Shape, Line, and Arrow");
+        palette.clearActiveTool();
+        require(!palette.activeTool().has_value(), "clearing the active drawing tool must exit it");
+        require(reordered->accessibleName() == QStringLiteral("Arrow"),
+                qPrintable(QStringLiteral("clearing the tool must show Arrow in the reordered "
+                                          "group, got %1 (%2)")
+                               .arg(reordered->accessibleName(),
+                                    reordered->property("screenshotToolbarItemId").toString())));
         ScreenshotToolPalette recreated(options);
         require(mainDrawingToolbarButtons(recreated).value(0)->accessibleName() ==
                     QStringLiteral("Shape"),
@@ -3856,7 +4607,8 @@ void toolbarGroupsKeepFirstButtonWhenEnabled() {
     }
 }
 
-void actionGroupsKeepFirstButtonWhenEnabled() {
+void actionGroupButtonsFollowActiveToolWhenEnabled() {
+    using Tool = ScreenshotToolPalette::Tool;
     using snow_shot::storage::DrawingSettings;
     using snow_shot::storage::ScreenshotToolbarLayout;
     using snow_shot::storage::ScreenshotToolbarLayoutKind;
@@ -3895,40 +4647,56 @@ void actionGroupsKeepFirstButtonWhenEnabled() {
         auto* recognition = triggerFor(QStringLiteral("table-recognition"));
         auto* text = triggerFor(QStringLiteral("text-recognition"));
         require(recognition != nullptr && text != nullptr, "action group triggers must exist");
-        require(palette.activateToolShortcut(ScreenshotToolPalette::Tool::Qr) &&
+        const auto tableIcon = adqt::icons::describeIcon(recognition->iconRef()).key;
+        const auto tableTooltip = recognition->toolTip();
+        const auto ocrTooltip = text->toolTip();
+        require(palette.activateToolShortcut(Tool::Qr) &&
                     recognition->accessibleName() == QStringLiteral("Barcode recognition"),
                 "default-off recognition groups must show the selected mode");
+        const auto barcodeIcon = adqt::icons::describeIcon(recognition->iconRef()).key;
+        const auto barcodeTooltip = recognition->toolTip();
         require(settings.setAlwaysShowFirstToolbarGroupButton(true) &&
-                    recognition->accessibleName() == QStringLiteral("Table recognition"),
-                "both native and pinned recognition groups must immediately show the first option");
+                    recognition->toolTip() == barcodeTooltip && barcodeIcon != tableIcon &&
+                    adqt::icons::describeIcon(recognition->iconRef()).key == barcodeIcon,
+                "native and pinned group buttons must show the active recognition tool");
+        palette.setRecognitionProgress({.qr = true});
         recognition->click();
-        require(palette.activeTool() == ScreenshotToolPalette::Tool::Table,
-                "the fixed recognition trigger must activate Table after Barcode was selected");
-        materializeLazyPopover(recognition);
-        auto* barcode =
-            popoverButtonWithTooltip(popoverForTrigger(recognition), "Barcode recognition");
-        require(barcode != nullptr, "recognition groups must retain their barcode option");
-        barcode->click();
-        require(palette.activeTool() == ScreenshotToolPalette::Tool::Qr &&
-                    recognition->accessibleName() == QStringLiteral("Table recognition"),
-                "using Barcode must not replace the fixed Table button");
+        require(recognition->busy() && palette.activeTool() == Tool::Qr,
+                "a busy recognition button must keep the active tool selected");
+        palette.setRecognitionProgress({});
+        recognition->click();
+        require(palette.activeTool() == Tool::Select && recognition->toolTip() == tableTooltip &&
+                    adqt::icons::describeIcon(recognition->iconRef()).key == tableIcon,
+                "clicking the active recognition tool must exit and restore the default item");
         palette.setTableEnabled(false);
         require(recognition->isEnabled(),
                 "a disabled first action must leave enabled popup alternatives reachable");
         recognition->click();
-        require(palette.activeTool() == ScreenshotToolPalette::Tool::Qr,
-                "the fixed group button must not dispatch its disabled first action");
+        require(palette.activeTool() == Tool::Select,
+                "the group button must respect the disabled default action");
         palette.setTableEnabled(true);
-        require(palette.activateToolShortcut(ScreenshotToolPalette::Tool::TextTranslation) &&
+        materializeLazyPopover(recognition);
+        auto* barcode =
+            popoverButtonWithTooltip(popoverForTrigger(recognition), "Barcode recognition");
+        require(barcode != nullptr, "recognition groups must expose their barcode option");
+        barcode->click();
+        require(palette.activeTool() == Tool::Qr && recognition->toolTip() == barcodeTooltip &&
+                    adqt::icons::describeIcon(recognition->iconRef()).key == barcodeIcon,
+                "the recognition button must display the active popup selection");
+        require(palette.activateToolShortcut(Tool::TextTranslation) &&
+                    recognition->toolTip() == tableTooltip &&
                     text->property("screenshotToolbarItemId").toString() ==
-                        QStringLiteral("text-recognition"),
-                "arbitrary action groups must retain the first option after shortcut activation");
+                        QStringLiteral("text-translation"),
+                "a shortcut must update the destination group and reset the previous group");
+        palette.setRecognitionProgress({.ocr = true});
         text->click();
-        require(palette.activeTool() == ScreenshotToolPalette::Tool::Ocr,
-                "fixed arbitrary action groups must dispatch their displayed tool");
-        require(palette.activateToolShortcut(ScreenshotToolPalette::Tool::TextTranslation),
-                "the translation option must remain usable");
-        palette.setQrBusy(true);
+        require(text->busy() && palette.activeTool() == Tool::TextTranslation,
+                "a busy translation group button must keep the active tool selected");
+        palette.setRecognitionProgress({});
+        text->click();
+        require(palette.activeTool() == Tool::Select && text->toolTip() == ocrTooltip,
+                "clicking the active translation tool must exit and restore the OCR tooltip");
+        palette.setRecognitionProgress({.qr = true});
         require(!recognition->busy() &&
                     recognition->accessibleName() == QStringLiteral("Table recognition"),
                 "busy state must belong to the displayed first action");
@@ -4251,6 +5019,13 @@ void arrowAndLineUseConfiguredPopoverGroup() {
             "clicking the active replaced group trigger should return to selection");
 }
 
+// Keep fixtures for the retained two-tool legacy group independent of the new default.
+void hideDocumentForLegacyTableQrFixture(ScreenshotToolPalette::Options& options) {
+    options.actionToolsLayout = snow_shot::presentation::toolbar_layout::moveItemToHidden(
+        options.actionToolsLayout.value_or(snow_shot::storage::ScreenshotToolbarLayout{}),
+        options.actionToolsLayoutKind, QStringLiteral("document-recognition"), 0);
+}
+
 void tableBusyStatePreservesSiblingGroupPopovers(bool recoverFromMove = false) {
     ScreenshotToolPalette::Options options;
     options.showShapeTool = false;
@@ -4264,6 +5039,7 @@ void tableBusyStatePreservesSiblingGroupPopovers(bool recoverFromMove = false) {
         {{QStringLiteral("table-recognition"), QStringLiteral("barcode-recognition")},
          {QStringLiteral("text-recognition"), QStringLiteral("text-translation")}},
         {}};
+    hideDocumentForLegacyTableQrFixture(options);
     ScreenshotToolPalette palette(options);
     palette.resize(palette.contentSizeHint());
     palette.move(QApplication::primaryScreen()->availableGeometry().center() -
@@ -4323,7 +5099,7 @@ void tableBusyStatePreservesSiblingGroupPopovers(bool recoverFromMove = false) {
         popup->hide();
     };
     QObject::connect(&palette, &ScreenshotToolPalette::tableRequested, &palette,
-                     [&]() { palette.setTableBusy(true); });
+                     [&]() { palette.setRecognitionProgress({.table = true}); });
     verifyPopup(actionPopup);
     verifyPopup(tablePopup);
     materializeLazyPopover(table);
@@ -4334,7 +5110,7 @@ void tableBusyStatePreservesSiblingGroupPopovers(bool recoverFromMove = false) {
     verifyPopup(drawingPopup);
     verifyPopup(tablePopup);
     verifyPopup(actionPopup);
-    palette.setTableBusy(false);
+    palette.setRecognitionProgress({});
     verifyPopup(tablePopup);
     verifyPopup(drawingPopup);
     palette.clearActiveTool();
@@ -4519,6 +5295,7 @@ void mainToolbarGroupPopoversRecreateTheirOptions() {
     actionOptions.enableStyleToolbar = false;
     actionOptions.actionToolsLayout = snow_shot::storage::ScreenshotToolbarLayout{
         {{QStringLiteral("barcode-recognition"), QStringLiteral("table-recognition")}}, {}};
+    hideDocumentForLegacyTableQrFixture(actionOptions);
     ScreenshotToolPalette actionPalette(actionOptions);
     actionPalette.show();
     QCoreApplication::processEvents();
@@ -4547,7 +5324,7 @@ void mainToolbarGroupPopoversRecreateTheirOptions() {
     require(firstActionContent.isNull() && firstTable.isNull() && firstQr.isNull(),
             "action option widgets must be destroyed after deferred events");
 
-    actionPalette.setTableBusy(true);
+    actionPalette.setRecognitionProgress({.table = true});
     actionPalette.setQrEnabled(false);
     actionPopover->show();
     QCoreApplication::processEvents();
@@ -4558,6 +5335,82 @@ void mainToolbarGroupPopoversRecreateTheirOptions() {
     require(recreatedTable != nullptr && recreatedTable->busy() && recreatedQr != nullptr &&
                 !recreatedQr->isEnabled(),
             "recreated action options must replay busy and enabled state changed while closed");
+}
+
+void mainToolbarGroupPopoversFollowToolbarSize() {
+    ScreenshotToolPalette::Options options;
+    options.showShapeTool = false;
+    options.showLineTool = true;
+    options.showTableTool = true;
+    options.showQrTool = true;
+    options.showOcrTool = options.showTextTranslationTool = true;
+    options.enableStyleToolbar = false;
+    options.toolbarLayout = snow_shot::storage::ScreenshotToolbarLayout{
+        {{QStringLiteral("arrow"), QStringLiteral("line")}}, {}};
+    options.actionToolsLayout = snow_shot::storage::ScreenshotToolbarLayout{
+        {{QStringLiteral("table-recognition"), QStringLiteral("barcode-recognition")},
+         {QStringLiteral("text-recognition"), QStringLiteral("text-translation")}},
+        {}};
+    hideDocumentForLegacyTableQrFixture(options);
+    ScreenshotToolPalette palette(options);
+    palette.resize(palette.contentSizeHint());
+    palette.show();
+    QCoreApplication::processEvents();
+
+    const auto requirePopupMetrics = [](adqt::widgets::AdPopover* popover, qreal scale) {
+        auto* content = popover->contentWidget();
+        require(popover->isVisible() && content && content->layout(),
+                "the group popover must have visible content");
+        const int padding = qRound(12 * scale);
+        require(popover->contentMargins() == QMargins(padding, padding, padding, padding) &&
+                    content->layout()->spacing() == qRound(8 * scale),
+                "group popover padding and spacing must follow the toolbar size");
+        const auto buttons = content->findChildren<adqt::widgets::AdButton*>();
+        require(buttons.size() == 2, "the group popover must contain both tool options");
+        const int buttonSize = qRound(32 * scale);
+        const int iconSize = qRound(24 * scale);
+        for (const auto* button : buttons) {
+            require(button->size() == QSize(buttonSize, buttonSize) &&
+                        button->iconSize() == QSize(iconSize, iconSize),
+                    "group popover buttons and icons must follow the toolbar size");
+        }
+    };
+    using adqt::widgets::AdControlScaleContext;
+    constexpr qreal smallScale = 0.8;
+    for (const auto& name :
+         {QStringLiteral("screenshotArrowLineButton"), QStringLiteral("screenshotTableQrButton"),
+          QStringLiteral("screenshotActionToolGroupButton1")}) {
+        auto* trigger = palette.findChild<adqt::widgets::AdButton*>(name);
+        auto* popover = showPopoverForTrigger(trigger);
+        requirePopupMetrics(popover, 1.0);
+        const QPointer<QWidget> normalContent = popover->contentWidget();
+        const QSize normalPopupSize = normalContent->window()->size();
+
+        require(palette.setScaleContext(
+                    AdControlScaleContext::fromDprsAndContentScale(1.0, 1.0, smallScale)),
+                "the toolbar must accept Small while a group popover is open");
+        requirePopupMetrics(popover, smallScale);
+        const QSize smallPopupSize = popover->contentWidget()->window()->size();
+        require(popover->contentWidget() == normalContent &&
+                    smallPopupSize.width() < normalPopupSize.width() &&
+                    smallPopupSize.height() < normalPopupSize.height(),
+                "the open popup surface must shrink in place");
+
+        popover->hide();
+        require(!popover->contentWidget(), "the group popover must release its content on hide");
+        showPopoverForTrigger(trigger);
+        requirePopupMetrics(popover, smallScale);
+
+        require(palette.setScaleContext(
+                    AdControlScaleContext::fromDprsAndContentScale(1.25, 1.0, smallScale)) &&
+                    qFuzzyCompare(palette.physicalScale(), 1.0),
+                "a DPI change must restore the toolbar's original logical scale");
+        requirePopupMetrics(popover, smallScale);
+        require(palette.setScaleContext(AdControlScaleContext::fromDprs(1.0, 1.0)),
+                "Normal must apply even when the toolbar's logical scale stays at 1.0");
+        requirePopupMetrics(popover, 1.0);
+        popover->hide();
+    }
 }
 
 void styleToolbarPopoversMaterializeWithTheirOwners() {
@@ -4780,6 +5633,7 @@ void tableQrPopoverSharesOneEntryAndRemembersTheSelectedMode() {
     options.actionToolsLayout = snow_shot::storage::ScreenshotToolbarLayout{
         {{QStringLiteral("barcode-recognition"), QStringLiteral("table-recognition")}}, {}};
 
+    hideDocumentForLegacyTableQrFixture(options);
     ScreenshotToolPalette palette(options);
     palette.contentSizeHint();
     const QList<adqt::widgets::AdButton*> mainButtons = mainToolbarButtons(palette);
@@ -4828,10 +5682,7 @@ void tableQrPopoverSharesOneEntryAndRemembersTheSelectedMode() {
     require(qrRequests == 1 && tableRequests == 1 &&
                 palette.activeToolForTests() == ScreenshotToolPalette::Tool::Qr &&
                 trigger->accessibleName() == QStringLiteral("Barcode recognition") &&
-                adqt::icons::describeIcon(trigger->iconRef()).key.name ==
-                    adqt::icons::describeIcon(
-                        snow_shot::presentation::icons::custom::outlined::ScanQrcode())
-                        .key.name,
+                trigger->iconRef() == adqt::icons::antd::outlined::Qrcode(),
             "choosing QR recognition should replace and activate the shared trigger");
     trigger->click();
     require(qrRequests == 1 && tableRequests == 1 &&
@@ -4844,16 +5695,16 @@ void tableQrPopoverSharesOneEntryAndRemembersTheSelectedMode() {
     require(tableOption != nullptr && qrOption != nullptr,
             "reopening the recognition popover should recreate both options");
 
-    palette.setQrBusy(true);
+    palette.setRecognitionProgress({.qr = true});
     require(trigger->busy() && qrOption->busy() && !tableOption->busy(),
             "QR loading should be visible on the shared trigger and QR option only");
-    palette.setTableBusy(true);
+    palette.setRecognitionProgress({.table = true, .qr = true});
     require(trigger->busy() && qrOption->busy() && tableOption->busy(),
             "concurrent recognition should preserve each option's independent busy state");
-    palette.setQrBusy(false);
+    palette.setRecognitionProgress({.table = true});
     require(!trigger->busy() && tableOption->busy(),
             "an inactive recognition option must not make the selected entry busy");
-    palette.setTableBusy(false);
+    palette.setRecognitionProgress({});
 
     palette.setQrEnabled(false);
     require(!qrOption->isEnabled() && tableOption->isEnabled() && trigger->isEnabled(),
@@ -4889,6 +5740,7 @@ void drawingGroupClicksActivateOnceAfterPointerReentry() {
         options.showShapeTool = groups.at(index).contains(QStringLiteral("shape"));
         options.showArrowTool = groups.at(index).contains(QStringLiteral("arrow"));
         options.showDistanceTool = groups.at(index).contains(QStringLiteral("distance"));
+        options.showBracketTool = groups.at(index).contains(QStringLiteral("bracket"));
         options.showAngleTool = groups.at(index).contains(QStringLiteral("angle"));
         options.showLineTool = groups.at(index).contains(QStringLiteral("line"));
         options.showBrushTool = groups.at(index).contains(QStringLiteral("free-draw"));
@@ -4936,6 +5788,7 @@ void tableRecognitionClickActivatesOnceAfterPointerReentry() {
     options.showTableTool = true;
     options.showQrTool = true;
     options.enableStyleToolbar = false;
+    hideDocumentForLegacyTableQrFixture(options);
     ScreenshotToolPalette palette(options);
     palette.show();
     QCoreApplication::processEvents();
@@ -5121,19 +5974,25 @@ void actionStacksKeepEnabledAlternativesReachable() {
     record = popoverButtonWithTooltip(popover, "Record screen");
     require(ocr != nullptr && record != nullptr,
             "reopening the mixed action stack should recreate its options");
-    palette.setOcrBusy(true);
+    palette.setRecognitionProgress({.ocr = true});
     require(!trigger->busy() && ocr->busy() && !record->busy(),
             "only the selected action may contribute the trigger's busy state");
 }
 
 void sharedToolbarLayoutModelOperationsAreDeterministic() {
     using snow_shot::presentation::toolbar_layout::defaultOrder;
+    using snow_shot::presentation::toolbar_layout::Icon;
+    using snow_shot::presentation::toolbar_layout::icon;
     using snow_shot::presentation::toolbar_layout::moveItemToHidden;
     using snow_shot::presentation::toolbar_layout::moveItemToPosition;
     using snow_shot::presentation::toolbar_layout::normalizedLayout;
     using snow_shot::presentation::toolbar_layout::stackItemInPosition;
     using snow_shot::storage::ScreenshotToolbarLayout;
     using snow_shot::storage::ScreenshotToolbarLayoutKind;
+
+    require(icon(Icon::TextTranslation) == adqt::icons::antd::outlined::Translation() &&
+                icon(Icon::BarcodeRecognition) == adqt::icons::antd::outlined::Qrcode(),
+            "toolbar layouts should use the Ant Design translation and QR glyphs");
 
     const auto exercise = [&](ScreenshotToolbarLayoutKind kind, const QString& first,
                               const QString& second, const QString& third) {
@@ -5170,6 +6029,15 @@ void sharedToolbarLayoutModelOperationsAreDeterministic() {
              QStringLiteral("arrow"), QStringLiteral("free-draw"));
     exercise(ScreenshotToolbarLayoutKind::PinnedActionTools, QStringLiteral("barcode-recognition"),
              QStringLiteral("table-recognition"), QStringLiteral("text-translation"));
+    exercise(ScreenshotToolbarLayoutKind::ImageEditingActionTools, QStringLiteral("crop-rows"),
+             QStringLiteral("pin-to-screen"), QStringLiteral("expand-columns"));
+    for (const auto kind : {ScreenshotToolbarLayoutKind::ActionTools,
+                            ScreenshotToolbarLayoutKind::PinnedActionTools}) {
+        const auto ids = defaultOrder(kind);
+        for (const auto& strip : snow_shot::presentation::toolbar_layout::imageEditingStripTools)
+            require(!ids.contains(QLatin1String(strip.id)),
+                    "crop and expansion tools must be exclusive to image editing");
+    }
     exercise(ScreenshotToolbarLayoutKind::ActionTools, QStringLiteral("barcode-recognition"),
              QStringLiteral("table-recognition"), QStringLiteral("record-screen"));
 
@@ -5725,19 +6593,26 @@ void pinnedActionLayoutUsesGenericStacks() {
     options.showTableTool = options.showQrTool = options.showOcrTool = true;
     options.showTextTranslationTool = options.showImageConversionTools = true;
     options.showSaveButton = options.saveButtonWithResultActions = true;
+    options.showImageEditingAction = true;
+    options.showAirDropButton = true;
     options.actions = ScreenshotToolPalette::CopyAction | ScreenshotToolPalette::ConfirmAction;
     options.actionToolsLayoutKind = kind;
     const ScreenshotToolbarLayout previous{
         {{barcode, table}, {markdown}, {html}, {ocr}, {translation}}, {}};
-    ScreenshotToolbarLayout expected{{{barcode, table},
+    ScreenshotToolbarLayout expected{{{barcode, QStringLiteral("document-recognition"), table},
                                       {markdown, QStringLiteral("latex-recognition")},
                                       {html},
                                       {ocr},
                                       {translation}},
                                      {}};
     expected.positions.append({QStringLiteral("separator")});
-    expected.positions.append({QStringLiteral("upload-to-cloud"), QStringLiteral("print"),
-                               QStringLiteral("quick-save"), QStringLiteral("save-as-file")});
+    QStringList saveStack{QStringLiteral("image-editing"), QStringLiteral("upload-to-cloud"),
+                          QStringLiteral("print"), QStringLiteral("quick-save"),
+                          QStringLiteral("save-as-file")};
+#ifdef Q_OS_MACOS
+    saveStack.insert(2, QStringLiteral("airdrop"));
+#endif
+    expected.positions.append(saveStack);
     expected.positions.append({QStringLiteral("copy")});
     expected.positions.append({QStringLiteral("confirm-separator")});
     expected.positions.append({QStringLiteral("confirm")});
@@ -5749,7 +6624,7 @@ void pinnedActionLayoutUsesGenericStacks() {
     };
     options.actionToolsLayout = previous;
     require(layout::normalizedLayout(previous, kind) == expected,
-            "pinned migration adds LaTeX beside Markdown without rearranging other positions");
+            "pinned migration inserts Document and LaTeX beside their related tools");
     ScreenshotToolPalette palette(options);
     palette.show();
     QCoreApplication::processEvents();
@@ -5795,13 +6670,13 @@ void pinnedActionLayoutUsesGenericStacks() {
             "activating a stacked tool must select its entry through the generic group logic");
     palette.setTableEnabled(false);
     palette.setQrEnabled(true);
-    palette.setQrBusy(true);
+    palette.setRecognitionProgress({.qr = true});
     require(trigger->isEnabled() &&
                 trigger->property("screenshotToolbarItemId").toString() == barcode &&
                 positions() == buttonPositions(expected),
             "recognition state changes must preserve stack membership and entry");
     palette.setTableEnabled(true);
-    palette.setQrBusy(false);
+    palette.setRecognitionProgress({});
     const ScreenshotToolbarLayout mixed{{{translation, table}, {barcode}}, {ocr, markdown, html}};
     palette.setActionToolsLayout(mixed);
     require(positions() == buttonPositions(layout::normalizedLayout(mixed, kind)),
@@ -6118,9 +6993,10 @@ void quickSaveStacksAndLayoutMigration() {
     const QString print = QStringLiteral("print");
     const QString quick = QStringLiteral("quick-save");
     const QString save = QStringLiteral("save-as-file");
-    QStringList storedSaveStack{cloud, print, quick, save};
+    const QString edit = QStringLiteral("image-editing");
+    QStringList storedSaveStack{edit, cloud, print, quick, save};
 #ifdef Q_OS_MACOS
-    storedSaveStack.insert(1, QStringLiteral("airdrop"));
+    storedSaveStack.insert(2, QStringLiteral("airdrop"));
 #endif
     const auto positionFor = [](const ScreenshotToolbarLayout& layout,
                                 const QString& item) -> qsizetype {
@@ -6135,8 +7011,10 @@ void quickSaveStacksAndLayoutMigration() {
         return positionFor(layout, save);
     };
     auto legacy = normalizedLayout(ScreenshotToolbarLayout{}, kind);
-    for (auto& position : legacy.positions)
+    for (auto& position : legacy.positions) {
         position.removeAll(quick);
+        position.removeAll(edit);
+    }
     const auto upgraded = normalizedLayout(legacy, kind);
     require(upgraded.positions.at(savePosition(upgraded)) == storedSaveStack &&
                 normalizedLayout(upgraded, kind) == upgraded,
@@ -6145,14 +7023,16 @@ void quickSaveStacksAndLayoutMigration() {
     custom.positions.removeAt(positionFor(custom, QStringLiteral("record-screen")));
     custom.positions[savePosition(custom)].prepend(QStringLiteral("record-screen"));
     const auto customUpgraded = normalizedLayout(custom, kind);
-    require(customUpgraded.positions.at(savePosition(customUpgraded)) ==
-                (QStringList{QStringLiteral("record-screen")} + storedSaveStack),
-            "custom save placements must gain Quick save immediately above Save");
+    auto expectedCustomStack = storedSaveStack;
+    expectedCustomStack.insert(1, QStringLiteral("record-screen"));
+    require(customUpgraded.positions.at(savePosition(customUpgraded)) == expectedCustomStack,
+            "legacy save actions join the user's custom stack in popover order");
     legacy.positions.removeAt(savePosition(legacy));
     legacy.hidden = {save};
     const auto hidden = normalizedLayout(legacy, kind);
-    require(hidden.hidden.contains(save) && hidden.hidden.contains(quick),
-            "hiding Save in a legacy layout must also hide the new Quick save action");
+    require(hidden.hidden.contains(save) && hidden.hidden.contains(quick) &&
+                hidden.hidden.contains(edit),
+            "hiding Save in a legacy layout hides the new save actions");
     auto explicitLayout = upgraded;
     explicitLayout.positions[savePosition(explicitLayout)].removeAll(quick);
     explicitLayout.hidden = {quick};
@@ -6162,31 +7042,89 @@ void quickSaveStacksAndLayoutMigration() {
     explicitLayout.positions.prepend({quick});
     require(normalizedLayout(explicitLayout, kind) == explicitLayout,
             "an explicitly moved Quick save must keep its placement");
+    const snow_shot::storage::ScreenshotShortcutSettings screenshotShortcuts;
+    const snow_shot::storage::PinToScreenShortcutSettings pinShortcuts;
+    const QString editShortcut = QStringLiteral("image_editing");
+    const auto previousScreenshotShortcut = screenshotShortcuts.shortcuts(editShortcut);
+    const auto previousPinShortcut = pinShortcuts.shortcuts(editShortcut);
+    const auto restoreShortcuts = qScopeGuard([&] {
+        screenshotShortcuts.setShortcuts(editShortcut, previousScreenshotShortcut);
+        pinShortcuts.setShortcuts(editShortcut, previousPinShortcut);
+    });
+    require(screenshotShortcuts.setShortcuts(editShortcut, {QStringLiteral("F9")}) &&
+                pinShortcuts.setShortcuts(editShortcut, {QStringLiteral("F10")}),
+            "configure distinct screenshot and pinned Image editing bindings");
     for (const bool pinned : {false, true}) {
+        const auto layoutKind = pinned ? ScreenshotToolbarLayoutKind::PinnedActionTools : kind;
+        const auto defaults = normalizedLayout({}, layoutKind);
+        const snow_shot::storage::ScreenshotToolbarSettings settings;
+        const auto previous = settings.layout(layoutKind);
+        const auto restoreLayout = qScopeGuard([&] { settings.setLayout(layoutKind, previous); });
+        auto customLayout = defaults;
+        auto saveStack = customLayout.positions.takeAt(savePosition(customLayout));
+        saveStack.removeAll(edit);
+        saveStack.swapItemsAt(0, 1);
+        customLayout.positions.prepend(saveStack);
+        auto expected = customLayout;
+        expected.positions.first().prepend(edit);
+        require(normalizedLayout(customLayout, layoutKind) == expected &&
+                    settings.setLayout(layoutKind, customLayout) &&
+                    settings.layout(layoutKind) == expected &&
+                    normalizedLayout(expected, layoutKind) == expected,
+                "both normalizers add Image editing to a moved save stack without reordering it");
+        customLayout.positions.first().removeAll(save);
+        customLayout.hidden.append(save);
+        require(settings.setLayout(layoutKind, customLayout) &&
+                    settings.layout(layoutKind) == normalizedLayout(customLayout, layoutKind) &&
+                    settings.layout(layoutKind).hidden.contains(edit),
+                "legacy layouts with hidden Save as file must hide Image editing");
+        customLayout.positions.append({edit});
+        require(settings.setLayout(layoutKind, customLayout) &&
+                    settings.layout(layoutKind) == customLayout &&
+                    normalizedLayout(customLayout, layoutKind) == customLayout,
+                "both normalizers honor explicit Image editing placements");
+
         ScreenshotToolPalette::Options options;
         options.showSaveButton = true;
+        options.showImageEditingAction = true;
+        options.showAirDropButton = true;
         options.saveButtonWithResultActions = pinned;
         options.actions = ScreenshotToolPalette::CopyAction | ScreenshotToolPalette::ConfirmAction;
-        options.actionToolsLayout = upgraded;
+        options.actionToolsLayoutKind = layoutKind;
+        options.actionToolsLayout = defaults;
         ScreenshotToolPalette palette(options);
         palette.show();
         QCoreApplication::processEvents();
         adqt::widgets::AdButton* trigger = nullptr;
         for (auto* button : mainToolbarButtons(palette)) {
             if (button->property("screenshotToolbarPositionItems").toStringList() ==
-                QStringList{cloud, print, quick, save})
+                storedSaveStack)
                 trigger = button;
         }
         require(trigger && trigger->accessibleName() == QStringLiteral("Save as file"),
                 "both toolbars must initially show Save as the save-stack trigger");
         int saves = 0;
         int quickSaves = 0;
+        int edits = 0;
         QObject::connect(&palette, &ScreenshotToolPalette::saveRequested, [&] { ++saves; });
         QObject::connect(&palette, &ScreenshotToolPalette::quickSaveRequested,
                          [&] { ++quickSaves; });
+        QObject::connect(&palette, &ScreenshotToolPalette::imageEditingRequested, [&] { ++edits; });
         trigger->click();
         materializeLazyPopover(trigger);
         auto* popover = popoverForTrigger(trigger);
+        auto* editOption = popover->contentWidget()->findChild<adqt::widgets::AdButton*>(
+            QStringLiteral("screenshotActionToolGroupOption-image-editing"));
+        require(editOption &&
+                    popover->contentWidget()->findChildren<adqt::widgets::AdButton*>().last() ==
+                        editOption &&
+                    editOption->toolTip().contains(pinned ? QStringLiteral("F10")
+                                                          : QStringLiteral("F9")),
+                "Image editing is the rightmost option and displays the host-specific shortcut");
+        editOption->click();
+        require(edits == 1 && trigger->accessibleName() == QStringLiteral("Save as file"),
+                "Image editing dispatches once and keeps the main Save as file button");
+        materializeLazyPopover(trigger);
         auto* quickOption = popoverButtonWithTooltip(popover, "Quick save");
         auto* saveOption = popoverButtonWithTooltip(popover, "Save as file");
         require(quickOption && saveOption, "both save actions must be reachable in the popover");
@@ -6266,6 +7204,7 @@ void configurableScreenshotActionLayoutSupportsStacksHidingAndRuntimeReplacement
                 mixedTrigger->property("screenshotToolbarPositionItems").toStringList() ==
                     QStringList{QStringLiteral("upload-to-cloud"), QStringLiteral("record-screen"),
                                 QStringLiteral("quick-save"), QStringLiteral("save-as-file"),
+                                QStringLiteral("document-recognition"),
                                 QStringLiteral("table-recognition")} &&
                 textTrigger->accessibleName() == QStringLiteral("Text recognition") &&
                 palette
@@ -6339,10 +7278,12 @@ void configurableScreenshotActionLayoutSupportsStacksHidingAndRuntimeReplacement
     translationOption = popoverButtonWithTooltip(textPopover, "Text translation");
     require(recognitionOption != nullptr && translationOption != nullptr,
             "reopening the text action stack should recreate both entries");
-    palette.setOcrBusy(true);
+    palette.setRecognitionProgress({.ocr = true});
     require(textTrigger->busy() && !recognitionOption->busy() && translationOption->busy(),
             "busy state must propagate from the active source action to its stack presentation");
-    palette.setOcrBusy(false);
+    palette.resetRecognitionState();
+    require(!textTrigger->busy() && !recognitionOption->busy() && !translationOption->busy(),
+            "capture reset clears the active stack trigger and both open options");
 
     barcodeButton->click();
     require(qrRequests == 1 && snow_shot::storage::ScreenshotToolbarSettings().tableQrTool() ==
@@ -6352,6 +7293,7 @@ void configurableScreenshotActionLayoutSupportsStacksHidingAndRuntimeReplacement
     const snow_shot::storage::ScreenshotToolbarLayout unstacked{
         {
             {QStringLiteral("barcode-recognition")},
+            {QStringLiteral("document-recognition")},
             {QStringLiteral("table-recognition")},
             {QStringLiteral("record-screen")},
             {QStringLiteral("pin-to-screen")},
@@ -6368,7 +7310,7 @@ void configurableScreenshotActionLayoutSupportsStacksHidingAndRuntimeReplacement
         QStringLiteral("screenshotQrRecognitionButton"));
     auto* directTable = palette.findChild<adqt::widgets::AdButton*>(
         QStringLiteral("screenshotTableRecognitionButton"));
-    require(mainActionToolbarButtons(palette).size() == 10 && directBarcode != nullptr &&
+    require(mainActionToolbarButtons(palette).size() == 11 && directBarcode != nullptr &&
                 directTable != nullptr && popoverForTrigger(directBarcode) == nullptr &&
                 popoverForTrigger(directTable) == nullptr &&
                 directBarcode->toolTip().startsWith(QStringLiteral("Barcode recognition")) &&
@@ -6407,7 +7349,7 @@ void configurableScreenshotActionLayoutSupportsStacksHidingAndRuntimeReplacement
         QStringLiteral("text-recognition"),     QStringLiteral("text-translation"),
         QStringLiteral("scrolling-screenshot"), QStringLiteral("quick-save"),
         QStringLiteral("save-as-file"),         QStringLiteral("print"),
-        QStringLiteral("upload-to-cloud"),
+        QStringLiteral("upload-to-cloud"),      QStringLiteral("document-recognition"),
     };
     ScreenshotToolPalette::Options hiddenOptions;
     hiddenOptions.showSelectTool = true;
@@ -6586,10 +7528,10 @@ void ocrControlReflectsLoadingState() {
     ocrButton->click();
 
     require(ocrRequests == 1, "OCR toolbar control should remain callable");
-    palette.setOcrBusy(true);
+    palette.setRecognitionProgress({.ocr = true});
     require(ocrButton->busy(),
             "OCR toolbar control should enter a loading state while recognizing");
-    palette.setOcrBusy(false);
+    palette.setRecognitionProgress({});
     require(!ocrButton->busy(),
             "OCR toolbar control should leave its loading state after recognition");
 
@@ -6601,20 +7543,22 @@ void ocrControlReflectsLoadingState() {
                 translationButton->buttonStyle() == adqt::widgets::AdButton::ButtonStyle::Solid &&
                 ocrButton->buttonStyle() == adqt::widgets::AdButton::ButtonStyle::Text,
             "text translation should have its own active toolbar presentation");
-    palette.setOcrBusy(true);
+    palette.setRecognitionProgress({.ocr = true});
     require(translationButton->busy() && !ocrButton->busy(),
             "text translation should show recognition loading on its active toolbar control");
-    palette.setOcrBusy(false);
-    palette.setTextTranslationState(true, true, true);
+    palette.setRecognitionProgress({});
+    palette.setRecognitionTextState({.available = true,
+                                     .mode = ScreenshotRecognitionTextState::Mode::Translation,
+                                     .streaming = true});
     require(translationButton->busy(),
             "text translation should keep loading while translation is streaming");
-    palette.setTextTranslationState(true, true, false);
+    palette.setRecognitionTextState(
+        {.available = true, .mode = ScreenshotRecognitionTextState::Mode::Translation});
     require(!translationButton->busy(),
             "text translation should stop loading after translation completes");
 
     ocrButton->click();
-    palette.setTextEditingState(true, false);
-    palette.setTextTranslationState(true, false, true);
+    palette.setRecognitionTextState({.available = true, .streaming = true});
     require(translationButton->busy() && !ocrButton->busy() &&
                 palette.activeToolForTests() == ScreenshotToolPalette::Tool::Ocr,
             "background translation must stay busy without changing the active OCR tool");
@@ -6636,7 +7580,8 @@ void ocrControlReflectsLoadingState() {
     QCoreApplication::sendEvent(translationButton, &keyRelease);
     require(palette.activeToolForTests() == ScreenshotToolPalette::Tool::TextTranslation,
             "busy translation must remain accessible by keyboard");
-    palette.setTextTranslationState(true, true, false);
+    palette.setRecognitionTextState(
+        {.available = true, .mode = ScreenshotRecognitionTextState::Mode::Translation});
 
     auto* tableButton =
         qobject_cast<adqt::widgets::AdButton*>(controlWithTooltip(palette, "Table recognition"));
@@ -6646,10 +7591,10 @@ void ocrControlReflectsLoadingState() {
                      [&tableRequests]() { ++tableRequests; });
     tableButton->click();
     require(tableRequests == 1, "table recognition should remain independently callable");
-    palette.setTableBusy(true);
+    palette.setRecognitionProgress({.table = true});
     require(tableButton->busy() && !ocrButton->busy(),
             "table recognition should expose a busy state independent from OCR");
-    palette.setTableBusy(false);
+    palette.setRecognitionProgress({});
 }
 
 void scrollingSelectionButtonsDragAndLockAxis() {
@@ -6669,9 +7614,8 @@ void scrollingSelectionButtonsDragAndLockAxis() {
     require(!horizontal->isEnabled() && vertical->isEnabled(),
             "vertical mode must lock horizontal movement");
     auto* layout = separator->parentWidget()->layout();
-    require(layout->itemAt(10)->widget() == separator &&
-                layout->itemAt(12)->widget() == horizontal &&
-                layout->itemAt(14)->widget() == vertical,
+    require(layout->indexOf(separator) == layout->indexOf(horizontal) - 2 &&
+                layout->indexOf(vertical) == layout->indexOf(horizontal) + 2,
             "movement controls must follow direction controls");
     require(!vertical->toolTip().isEmpty() && !vertical->accessibleName().isEmpty(),
             "movement button must explain its interaction accessibly");
@@ -6687,39 +7631,40 @@ void scrollingSelectionButtonsDragAndLockAxis() {
     require(languages.setLanguage(QStringLiteral("en_US")), "restore English labels");
     QCoreApplication::processEvents();
     int starts = 0, updates = 0, finishes = 0;
-    QPoint latest;
+    QPointF latest;
     ScreenshotScrollingRecognitionMode axis = ScreenshotScrollingRecognitionMode::Horizontal;
     QObject::connect(&palette, &ScreenshotToolPalette::scrollingSelectionMoveStarted,
-                     [&](ScreenshotScrollingRecognitionMode value, QPoint position) {
+                     [&](ScreenshotScrollingRecognitionMode value, QPointF position) {
                          ++starts;
                          axis = value;
                          latest = position;
                      });
     QObject::connect(&palette, &ScreenshotToolPalette::scrollingSelectionMoveUpdated,
-                     [&](QPoint position) {
+                     [&](QPointF position) {
                          ++updates;
                          latest = position;
                      });
     QObject::connect(&palette, &ScreenshotToolPalette::scrollingSelectionMoveFinished,
                      [&] { ++finishes; });
-    const auto send = [](QWidget* button, QEvent::Type type, QPoint position) {
+    const auto send = [](QWidget* button, QEvent::Type type, QPointF position) {
         const auto changed = type == QEvent::MouseMove ? Qt::NoButton : Qt::LeftButton;
         const auto buttons = type == QEvent::MouseButtonRelease ? Qt::NoButton : Qt::LeftButton;
-        QMouseEvent event(type, QPointF(button->mapFromGlobal(position)), QPointF(position),
-                          changed, buttons, Qt::NoModifier);
+        QMouseEvent event(type, button->mapFromGlobal(position), position, changed, buttons,
+                          Qt::NoModifier);
         QCoreApplication::sendEvent(button, &event);
     };
     send(horizontal, QEvent::MouseButtonPress, QPoint(30, 40));
     require(starts == 0, "disabled axis must not start a gesture");
-    send(vertical, QEvent::MouseButtonPress, QPoint(30, 40));
+    send(vertical, QEvent::MouseButtonPress, QPointF(30.25, 40.5));
     require(starts == 1 && axis == ScreenshotScrollingRecognitionMode::Vertical &&
-                vertical->isDown(),
+                latest == QPointF(30.25, 40.5) && vertical->isDown(),
             "press must start movement immediately");
-    send(vertical, QEvent::MouseMove, QPoint(-500, 900));
-    require(updates == 1 && latest == QPoint(-500, 900),
+    send(vertical, QEvent::MouseMove, QPointF(-500.5, 900.25));
+    require(updates == 1 && latest == QPointF(-500.5, 900.25),
             "movement outside the button must use global coordinates");
-    send(vertical, QEvent::MouseButtonRelease, QPoint(-500, 910));
-    require(finishes == 1 && updates == 2 && !vertical->isDown(),
+    send(vertical, QEvent::MouseButtonRelease, QPointF(-500.25, 910.75));
+    require(finishes == 1 && updates == 2 && latest == QPointF(-500.25, 910.75) &&
+                !vertical->isDown(),
             "release outside must end the gesture");
     send(vertical, QEvent::MouseButtonPress, QPoint(30, 40));
     QEvent ungrab(QEvent::UngrabMouse);
@@ -6772,201 +7717,182 @@ void scrollingIntervalContentsScaleProportionally() {
     }
 }
 
-void scrollingSettingsUseCenteredFormAndPersistOnAccept() {
-    using namespace adqt::widgets;
-    const snow_shot::storage::ScreenshotSettings settings;
-    const bool original = settings.captureUiInScrollingScreenshot();
-    const auto cleanup = qScopeGuard([&] {
-        static_cast<void>(settings.setCaptureUiInScrollingScreenshot(original));
-        static_cast<void>(snow_shot::presentation::LanguageManager::instance().setLanguage(
-            QStringLiteral("en_US")));
-    });
-    require(settings.setCaptureUiInScrollingScreenshot(false), "seed scrolling UI capture");
-    QWidget owner;
-    owner.setGeometry(40, 60, 640, 480);
-    owner.show();
+void scrollingCaptureInterfaceCheckboxFollowsToolbarLayout() {
+    auto& language = snow_shot::presentation::LanguageManager::instance();
+    require(language.setLanguage(QStringLiteral("en_US")), "load English checkbox label");
+    const auto restoreLanguage =
+        qScopeGuard([&] { static_cast<void>(language.setLanguage(QStringLiteral("en_US"))); });
+
     ScreenshotToolPalette::Options options;
     options.showScrollingScreenshotTool = true;
-    options.showOcrTool = true;
     ScreenshotToolPalette palette(options);
-    palette.setScrollingSettingsOwnerWindow(&owner);
     palette.setScrollingScreenshotMode(true);
     palette.show();
-    QCoreApplication::processEvents();
-    auto* button =
-        palette.findChild<AdButton*>(QStringLiteral("screenshotScrollingSettingsButton"));
-    int captureSettingsChanges = 0;
-    QVector<QPointer<QWidget>> settingsSurfaces;
-    QObject::connect(&palette, &ScreenshotToolPalette::scrollingCaptureSettingsChanged, [&] {
-        ++captureSettingsChanges;
-        auto* modal =
-            palette.findChild<AdModal*>(QStringLiteral("screenshotScrollingSettingsModal"));
-        require(modal == nullptr &&
-                    std::all_of(settingsSurfaces.cbegin(), settingsSurfaces.cend(),
-                                [](const auto& surface) { return surface.isNull(); }),
-                "recapture must wait for the dialog and its window surface to be destroyed");
-    });
-    auto* controls = button ? button->parentWidget() : nullptr;
-    auto* separator =
-        palette.findChild<QFrame*>(QStringLiteral("screenshotScrollingSettingsSeparator"));
-    auto* movement =
-        palette.findChild<AdButton*>(QStringLiteral("screenshotScrollingMoveVerticalButton"));
-    auto* splitButton =
-        palette.findChild<AdButton*>(QStringLiteral("screenshotScrollingImageSplittingButton"));
-    auto* editingButton =
-        palette.findChild<AdButton*>(QStringLiteral("screenshotScrollingImageEditingButton"));
-    require(button && separator && movement && splitButton && editingButton &&
-                button->text().isEmpty() &&
-                button->accessibleName() == QStringLiteral("Settings") &&
-                controls->layout()->itemAt(controls->layout()->count() - 1)->widget() == button &&
-                separator->x() - (movement->x() + movement->width()) == 16 &&
-                splitButton->x() - (separator->x() + separator->width()) == 16 &&
-                editingButton->x() - (splitButton->x() + splitButton->width()) == 4 &&
-                button->x() - (editingButton->x() + editingButton->width()) == 4,
-            "scrolling settings must follow Image Splitting and Image Editing at the far right");
-    const auto findModal = [&] {
-        return palette.findChild<AdModal*>(QStringLiteral("screenshotScrollingSettingsModal"));
-    };
-    const auto flushDeletes = [] {
-        QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
-        // AdModal releases its separate top-level surface with another deferred deletion.
-        QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
-        QCoreApplication::processEvents();
-    };
-    require(findModal() == nullptr, "scrolling settings must be built only when clicked");
-    const auto open = [&] {
-        button->click();
-        QCoreApplication::processEvents();
-        auto* modal = findModal();
-        require(modal && modal->isOpen(), "clicking scrolling settings must open its modal");
-        settingsSurfaces.push_back(modal->contentWidget()->window());
-        return modal;
-    };
-    auto* modal = open();
-    auto* form = modal->contentWidget()->findChild<AdForm*>(
-        QStringLiteral("screenshotScrollingSettingsForm"));
-    auto* captureInterface = modal->contentWidget()->findChild<AdSwitch*>(
+    auto* checkbox = palette.findChild<adqt::widgets::AdCheckbox*>(
         QStringLiteral("screenshotScrollingCaptureInterface"));
-    require(form && captureInterface && !captureInterface->isChecked() &&
-                form->formLayout() == AdForm::FormLayout::Vertical &&
-                form->field(QStringLiteral("captureInterface"))->label() ==
-                    QStringLiteral("Capture UI during scrolling screenshots"),
-            "scrolling settings must expose the persisted option through a form switch");
-    require(captureInterface->controlSize() == AdSwitch::ControlSize::Medium,
-            "scrolling settings must use the generic form's medium-sized switch");
-    form->setDisabled(true);
-    form->setDisabled(false);
-    require(captureInterface->isEnabled() &&
-                captureInterface->controlSize() == AdSwitch::ControlSize::Medium,
-            "form refreshes must preserve the generic switch's size and enabled state");
-    require(modal->mode() == AdModal::Mode::Window && modal->centered() &&
-                modal->windowModality() == Qt::ApplicationModal && modal->ownerWindow() == &owner &&
-                modal->preferredWidth() == 440 && !modal->maskVisible() &&
-                !modal->closeOnMaskClick() &&
-                modal->standardButtons() == (AdModal::StandardButtons(AdModal::StandardButton::Ok) |
-                                             AdModal::StandardButton::Cancel) &&
-                (modal->contentWidget()->window()->frameGeometry().center() -
-                 owner.frameGeometry().center())
-                        .manhattanLength() <= 4,
-            "scrolling settings must match text recognition settings presentation and alignment");
-    require(open() == modal, "repeated settings clicks must reuse the open popup");
-    captureInterface->setChecked(true);
-    require(form->value(QStringLiteral("captureInterface")).toBool() &&
-                !settings.captureUiInScrollingScreenshot(),
-            "switch edits must update the form draft without persisting");
-    modal->rejectButton()->click();
-    flushDeletes();
-    require(findModal() == nullptr && !settings.captureUiInScrollingScreenshot() &&
-                captureSettingsChanges == 0,
-            "Cancel must discard the draft and release the popup");
-    modal = open();
-    captureInterface = modal->contentWidget()->findChild<AdSwitch*>();
-    require(!captureInterface->isChecked(), "reopening must restore the persisted value");
-    captureInterface->setChecked(true);
-    modal->acceptButton()->click();
-    require(captureSettingsChanges == 0,
-            "accepting settings must not recapture from inside the close handler");
-    // Reopen while the first modal's surface is still awaiting deletion.
-    button->click();
-    const auto modals =
-        palette.findChildren<AdModal*>(QStringLiteral("screenshotScrollingSettingsModal"));
-    const auto reopened = std::find_if(modals.cbegin(), modals.cend(),
-                                       [](const auto* candidate) { return candidate->isOpen(); });
-    require(reopened != modals.cend(), "settings must remain available during deferred teardown");
-    auto* reopenedModal = *reopened;
-    settingsSurfaces.push_back(reopenedModal->contentWidget()->window());
-    flushDeletes();
-    require(captureSettingsChanges == 0 && reopenedModal->isOpen(),
-            "a pending recapture must wait for any newly opened settings surface");
-    reopenedModal->rejectButton()->click();
-    flushDeletes();
-    require(findModal() == nullptr && settings.captureUiInScrollingScreenshot() &&
-                captureSettingsChanges == 1,
-            "OK must persist changed capture settings and request recapture exactly once");
-    modal = open();
-    modal->acceptButton()->click();
-    flushDeletes();
-    require(captureSettingsChanges == 1,
-            "accepting unchanged settings must preserve the current scrolling result");
-    modal = open();
-    captureInterface = modal->contentWidget()->findChild<AdSwitch*>();
-    captureInterface->setChecked(false);
-    modal->acceptButton()->click();
-    flushDeletes();
-    require(!settings.captureUiInScrollingScreenshot() && captureSettingsChanges == 2,
-            "disabling interface capture must also request recapture");
-    modal = open();
-    captureInterface = modal->contentWidget()->findChild<AdSwitch*>();
-    captureInterface->setChecked(true);
-    modal->acceptButton()->click();
-    flushDeletes();
-    require(settings.captureUiInScrollingScreenshot() && captureSettingsChanges == 3,
-            "subsequent changed settings must each request one recapture");
-    modal = open();
-    captureInterface = modal->contentWidget()->findChild<AdSwitch*>();
-    require(captureInterface->isChecked(), "reopening must reflect the accepted value");
-    form = modal->contentWidget()->findChild<AdForm*>();
-    auto& language = snow_shot::presentation::LanguageManager::instance();
-    for (const auto& locale :
-         {QStringLiteral("zh_CN"), QStringLiteral("zh_TW"), QStringLiteral("en_US")}) {
-        require(language.setLanguage(locale), "load scrolling settings language");
-        QCoreApplication::processEvents();
-        const QString label = QCoreApplication::translate(
-            "ScreenshotToolPalette", "Capture UI during scrolling screenshots");
-        require(form->field(QStringLiteral("captureInterface"))->label() == label &&
-                    captureInterface->accessibleName() == label &&
-                    modal->windowTitle() ==
-                        QCoreApplication::translate("ScreenshotToolPalette",
-                                                    "Scrolling screenshot settings"),
-                "open scrolling settings must retranslate its label and title");
-        require(locale == QStringLiteral("en_US") ||
-                    label != QStringLiteral("Capture UI during scrolling screenshots"),
-                "each Chinese catalog must translate the new setting");
-    }
+    auto* interval =
+        palette.findChild<QWidget*>(QStringLiteral("screenshotScrollingAutoScrollIntervalEditor"));
+    require(checkbox && interval && checkbox->isVisible() && checkbox->isChecked(),
+            "Capture interface must be visible and checked by default");
+    constexpr auto tooltipSource =
+        "When enabled, scrolling screenshots may include the screenshot toolbar and the "
+        "scrolling screenshot thumbnail preview";
+    require(checkbox->toolTip() == QString::fromLatin1(tooltipSource),
+            "the checkbox must explain which interface elements may be captured");
+    require(palette.findChild<QWidget*>(QStringLiteral("screenshotScrollingSettingsButton")) ==
+                nullptr,
+            "the scrolling Settings button must be removed");
+
+    QList<bool> edits;
+    QObject::connect(&palette, &ScreenshotToolPalette::scrollingCaptureInterfaceChanged,
+                     [&](bool checked) { edits.append(checked); });
+    checkbox->click();
+    require(!checkbox->isChecked() && edits == QList<bool>{false},
+            "the first click must toggle and emit the new value immediately");
+    palette.setScrollingCaptureInterface(true);
+    require(checkbox->isChecked() && edits.size() == 1,
+            "reflecting a shared setting must not send a user edit");
+
     const QString snapshotDirectory =
         qEnvironmentVariable("SNOW_SHOT_SCROLLING_SETTINGS_SNAPSHOT_DIR");
-    if (!snapshotDirectory.isEmpty()) {
-        require(QDir().mkpath(snapshotDirectory) &&
-                    palette.grab().save(QDir(snapshotDirectory).filePath("toolbar.png")) &&
-                    modal->contentWidget()->window()->grab().save(
-                        QDir(snapshotDirectory).filePath("settings.png")),
-                "save scrolling settings visual fixtures");
+    QFont referenceFont = checkbox->font();
+    const auto theme = adqt::theme::ThemeManager::instance().resolveTheme(checkbox);
+    referenceFont.setPixelSize(qMax(12, qRound(theme.fontSize)));
+    adqt::widgets::AdCheckbox indicator;
+    for (const auto& locale : {QStringLiteral("zh_CN"), QStringLiteral("zh_TW"),
+                               QStringLiteral("ru"), QStringLiteral("en_US")}) {
+        require(language.setLanguage(locale), "load checkbox language");
+        QCoreApplication::processEvents();
+        const QString label =
+            QCoreApplication::translate("ScreenshotToolPalette", "Capture interface");
+        require(checkbox->text() == label && checkbox->accessibleName() == label,
+                "the label and accessible name must retranslate together");
+        require(locale == QStringLiteral("en_US") || label != QStringLiteral("Capture interface"),
+                "each catalog must translate the checkbox");
+        const QString description =
+            QCoreApplication::translate("ScreenshotToolPalette", tooltipSource);
+        require(checkbox->toolTip() == description &&
+                    checkbox->accessibleDescription() == description,
+                "the tooltip and accessible description must retranslate together");
+        require(locale == QStringLiteral("en_US") ||
+                    description != QString::fromLatin1(tooltipSource),
+                "each catalog must translate the checkbox tooltip");
+        for (const qreal scale : {0.4, 0.5, 0.75, 0.8, 0.9, 1.0, 1.25, 1.5, 2.0, 0.8, 1.0}) {
+            palette.setPhysicalScale(scale);
+            palette.prepareForDisplay();
+            const auto tokens = checkbox->componentTokens();
+            indicator.setComponentTokens(tokens);
+            const auto& metrics = tokens.metrics;
+            if (!metrics.labelPaddingInlineStart || !metrics.labelPaddingInlineEnd) {
+                throw std::runtime_error("the scrolling checkbox must set both label paddings");
+            }
+            const int labelWidth = checkbox->sizeHint().width() - indicator.sizeHint().width() -
+                                   *metrics.labelPaddingInlineStart -
+                                   *metrics.labelPaddingInlineEnd;
+            const QFontMetrics font(adqt::widgets::scaleControlFont(referenceFont, scale));
+            require(labelWidth ==
+                        font.size(Qt::TextShowMnemonic | Qt::TextSingleLine, label).width(),
+                    "the checkbox label must scale once from its original theme font");
+            require(checkbox->geometry().left() > interval->geometry().right() &&
+                        checkbox->height() == interval->height() &&
+                        checkbox->height() >= checkbox->minimumSizeHint().height() &&
+                        checkbox->geometry().center().y() == interval->geometry().center().y() &&
+                        checkbox->width() >= checkbox->minimumSizeHint().width(),
+                    "the translated checkbox must fit next to the scaled interval control");
+            if (!snapshotDirectory.isEmpty()) {
+                const QString file = QStringLiteral("toolbar-%1-%2.png").arg(locale).arg(scale);
+                require(QDir().mkpath(snapshotDirectory) &&
+                            palette.grab().save(QDir(snapshotDirectory).filePath(file)),
+                        "save the scrolling toolbar visual fixture");
+            }
+        }
     }
-    captureInterface->setChecked(false);
-    palette.setActiveTool(ScreenshotToolPalette::Tool::Ocr);
-    flushDeletes();
-    require(findModal() == nullptr && settings.captureUiInScrollingScreenshot(),
-            "leaving scrolling tools must close settings and discard unapplied edits");
-    palette.setActiveTool(ScreenshotToolPalette::Tool::ScrollingScreenshot);
-    button = palette.findChild<AdButton*>(QStringLiteral("screenshotScrollingSettingsButton"));
-    modal = open();
-    modal->contentWidget()->findChild<AdSwitch*>()->setChecked(false);
-    modal->acceptButton()->click();
-    palette.clearActiveTool();
-    flushDeletes();
-    require(findModal() == nullptr && !settings.captureUiInScrollingScreenshot() &&
-                captureSettingsChanges == 3,
-            "leaving scrolling tools must cancel a recapture pending native window teardown");
+}
+
+void scrollingIntervalReversesAutoScroll() {
+    namespace icons = snow_shot::presentation::icons::custom::outlined;
+    ScreenshotToolPalette::Options options;
+    options.showScrollingScreenshotTool = true;
+    ScreenshotToolPalette palette(options);
+    palette.setScrollingScreenshotMode(true);
+    palette.setScrollingAutoScrollIntervalMs(350);
+    palette.show();
+    QApplication::processEvents();
+    auto* interval = dynamic_cast<IconNumericValuePreviewButton*>(
+        palette.findChild<QWidget*>(QStringLiteral("screenshotScrollingAutoScrollIntervalEditor")));
+    require(interval, "the interval editor must exist");
+    const ScreenshotToolPaletteButtonMetrics metrics{32, 24, 1.0};
+    std::unique_ptr<IconNumericValuePreviewButton> reference(
+        createScreenshotToolPaletteIconNumericValueButton(nullptr, nullptr, {}, 350,
+                                                          QStringLiteral("1000ms"), metrics));
+    reference->setValueSuffix(QStringLiteral("ms"));
+    configureScreenshotToolPaletteScrollingIntervalEditor(reference.get(), metrics);
+    const auto checkIcon = [&](const adqt::icons::IconRef& icon) {
+        reference->setIconRef(icon);
+        require(renderButton(*interval) == renderButton(*reference),
+                "the interval icon must show the current scroll direction next to 350ms");
+    };
+    checkIcon(icons::AutoScrollIntervalDown());
+    QList<bool> changes;
+    QObject::connect(&palette, &ScreenshotToolPalette::scrollingAutoScrollReversedChanged,
+                     [&](bool reversed) { changes.append(reversed); });
+    auto* popup = showPopoverForTrigger(interval);
+    const auto reverseCheckbox = [&] {
+        return popup->contentWidget()->findChild<adqt::widgets::AdCheckbox*>(
+            QStringLiteral("screenshotScrollingReverseDirection"));
+    };
+    auto* reverse = reverseCheckbox();
+    auto* slider = numericSlider(popup->contentWidget());
+    require(reverse && slider && reverse->isVisible() && !reverse->isChecked() &&
+                reverse->text() == QStringLiteral("Reverse scroll direction") &&
+                reverse->accessibleName() == reverse->text() &&
+                reverse->geometry().top() > slider->geometry().bottom(),
+            "the unchecked direction option must appear below the interval slider");
+    reverse->click();
+    require(reverse->isChecked() && changes == QList<bool>{true} && slider->value() == 350,
+            "checking reverse must change direction once and leave the interval alone");
+    checkIcon(icons::AutoScrollIntervalUp());
+    auto& language = snow_shot::presentation::LanguageManager::instance();
+    const QString snapshotDirectory =
+        qEnvironmentVariable("SNOW_SHOT_SCROLLING_SETTINGS_SNAPSHOT_DIR");
+    for (const auto& locale : {QStringLiteral("zh_CN"), QStringLiteral("zh_TW"),
+                               QStringLiteral("ru"), QStringLiteral("en_US")}) {
+        require(language.setLanguage(locale), "load reverse direction language");
+        QApplication::processEvents();
+        QCoreApplication::sendPostedEvents(nullptr, QEvent::LayoutRequest);
+        const QString label =
+            QCoreApplication::translate("ScreenshotToolPalette", "Reverse scroll direction");
+        if (!snapshotDirectory.isEmpty()) {
+            const QString file = QStringLiteral("interval-%1.png").arg(locale);
+            require(popup->surfaceWidget()->grab().save(QDir(snapshotDirectory).filePath(file)),
+                    "save the interval popover visual fixture");
+        }
+        require(reverse->text() == label && reverse->accessibleName() == label &&
+                    reverse->isChecked(),
+                "the reverse checkbox must retranslate without losing its check state");
+        require(reverse->width() >= reverse->minimumSizeHint().width(),
+                "the reverse checkbox must fit its translated label");
+    }
+    popup->releasePopupResources();
+    palette.setScrollingRecognitionMode(ScreenshotScrollingRecognitionMode::Horizontal);
+    checkIcon(icons::AutoScrollIntervalLeft());
+    popup = showPopoverForTrigger(interval);
+    reverse = reverseCheckbox();
+    require(reverse && reverse->isChecked(), "reopening the popover must preserve reversal");
+    reverse->click();
+    require(changes == QList<bool>{true, false}, "unchecking reverse must restore forward motion");
+    checkIcon(icons::AutoScrollIntervalRight());
+    reverse->click();
+    popup->hide();
+    palette.setScrollingScreenshotMode(false);
+    palette.setScrollingScreenshotMode(true);
+    interval = dynamic_cast<IconNumericValuePreviewButton*>(
+        palette.findChild<QWidget*>(QStringLiteral("screenshotScrollingAutoScrollIntervalEditor")));
+    require(interval, "the new capture must have an interval editor");
+    checkIcon(icons::AutoScrollIntervalDown());
+    popup = showPopoverForTrigger(interval);
+    reverse = reverseCheckbox();
+    require(reverse && !reverse->isChecked(), "each capture starts with the default direction");
 }
 
 void scrollingScreenshotExposesAxisRecognitionModes() {
@@ -7005,22 +7931,22 @@ void scrollingScreenshotExposesAxisRecognitionModes() {
                                  : nullptr;
     require(controls != nullptr &&
                 controls->findChild<adqt::widgets::AdRadioButtonGroup*>() == nullptr &&
-                modeButtons.size() == 9 && verticalButton != nullptr && horizontalButton != nullptr,
+                modeButtons.size() == 8 && verticalButton != nullptr && horizontalButton != nullptr,
             "scrolling screenshot should expose two independent mode buttons");
     auto* splitButton = controls->findChild<adqt::widgets::AdButton*>(
         QStringLiteral("screenshotScrollingImageSplittingButton"));
-    auto* settingsButton = controls->findChild<adqt::widgets::AdButton*>(
-        QStringLiteral("screenshotScrollingSettingsButton"));
+    auto* captureInterface = controls->findChild<adqt::widgets::AdCheckbox*>(
+        QStringLiteral("screenshotScrollingCaptureInterface"));
     auto* editingButton = controls->findChild<adqt::widgets::AdButton*>(
         QStringLiteral("screenshotScrollingImageEditingButton"));
-    require(splitButton && editingButton && settingsButton && splitButton->isVisible() &&
+    require(splitButton && editingButton && captureInterface && splitButton->isVisible() &&
                 editingButton->isVisible() && !editingButton->icon().isNull() &&
                 editingButton->text().isEmpty() &&
                 editingButton->toolTip() == QStringLiteral("Image editing") &&
                 splitButton->toolTip() == QStringLiteral("Image splitting") &&
                 editingButton->x() - (splitButton->x() + splitButton->width()) == 4 &&
-                settingsButton->x() - (editingButton->x() + editingButton->width()) == 4,
-            "Image Editing must appear between Image Splitting and Settings");
+                controls->layout()->indexOf(editingButton) == controls->layout()->count() - 1,
+            "Image Splitting and Image Editing must be the final controls");
     int editingRequests = 0;
     QObject::connect(&palette, &ScreenshotToolPalette::scrollingImageEditingRequested,
                      [&] { ++editingRequests; });
@@ -7093,20 +8019,25 @@ void scrollingScreenshotExposesAxisRecognitionModes() {
     requireAutoScrollStyle(false);
     require(controls->layout()->itemAt(0)->widget() == autoScroll &&
                 controls->layout()->itemAt(2)->widget() == interval &&
-                controls->layout()->itemAt(4)->widget() == separator &&
-                controls->layout()->itemAt(6)->widget() == verticalButton,
+                controls->layout()->itemAt(4)->widget() == captureInterface &&
+                controls->layout()->itemAt(6)->widget() == separator &&
+                controls->layout()->itemAt(8)->widget() == verticalButton,
             "auto-scroll must be the leftmost control with a separator to its right");
-    const auto requireSeparatorSpacing = [&](int groupSpacing, int buttonSpacing) {
+    const auto requireSeparatorSpacing = [&](int groupSpacing, int buttonSpacing,
+                                             int checkboxSpacing) {
         controls->layout()->activate();
         require(interval->x() - (autoScroll->x() + autoScroll->width()) == buttonSpacing &&
-                    separator->x() - (interval->x() + interval->width()) == groupSpacing &&
+                    captureInterface->x() - (interval->x() + interval->width()) ==
+                        checkboxSpacing &&
+                    separator->x() - (captureInterface->x() + captureInterface->width()) ==
+                        groupSpacing &&
                     verticalButton->x() - (separator->x() + separator->width()) == groupSpacing,
                 "scrolling separator must match the selection toolbar's spacing on both sides");
         require(horizontalButton->x() - (verticalButton->x() + verticalButton->width()) ==
                     buttonSpacing,
                 "axis buttons must retain their compact item spacing");
     };
-    requireSeparatorSpacing(16, 4);
+    requireSeparatorSpacing(16, 4, 8);
     int autoScrollChanges = 0;
     bool autoScrollEnabled = false;
     QObject::connect(&palette, &ScreenshotToolPalette::scrollingAutoScrollChanged,
@@ -7153,18 +8084,21 @@ void scrollingScreenshotExposesAxisRecognitionModes() {
                                      .toImage()),
         "the active scrolling mode icon should use the main toolbar foreground color");
     for (adqt::widgets::AdButton* button : modeButtons) {
-        require(button != nullptr && !button->toolTip().isEmpty() &&
-                    button->accessibleName() == button->toolTip(),
-                "scrolling mode buttons should expose translated tooltip accessibility");
+        require(button != nullptr &&
+                    (button == interval
+                         ? button->toolTip().isEmpty() &&
+                               button->accessibleName() == QStringLiteral("Auto-scroll interval")
+                         : !button->toolTip().isEmpty() &&
+                               button->accessibleName() == button->toolTip()),
+                "scrolling mode buttons should expose accessible names");
         require(button->size() == QSize(button == interval ? 96 : 32, 32) &&
                     button->iconSize() == QSize(24, 24),
                 "scrolling mode buttons should use the enlarged action toolbar metrics");
     }
     require(palette.setPhysicalScale(1.5),
             "scrolling screenshot toolbar should accept a physical scale change");
-    requireSeparatorSpacing(24, 6);
-    require(editingButton->x() - (splitButton->x() + splitButton->width()) == 6 &&
-                settingsButton->x() - (editingButton->x() + editingButton->width()) == 6,
+    requireSeparatorSpacing(24, 6, 12);
+    require(editingButton->x() - (splitButton->x() + splitButton->width()) == 6,
             "Image Editing spacing must scale with the scrolling toolbar");
     for (adqt::widgets::AdButton* button : modeButtons) {
         require(button->size() == QSize(button == interval ? 144 : 48, 48) &&
@@ -7228,24 +8162,24 @@ void scrollingScreenshotExposesAxisRecognitionModes() {
     require(editingButton != nullptr, "Image Editing must survive toolbar recreation");
     editingButton->click();
     require(editingRequests == 2, "recreated Image Editing dispatches exactly once");
-    const QString englishTooltip = interval->toolTip();
+    const QString englishIntervalLabel = interval->accessibleName();
     for (const auto& locale : {QStringLiteral("zh_CN"), QStringLiteral("zh_TW")}) {
         require(languages.setLanguage(locale), "load interval translations");
         QCoreApplication::processEvents();
         const QString splitLabel =
-            QString::fromUtf8(locale == QStringLiteral("zh_CN") ? "图片分割" : "圖片分割");
+            QString::fromUtf8(locale == QStringLiteral("zh_CN") ? "图像分割" : "影像分割");
         require(splitButton->toolTip() == splitLabel &&
                     splitButton->accessibleName() == splitButton->toolTip(),
                 "Image Splitting must retranslate its tooltip and accessible name");
         const QString editingLabel =
-            QString::fromUtf8(locale == QStringLiteral("zh_CN") ? "图片编辑" : "圖片編輯");
+            QString::fromUtf8(locale == QStringLiteral("zh_CN") ? "图像编辑" : "影像編輯");
         require(editingButton->toolTip() == editingLabel &&
                     editingButton->accessibleName() == editingLabel,
                 "Image Editing must retranslate its tooltip and accessible name");
-        require(interval->toolTip() != englishTooltip &&
-                    interval->accessibleName() == interval->toolTip() &&
+        require(interval->toolTip().isEmpty() &&
+                    interval->accessibleName() != englishIntervalLabel &&
                     interval->valueText() == QStringLiteral("350ms"),
-                "interval tooltip must translate while retaining the ms unit");
+                "interval label must translate while retaining the ms unit");
         static_cast<void>(palette.setPhysicalScale(locale == QStringLiteral("zh_CN") ? 1.0 : 1.5));
         require(interval->width() >=
                     interval->iconSize().width() +
@@ -7254,7 +8188,7 @@ void scrollingScreenshotExposesAxisRecognitionModes() {
     }
     require(languages.setLanguage(QStringLiteral("en_US")), "restore English interval labels");
     QCoreApplication::processEvents();
-    require(interval->toolTip() == englishTooltip,
+    require(interval->toolTip().isEmpty() && interval->accessibleName() == englishIntervalLabel,
             "scaling a translated interval editor must preserve its translation source");
     require(splitButton->toolTip() == QStringLiteral("Image splitting"),
             "Image Splitting must restore its English caption after language changes");
@@ -7320,7 +8254,7 @@ void latexHistoryActionsUseFormulaHistory() {
     ScreenshotToolPalette palette(options);
     palette.setHistoryState({true, true});
     palette.setActiveTool(ScreenshotToolPalette::Tool::Latex);
-    palette.setLatexEditingState(false, false, false);
+    palette.setLatexEditingState({});
     require(!palette.canActivateScreenshotShortcut(QStringLiteral("undo")) &&
                 !palette.canActivateScreenshotShortcut(QStringLiteral("redo")),
             "LaTeX history does not inherit available canvas history");
@@ -7328,11 +8262,11 @@ void latexHistoryActionsUseFormulaHistory() {
     int redos = 0;
     QObject::connect(&palette, &ScreenshotToolPalette::undoRequested, &palette, [&]() { ++undos; });
     QObject::connect(&palette, &ScreenshotToolPalette::redoRequested, &palette, [&]() { ++redos; });
-    palette.setLatexEditingState(true, true, false);
+    palette.setLatexEditingState({.available = true, .canUndo = true});
     require(palette.activateScreenshotShortcut(QStringLiteral("undo")) && undos == 1 &&
                 !palette.canActivateScreenshotShortcut(QStringLiteral("redo")),
             "LaTeX undo is enabled only by formula history");
-    palette.setLatexEditingState(true, false, true);
+    palette.setLatexEditingState({.available = true, .canRedo = true});
     require(palette.activateScreenshotShortcut(QStringLiteral("redo")) && redos == 1 &&
                 !palette.canActivateScreenshotShortcut(QStringLiteral("undo")),
             "LaTeX redo follows formula history");
@@ -7341,7 +8275,7 @@ void latexHistoryActionsUseFormulaHistory() {
             "leaving LaTeX does not expose its history in QR mode");
 }
 
-void recognitionModelsDefaultToDedicated() {
+void recognitionModelsDefaultToFastVision() {
     using Tool = ScreenshotToolPalette::Tool;
     using adqt::widgets::AdSelect;
     for (const Tool tool : {Tool::Table, Tool::Latex}) {
@@ -7355,19 +8289,24 @@ void recognitionModelsDefaultToDedicated() {
         palette.setActiveTool(tool);
         auto* select =
             palette.findChild<AdSelect*>(QStringLiteral("screenshotRecognitionModelSelect"));
-        require(select &&
-                    select->currentValue().toString() == screenshotDedicatedRecognitionModelId() &&
+        require(select && !select->currentValue().isValid() &&
+                    select->placeholder() == QStringLiteral("Snow Shot visual understanding") &&
                     modelChanges == 0,
-                "Table and LaTeX selectors initially choose their dedicated models silently");
-        palette.setRecognitionModelState(tool, {});
-        require(select->currentValue().toString() == screenshotDedicatedRecognitionModelId() &&
-                    modelChanges == 0,
-                "empty Table and LaTeX model states fall back to their dedicated models silently");
+                "Table and LaTeX selectors wait for the default vision model without emitting");
+        ScreenshotRecognitionModelState catalog;
+        catalog.models = {{QStringLiteral("expert-model"), QStringLiteral("Expert Model"), false,
+                           QStringLiteral("default"), true},
+                          {QStringLiteral("ai-model"), QStringLiteral("Fast Model"), false,
+                           QStringLiteral("default"), true}};
+        palette.setRecognitionModelState(tool, catalog);
+        require(select->currentValue().toString() == QStringLiteral("ai-model") &&
+                    select->toolTip() == QStringLiteral("Fast Model") && modelChanges == 0,
+                "an empty selection defaults to Fast when the catalog arrives");
     }
 }
 
 void recognitionModelSelectorGroupsOptionsAndRetainsIndependentSelections() {
-    recognitionModelsDefaultToDedicated();
+    recognitionModelsDefaultToFastVision();
     using Tool = ScreenshotToolPalette::Tool;
     using adqt::widgets::AdSelect;
     ScreenshotToolPalette::Options options;
@@ -7441,34 +8380,35 @@ void recognitionModelSelectorGroupsOptionsAndRetainsIndependentSelections() {
     require(select != nullptr && !select->isHidden() &&
                 select->currentValue().toString() == screenshotDedicatedRecognitionModelId() &&
                 modelChanges == 0,
-            "Table must default to Dedicated Model without emitting a recognition request");
+            "Table must restore its saved dedicated model without emitting a recognition request");
     const auto requireCatalogOptions = [&](const QString& dedicatedLabel) {
         const auto grouped = select->options();
         const QStringList expectedIds{
-            screenshotDedicatedRecognitionModelId(), QStringLiteral("vision-default"),
-            QStringLiteral("vision-other"), QStringLiteral("custom:vision"),
-            QStringLiteral("custom:vision-other")};
+            QStringLiteral("vision-default"), QStringLiteral("vision-other"),
+            QStringLiteral("custom:vision"), QStringLiteral("custom:vision-other"),
+            screenshotDedicatedRecognitionModelId()};
         const QStringList expectedLabels{
-            dedicatedLabel, QStringLiteral("First server vision model"),
-            QStringLiteral("Other vision model"), QStringLiteral("A long custom vision model name"),
-            QStringLiteral("Second custom vision model")};
+            QStringLiteral("First server vision model"), QStringLiteral("Other vision model"),
+            QStringLiteral("A long custom vision model name"),
+            QStringLiteral("Second custom vision model"), dedicatedLabel};
         require(grouped.size() == expectedIds.size(),
                 "catalog options must include every server and custom vision model and exclude "
                 "both kinds of text-only model");
         for (qsizetype index = 0; index < grouped.size(); ++index) {
             require(grouped[index].value.toString() == expectedIds[index] &&
                         grouped[index].label == expectedLabels[index] && !grouped[index].disabled &&
-                        grouped[index].group == (index == 0 ? QStringLiteral("Dedicated model")
-                                                            : QStringLiteral("Vision model")),
+                        grouped[index].group == (index == grouped.size() - 1
+                                                     ? QStringLiteral("Dedicated model")
+                                                     : QStringLiteral("Vision model")),
                     "each grouped recognition option must preserve its exact model identity and "
                     "name, including the first server vision model");
         }
     };
     requireCatalogOptions(QStringLiteral("Table-specific model"));
-    auto* layout = qobject_cast<QBoxLayout*>(palette.actionPanel()->layout());
-    require(layout != nullptr && layout->itemAt(layout->count() - 1)->widget() == select &&
+    const auto* layout = palette.actionPanel()->layout();
+    require(layout != nullptr && layout->indexOf(select) >= 0 &&
                 select->accessibleName() == QStringLiteral("Recognition model"),
-            "recognition model selection must be the named far-right sub-toolbar control");
+            "the recognition model selector must be an accessible sub-toolbar control");
     select->setCurrentValue(QStringLiteral("vision-default"));
     require(modelChanges == 1 && lastSelection == QStringLiteral("vision-default") &&
                 select->currentValue().toString() == QStringLiteral("vision-default") &&
@@ -7484,7 +8424,7 @@ void recognitionModelSelectorGroupsOptionsAndRetainsIndependentSelections() {
                 select->toolTip() == QStringLiteral("A long custom vision model name") &&
                 select->accessibleDescription() == select->toolTip(),
             "a model change must emit once and expose the complete model name");
-    palette.setTableBusy(true);
+    palette.setRecognitionProgress({.table = true});
     require(select->isEnabled(), "model selection must remain available while recognition is busy");
     palette.setActiveTool(Tool::Latex);
     require(select->currentValue().toString() == QStringLiteral("vision-default") &&
@@ -7551,18 +8491,34 @@ void recognitionModelSelectorGroupsOptionsAndRetainsIndependentSelections() {
     palette.setRecognitionModelState(Tool::Latex, latexState);
     const auto unavailableDefault = select->options();
     require(unavailableDefault.size() == 4 &&
-                unavailableDefault[0].label == QStringLiteral("LaTeX-specific model") &&
-                unavailableDefault[1].value.toString() == QStringLiteral("custom:vision") &&
-                unavailableDefault[2].value.toString() == QStringLiteral("custom:vision-other") &&
-                unavailableDefault[3].value.toString() ==
+                unavailableDefault[0].value.toString() == QStringLiteral("custom:vision") &&
+                unavailableDefault[1].value.toString() == QStringLiteral("custom:vision-other") &&
+                unavailableDefault[2].value.toString() ==
                     screenshotDefaultVisionRecognitionModelId() &&
-                unavailableDefault[3].label == QStringLiteral("Snow Shot visual understanding") &&
-                unavailableDefault[3].disabled && !select->currentValue().isValid() &&
+                unavailableDefault[2].label == QStringLiteral("Snow Shot visual understanding") &&
+                unavailableDefault[2].disabled &&
+                unavailableDefault[3].label == QStringLiteral("LaTeX-specific model") &&
+                !select->currentValue().isValid() &&
                 select->placeholder() == QStringLiteral("Snow Shot visual understanding") &&
                 select->lineEdit()->placeholderText() == select->placeholder() &&
                 select->loading() && modelChanges == 4,
             "an unresolved server default must stay a disabled placeholder alongside all custom "
             "vision models without choosing a custom fallback");
+
+    latexState.error = QStringLiteral("previous capture");
+    latexState.effectiveModel = QStringLiteral("custom:vision");
+    palette.setRecognitionModelState(Tool::Latex, latexState);
+    require(select->loading() && select->status() == AdSelect::Status::Warning &&
+                select->currentValue().toString() == latexState.effectiveModel,
+            "the previous capture has an effective model and a pending catalog error");
+    palette.resetRecognitionState();
+    require(!select->loading() && select->status() == AdSelect::Status::None &&
+                !select->currentValue().isValid() && select->options().size() == 4,
+            "reset clears progress, errors and the effective model while keeping catalog entries");
+    palette.setActiveTool(Tool::Table);
+    require(select->currentValue().toString() == QStringLiteral("custom:vision") &&
+                modelChanges == 4,
+            "reset preserves the user's explicit model without emitting another selection");
 }
 
 void recognitionModelSelectorPreservesPopupStateAndScalesAndRetranslates() {
@@ -7588,9 +8544,9 @@ void recognitionModelSelectorPreservesPopupStateAndScalesAndRetranslates() {
     require(select != nullptr, "recognition selector must materialize");
     const auto customOnly = select->options();
     require(customOnly.size() == 2 &&
-                customOnly[0].value.toString() == screenshotDedicatedRecognitionModelId() &&
-                customOnly[1].value.toString() == QStringLiteral("custom:vision") &&
-                customOnly[1].label == longName,
+                customOnly[0].value.toString() == QStringLiteral("custom:vision") &&
+                customOnly[0].label == longName &&
+                customOnly[1].value.toString() == screenshotDedicatedRecognitionModelId(),
             "an explicit custom selection must not add an unused semantic-default placeholder");
     select->setPopupVisible(true);
     QCoreApplication::processEvents();
@@ -7679,28 +8635,28 @@ void recognitionModelSelectorPreservesPopupStateAndScalesAndRetranslates() {
     require(
         translated.size() == 3 &&
             select->accessibleName() == QStringLiteral("Translated Recognition model") &&
-            translated[0].label == QStringLiteral("Translated Table-specific model") &&
-            translated[0].group == QStringLiteral("Translated Dedicated model") &&
-            translated[1].group == QStringLiteral("Translated Vision model") &&
-            translated[1].value.toString() == QStringLiteral("custom:vision") &&
-            translated[1].label == longName && translated[2].group == translated[1].group &&
-            translated[2].label == QStringLiteral("Translated Snow Shot visual understanding") &&
-            translated[2].disabled && !select->currentValue().isValid() &&
+            translated[2].label == QStringLiteral("Translated Table-specific model") &&
+            translated[2].group == QStringLiteral("Translated Dedicated model") &&
+            translated[0].group == QStringLiteral("Translated Vision model") &&
+            translated[0].value.toString() == QStringLiteral("custom:vision") &&
+            translated[0].label == longName && translated[1].group == translated[0].group &&
+            translated[1].label == QStringLiteral("Translated Snow Shot visual understanding") &&
+            translated[1].disabled && !select->currentValue().isValid() &&
             select->placeholder() == QStringLiteral("Translated Snow Shot visual understanding") &&
             select->lineEdit()->placeholderText() == select->placeholder(),
         "language changes must translate recognition groups while preserving model identities");
     palette.setActiveTool(Tool::Latex);
     const auto translatedLatex = select->options();
     require(translatedLatex.size() == 3 &&
-                translatedLatex[0].label == QStringLiteral("Translated LaTeX-specific model") &&
-                translatedLatex[0].group == QStringLiteral("Translated Dedicated model") &&
-                translatedLatex[1].group == QStringLiteral("Translated Vision model") &&
-                translatedLatex[1].label == longName &&
-                translatedLatex[1].value.toString() == QStringLiteral("custom:vision") &&
-                translatedLatex[2].group == translatedLatex[1].group &&
-                translatedLatex[2].label ==
+                translatedLatex[2].label == QStringLiteral("Translated LaTeX-specific model") &&
+                translatedLatex[2].group == QStringLiteral("Translated Dedicated model") &&
+                translatedLatex[0].group == QStringLiteral("Translated Vision model") &&
+                translatedLatex[0].label == longName &&
+                translatedLatex[0].value.toString() == QStringLiteral("custom:vision") &&
+                translatedLatex[1].group == translatedLatex[0].group &&
+                translatedLatex[1].label ==
                     QStringLiteral("Translated Snow Shot visual understanding") &&
-                translatedLatex[2].disabled && !select->currentValue().isValid() &&
+                translatedLatex[1].disabled && !select->currentValue().isValid() &&
                 select->placeholder() ==
                     QStringLiteral("Translated Snow Shot visual understanding") &&
                 select->lineEdit()->placeholderText() == select->placeholder() &&
@@ -7710,20 +8666,23 @@ void recognitionModelSelectorPreservesPopupStateAndScalesAndRetranslates() {
     defaultState.models.prepend({QStringLiteral("server-vision"),
                                  QStringLiteral("Actual server vision name"), false,
                                  QStringLiteral("default"), true});
+    defaultState.models.prepend({QStringLiteral("expert-model"), QStringLiteral("Expert Model"),
+                                 false, QStringLiteral("default"), true});
     palette.setRecognitionModelState(Tool::Latex, defaultState);
     const auto translatedCatalog = select->options();
-    require(translatedCatalog.size() == 3 &&
-                translatedCatalog[0].label == QStringLiteral("Translated LaTeX-specific model") &&
-                translatedCatalog[1].group == QStringLiteral("Translated Vision model") &&
+    require(translatedCatalog.size() == 4 &&
+                translatedCatalog[0].group == QStringLiteral("Translated Vision model") &&
+                translatedCatalog[0].value.toString() == QStringLiteral("expert-model") &&
+                translatedCatalog[0].label == QStringLiteral("Expert Model") &&
                 translatedCatalog[1].value.toString() == QStringLiteral("server-vision") &&
                 translatedCatalog[1].label == QStringLiteral("Actual server vision name") &&
                 translatedCatalog[2].value.toString() == QStringLiteral("custom:vision") &&
                 translatedCatalog[2].label == longName &&
+                translatedCatalog[3].label == QStringLiteral("Translated LaTeX-specific model") &&
                 select->currentValue().toString() == QStringLiteral("server-vision") &&
                 select->placeholder() == QStringLiteral("Translated Recognition model") &&
                 keyboardSelections == 1,
-            "translated recognition options must retain actual server and custom names and IDs "
-            "without adding a duplicate semantic default");
+            "the recognition default skips Expert and the picker shows its catalog name");
     palette.setActiveTool(Tool::Table);
     QCoreApplication::removeTranslator(&translator);
     QCoreApplication::processEvents();
@@ -7738,6 +8697,8 @@ void recognitionModelSelectorPreservesPopupStateAndScalesAndRetranslates() {
 }
 
 void imageConversionToolsExposeRecognitionActions() {
+    using Tool = ScreenshotToolPalette::Tool;
+    using adqt::widgets::AdSelect;
     require(snow_shot::storage::ScreenshotToolbarSettings().setTableQrTool(QStringLiteral("qr")),
             "recognition group fixture starts with the remembered barcode entry");
     ScreenshotToolPalette::Options options;
@@ -7762,7 +8723,7 @@ void imageConversionToolsExposeRecognitionActions() {
                 QStringList{
                     QStringLiteral("convert-to-html"), QStringLiteral("convert-to-markdown"),
                     QStringLiteral("latex-recognition"), QStringLiteral("barcode-recognition"),
-                    QStringLiteral("table-recognition")} &&
+                    QStringLiteral("document-recognition"), QStringLiteral("table-recognition")} &&
             group->accessibleName() == QStringLiteral("Table recognition"),
         "the recognition group initially shows the bottom tool even with a remembered QR entry");
     static_cast<void>(palette.sizeHint());
@@ -7789,12 +8750,12 @@ void imageConversionToolsExposeRecognitionActions() {
             popoverItems.push_back(itemId);
         }
     }
-    require(popoverItems == QStringList{QStringLiteral("table-recognition"),
-                                        QStringLiteral("barcode-recognition"),
-                                        QStringLiteral("latex-recognition"),
-                                        QStringLiteral("convert-to-markdown"),
-                                        QStringLiteral("convert-to-html")},
-            "recognition popover follows the configured stack from bottom to top");
+    require(
+        popoverItems ==
+            QStringList{QStringLiteral("table-recognition"), QStringLiteral("document-recognition"),
+                        QStringLiteral("barcode-recognition"), QStringLiteral("latex-recognition"),
+                        QStringLiteral("convert-to-markdown"), QStringLiteral("convert-to-html")},
+        "recognition popover follows the configured stack from bottom to top");
     for (auto* button : {markdownSource, markdown, htmlSource, html}) {
         const auto key = adqt::icons::describeIcon(button->iconRef()).key;
         require(key.pack == QStringLiteral("snow-shot") &&
@@ -7805,13 +8766,24 @@ void imageConversionToolsExposeRecognitionActions() {
     }
     int markdownRequests = 0;
     int htmlRequests = 0;
-    int settingsRequests = 0;
+    QStringList modelChanges;
     QObject::connect(&palette, &ScreenshotToolPalette::markdownRequested, &palette,
                      [&]() { ++markdownRequests; });
     QObject::connect(&palette, &ScreenshotToolPalette::htmlRequested, &palette,
                      [&]() { ++htmlRequests; });
-    QObject::connect(&palette, &ScreenshotToolPalette::imageConversionSettingsRequested, &palette,
-                     [&]() { ++settingsRequests; });
+    QObject::connect(&palette, &ScreenshotToolPalette::recognitionModelChanged, &palette,
+                     [&](const QString& model) { modelChanges.append(model); });
+    const QString builtIn = QStringLiteral("vision-a");
+    const QString custom = QStringLiteral("custom:vision");
+    ScreenshotRecognitionModelState conversionState;
+    conversionState.selection = builtIn;
+    conversionState.models = {
+        {builtIn, QStringLiteral("Built-in vision model"), false, QStringLiteral("default"), true},
+        {custom, QStringLiteral("Custom vision model"), false, QStringLiteral("default"), true},
+        {QStringLiteral("text"), QStringLiteral("Text model"), false, QStringLiteral("default"),
+         false},
+    };
+    palette.setRecognitionModelState(Tool::Markdown, conversionState);
     palette.setQrEnabled(false);
     palette.setTableEnabled(false);
     require(group->isEnabled() && markdown->isEnabled() && html->isEnabled() &&
@@ -7819,7 +8791,7 @@ void imageConversionToolsExposeRecognitionActions() {
                 !popoverButtonWithTooltip(popover, "Table recognition")->isEnabled(),
             "conversion options remain reachable when the selected barcode and table tools are "
             "unavailable");
-    palette.setLatexState(false, false);
+    palette.setLatexEnabled(false);
     palette.setImageConversionEnabled(false);
     require(!group->isEnabled(),
             "the recognition group disables only when all options are unavailable");
@@ -7832,29 +8804,39 @@ void imageConversionToolsExposeRecognitionActions() {
             "Markdown activates its own recognition tool");
     palette.setQrEnabled(true);
     palette.setTableEnabled(true);
-    auto* settings = palette.findChild<adqt::widgets::AdButton*>(
-        QStringLiteral("screenshotImageConversionSettingsButton"));
-    require(settings && !settings->isHidden(), "conversion activation exposes Settings");
+    require(!palette.findChild<adqt::widgets::AdButton*>(
+                QStringLiteral("screenshotImageConversionSettingsButton")),
+            "Markdown omits the conversion settings button");
+    auto* modelSelect =
+        palette.findChild<AdSelect*>(QStringLiteral("screenshotRecognitionModelSelect"));
+    require(modelSelect && !modelSelect->isHidden() && modelSelect->searchEnabled() &&
+                modelSelect->options().size() == 2 &&
+                modelSelect->currentValue().toString() == builtIn && modelChanges.isEmpty(),
+            "Markdown offers searchable built-in and custom vision models");
+    modelSelect->setCurrentValue(custom);
+    require(modelChanges == QStringList{custom}, "Markdown routes the selected vision model");
     for (auto* button : palette.actionPanel()->findChildren<adqt::widgets::AdButton*>()) {
-        require(button == settings ||
-                    button->objectName() == QStringLiteral("screenshotShowOriginalImageButton") ||
+        require(button->objectName() == QStringLiteral("screenshotShowOriginalImageButton") ||
                     button->isHidden(),
-                "conversion sub-toolbar contains original-image toggle and Settings");
+                "the original-image toggle is the only button in the conversion sub-toolbar");
     }
-    settings->click();
-    require(settingsRequests == 1, "Settings routes to conversion settings");
     reopenConversionOptions();
-    palette.setImageConversionBusy(true, false);
-    require(
-        markdown->busy() && group->busy() && !html->busy() && settings->isEnabled(),
-        "the group and active option show busy while Settings and other formats remain available");
+    palette.setRecognitionProgress({.markdown = true});
+    require(markdown->busy() && group->busy() && !html->busy() && modelSelect->isEnabled(),
+            "the group and active option show busy while the model select remains available");
     html->click();
     require(htmlRequests == 1 && palette.activeTool() == ScreenshotToolPalette::Tool::Html &&
-                !settings->isHidden() && !group->busy() &&
-                group->accessibleName() == QStringLiteral("Convert to HTML") &&
+                !palette.findChild<adqt::widgets::AdButton*>(
+                    QStringLiteral("screenshotImageConversionSettingsButton")) &&
+                !group->busy() && group->accessibleName() == QStringLiteral("Convert to HTML") &&
                 adqt::icons::describeIcon(group->iconRef()).key.name == QStringLiteral("html"),
             "HTML switches format and retains the conversion sub-toolbar");
-    palette.setLatexState(true, false);
+    require(!modelSelect->isHidden() && modelSelect->currentValue().toString() == custom &&
+                modelChanges == QStringList{custom},
+            "HTML shares the conversion model without emitting a new selection on activation");
+    modelSelect->setCurrentValue(builtIn);
+    require(modelChanges == QStringList{custom, builtIn}, "HTML routes the selected vision model");
+    palette.setLatexEnabled(true);
     reopenConversionOptions();
     auto* latex = popoverButtonWithTooltip(popover, "LaTeX formula recognition");
     int latexRequests = 0;
@@ -7864,20 +8846,24 @@ void imageConversionToolsExposeRecognitionActions() {
     latex->click();
     require(latexRequests == 1 && palette.activeTool() == ScreenshotToolPalette::Tool::Latex,
             "LaTeX activates through the recognition popup");
-    settings = palette.findChild<adqt::widgets::AdButton*>(
-        QStringLiteral("screenshotImageConversionSettingsButton"));
-    require(!settings || settings->isHidden(), "LaTeX has no conversion settings");
     auto* original = palette.findChild<adqt::widgets::AdButton*>(
         QStringLiteral("screenshotShowOriginalImageButton"));
     require(original && !original->isHidden(), "LaTeX retains QR's original image toggle");
-    palette.setLatexState(true, true);
+    auto* latexModelSelect =
+        palette.findChild<AdSelect*>(QStringLiteral("screenshotRecognitionModelSelect"));
+    require(latexModelSelect && latexModelSelect->options().size() == 2 &&
+                !latexModelSelect->currentValue().isValid() &&
+                latexModelSelect->placeholder() == QStringLiteral("Snow Shot visual understanding"),
+            "LaTeX keeps its own default vision model when leaving image conversion");
+    palette.setRecognitionProgress({.latex = true, .markdown = true});
     require(group->busy(), "LaTeX progress reaches the group button");
-    palette.setLatexState(true, false);
+    palette.setRecognitionProgress({.markdown = true});
     reopenConversionOptions();
     html->click();
-    settings = palette.findChild<adqt::widgets::AdButton*>(
-        QStringLiteral("screenshotImageConversionSettingsButton"));
-    require(settings != nullptr, "returning to HTML recreates conversion settings");
+    modelSelect = palette.findChild<AdSelect*>(QStringLiteral("screenshotRecognitionModelSelect"));
+    require(modelSelect && modelSelect->currentValue().toString() == builtIn &&
+                modelChanges == QStringList{custom, builtIn},
+            "returning to HTML restores the selected model without replaying the signal");
     const QString snapshots = qEnvironmentVariable("SNOW_SHOT_CONVERSION_SNAPSHOTS");
     if (!snapshots.isEmpty()) {
         require(QDir().mkpath(snapshots), "create conversion toolbar snapshot directory");
@@ -7888,7 +8874,7 @@ void imageConversionToolsExposeRecognitionActions() {
             appTheme.setThemeMode(dark ? snow_shot::presentation::styles::ThemeMode::Dark
                                        : snow_shot::presentation::styles::ThemeMode::Light);
             adqt::theme::ThemeManager::instance().applyTo(*qApp);
-            palette.setImageConversionBusy(false, false);
+            palette.setRecognitionProgress({});
             static_cast<void>(showPopoverForTrigger(group));
             const QString suffix = dark ? QStringLiteral("dark") : QStringLiteral("light");
             require(palette.grab().save(QDir(snapshots).filePath(
@@ -7913,8 +8899,7 @@ void imageConversionToolsExposeRecognitionActions() {
             "original-image button retranslates to Simplified Chinese");
     require(markdown->accessibleName() == QStringLiteral("转换为 Markdown") &&
                 html->accessibleName() == QStringLiteral("转换为 HTML") &&
-                group->accessibleName() == QStringLiteral("转换为 HTML") &&
-                settings->toolTip() == QStringLiteral("设置"),
+                group->accessibleName() == QStringLiteral("转换为 HTML"),
             "conversion buttons retranslate to Simplified Chinese");
     require(language.setLanguage(QStringLiteral("zh_TW")),
             "load Traditional Chinese toolbar labels");
@@ -7925,12 +8910,11 @@ void imageConversionToolsExposeRecognitionActions() {
             "original-image button retranslates to Traditional Chinese");
     require(markdown->accessibleName() == QStringLiteral("轉換為 Markdown") &&
                 html->accessibleName() == QStringLiteral("轉換為 HTML") &&
-                group->accessibleName() == QStringLiteral("轉換為 HTML") &&
-                settings->toolTip() == QStringLiteral("設定"),
+                group->accessibleName() == QStringLiteral("轉換為 HTML"),
             "conversion buttons retranslate to Traditional Chinese");
     require(language.setLanguage(QStringLiteral("en_US")), "restore English toolbar labels");
     QCoreApplication::processEvents();
-    palette.setImageConversionBusy(false, false);
+    palette.setRecognitionProgress({});
     group->click();
     require(!palette.activeTool().has_value() ||
                 palette.activeTool() == ScreenshotToolPalette::Tool::Select,
@@ -7938,11 +8922,8 @@ void imageConversionToolsExposeRecognitionActions() {
     group->click();
     require(htmlRequests == 3 && palette.activeTool() == ScreenshotToolPalette::Tool::Html,
             "the group trigger remembers and reactivates the selected conversion format");
-    settings = palette.findChild<adqt::widgets::AdButton*>(
-        QStringLiteral("screenshotImageConversionSettingsButton"));
-    const QPointer<adqt::widgets::AdButton> settingsGuard(settings);
     reopenConversionOptions();
-    palette.setLatexState(false, false);
+    palette.setLatexEnabled(false);
     palette.setImageConversionEnabled(false);
     require(group->isEnabled() && !markdown->isEnabled() && !html->isEnabled(),
             "barcode and table remain reachable when the selected conversion is unavailable");
@@ -7957,14 +8938,17 @@ void imageConversionToolsExposeRecognitionActions() {
     require(
         palette.activeTool() == ScreenshotToolPalette::Tool::Qr,
         "the recognition group can switch back to barcode after conversion becomes unavailable");
-    require(settingsGuard == nullptr || settingsGuard->isHidden(),
-            "leaving conversion removes its Settings control");
 }
 
 void ocrToolReplacesSelectionActionToolbarContents() {
+    const snow_shot::storage::TextRecognitionSettings recognitionSettings;
+    const QString priorModel = recognitionSettings.modelType();
+    const auto restoreModel = qScopeGuard([&] { recognitionSettings.setModelType(priorModel); });
+    require(recognitionSettings.setModelType(QStringLiteral("small")), "set initial OCR model");
     ScreenshotToolPalette::Options options;
     options.showSelectTool = true;
     options.showOcrTool = true;
+    options.showCopyAfterRecognition = true;
     options.showHistoryActions = true;
     ScreenshotToolPalette palette(options);
 
@@ -7989,6 +8973,8 @@ void ocrToolReplacesSelectionActionToolbarContents() {
     adqt::widgets::AdButton* sendToBack = buttonWithTooltip("Send to back");
     adqt::widgets::AdButton* edit = buttonWithTooltip("Edit");
     adqt::widgets::AdButton* translate = buttonWithTooltip("Text translation");
+    auto* copyAfterRecognition = actionPanel->findChild<adqt::widgets::AdCheckbox*>(
+        QStringLiteral("screenshotOcrCopyAfterRecognition"));
     adqt::widgets::AdButton* reset = buttonWithTooltip("Reset");
     adqt::widgets::AdButton* settings = buttonWithTooltip("Translation settings");
     auto* undo =
@@ -8001,14 +8987,16 @@ void ocrToolReplacesSelectionActionToolbarContents() {
         QStringLiteral("screenshotOcrTextFormattingSelect"));
     auto* punctuationSelect = palette.findChild<adqt::widgets::AdSelect*>(
         QStringLiteral("screenshotOcrTextPunctuationSelect"));
+    auto* modelSelect = palette.findChild<adqt::widgets::AdSelect*>(
+        QStringLiteral("screenshotOcrTextRecognitionModelSelect"));
     auto* targetSelect = palette.findChild<adqt::widgets::AdSelect*>(
         QStringLiteral("screenshotTranslationQuickTargetLanguageSelect"));
     auto* serviceSelect = palette.findChild<adqt::widgets::AdSelect*>(
         QStringLiteral("screenshotTranslationQuickServiceSelect"));
     require(sendToBack == nullptr && edit != nullptr && translate != nullptr && reset != nullptr &&
                 settings != nullptr && undo != nullptr && redo != nullptr &&
-                textSelects.size() == 4 && formattingSelect != nullptr &&
-                punctuationSelect != nullptr && targetSelect != nullptr &&
+                textSelects.size() == 5 && formattingSelect != nullptr &&
+                punctuationSelect != nullptr && modelSelect != nullptr && targetSelect != nullptr &&
                 targetSelect->isHidden() && serviceSelect != nullptr && serviceSelect->isHidden(),
             "the shared action panel should contain the OCR editing controls");
     require(
@@ -8020,10 +9008,45 @@ void ocrToolReplacesSelectionActionToolbarContents() {
                 !textSelects.at(1)->isHidden(),
             "OCR mode should replace selection actions with text editing controls");
     QLayout* actionLayout = actionPanel->layout();
-    require(actionLayout->indexOf(punctuationSelect) < actionLayout->indexOf(targetSelect) &&
+    require(copyAfterRecognition && !copyAfterRecognition->isHidden() &&
+                copyAfterRecognition->isEnabled() &&
+                actionLayout->indexOf(copyAfterRecognition) + 2 == actionLayout->indexOf(reset) &&
+                actionLayout->itemAt(actionLayout->indexOf(reset) - 1)->spacerItem(),
+            "copy after recognition is available immediately before Reset while OCR is pending");
+    require(actionLayout->indexOf(modelSelect) == actionLayout->indexOf(punctuationSelect) + 2 &&
+                actionLayout->itemAt(actionLayout->indexOf(punctuationSelect) + 1)->spacerItem() &&
+                actionLayout->indexOf(modelSelect) < actionLayout->indexOf(targetSelect) &&
                 actionLayout->indexOf(targetSelect) < actionLayout->indexOf(serviceSelect) &&
                 actionLayout->indexOf(serviceSelect) < actionLayout->indexOf(reset),
-            "quick translation service follows target language and precedes Reset");
+            "the recognition model immediately follows Punctuation in the shared layout");
+    const int punctuationWidth = punctuationSelect->width();
+    require(modelSelect->width() == punctuationWidth,
+            "the recognition model and punctuation selects have the same width");
+    const QStringList modelValues{QStringLiteral("extra_small"), QStringLiteral("small"),
+                                  QStringLiteral("medium"), QStringLiteral("russian_v5"),
+                                  QStringLiteral("korean_v5")};
+    const std::array<const char*, 5> modelLabels{"Multilingual (Fast)", "Multilingual",
+                                                 "Multilingual (Accurate)", "Russian", "Korean"};
+    require(!modelSelect->isHidden() && !modelSelect->allowClear() &&
+                modelSelect->lineEdit()->text() == QStringLiteral("Recognition: Multilingual") &&
+                !modelSelect->isEnabled(),
+            "OCR toolbar displays its configured model and waits for a valid image source");
+    palette.setRecognitionTextState({.canChangeModel = true});
+    int modelRequests = 0;
+    bool translateAfterModelChange = true;
+    QObject::connect(&palette, &ScreenshotToolPalette::textRecognitionModelRequested,
+                     [&](const QString& value, bool translateAfter) {
+                         ++modelRequests;
+                         translateAfterModelChange = translateAfter;
+                         require(recognitionSettings.setModelType(value), "save chosen OCR model");
+                     });
+    require(recognitionSettings.setModelType(QStringLiteral("medium")) &&
+                modelSelect->currentValue() == QStringLiteral("medium") && modelRequests == 0,
+            "changes from Settings refresh the toolbar without requesting OCR again");
+    modelSelect->setCurrentValue(QStringLiteral("russian_v5"));
+    require(modelSelect->isEnabled() && modelRequests == 1 && !translateAfterModelChange &&
+                modelSelect->lineEdit()->text() == QStringLiteral("Recognition: Russian"),
+            "choosing a model in Text recognition requests fresh OCR");
     int serviceRequests = 0;
     int catalogRequests = 0;
     QString requestedService;
@@ -8069,9 +9092,10 @@ void ocrToolReplacesSelectionActionToolbarContents() {
         actionLayout != nullptr && actionLayout->indexOf(edit) < actionLayout->indexOf(translate) &&
             actionLayout->indexOf(translate) < actionLayout->indexOf(textSelects.at(0)) &&
             actionLayout->indexOf(textSelects.at(0)) < actionLayout->indexOf(textSelects.at(1)) &&
-            actionLayout->indexOf(textSelects.at(1)) < actionLayout->indexOf(reset) &&
+            actionLayout->indexOf(textSelects.at(1)) <
+                actionLayout->indexOf(copyAfterRecognition) &&
             actionLayout->indexOf(reset) < actionLayout->indexOf(settings),
-        "OCR actions should be ordered Edit, Translate, formatting, punctuation, Reset, Settings");
+        "OCR text options precede the copy checkbox, Reset and Settings");
     require(!edit->isEnabled() && !reset->isEnabled(),
             "OCR editing controls should remain disabled before a text result exists");
     require(!edit->isCheckable(),
@@ -8082,7 +9106,7 @@ void ocrToolReplacesSelectionActionToolbarContents() {
         require(select->popupLayerMode() == adqt::widgets::AdSelect::PopupLayerMode::QtTool,
                 "OCR text select popups should use the Qt tool layer");
     }
-    palette.setTextEditingState(true, false);
+    palette.setRecognitionTextState({.available = true, .canChangeModel = true});
     require(edit->isEnabled() && !reset->isEnabled() && textSelects.at(0)->isEnabled() &&
                 textSelects.at(1)->isEnabled(),
             "a text result should enable editing operations but not Reset");
@@ -8106,12 +9130,32 @@ void ocrToolReplacesSelectionActionToolbarContents() {
                 "OCR toolbar uses shared values, order and localized labels");
         }
     };
-    for (const QString& locale :
-         {QStringLiteral("zh_CN"), QStringLiteral("zh_TW"), QStringLiteral("en_US")}) {
+    for (const QString& locale : {QStringLiteral("zh_CN"), QStringLiteral("zh_TW"),
+                                  QStringLiteral("ru"), QStringLiteral("en_US")}) {
         require(language.setLanguage(locale), "switch OCR formatting language");
         QCoreApplication::processEvents();
+        const QString copyLabel = QCoreApplication::translate("ScreenshotToolPalette",
+                                                              "Copy immediately after recognition");
+        require(copyAfterRecognition->text() == copyLabel &&
+                    copyAfterRecognition->accessibleName() == copyLabel &&
+                    copyAfterRecognition->width() >= copyAfterRecognition->sizeHint().width(),
+                "the checkbox fits its translated label and updates its accessible name");
         checkSharedOptions(formattingSelect, snow_shot::ocrFormattingOptions());
         checkSharedOptions(punctuationSelect, snow_shot::ocrPunctuationOptions());
+        const auto modelOptions = modelSelect->options();
+        require(modelOptions.size() == modelValues.size(), "toolbar exposes five OCR models");
+        for (qsizetype row = 0; row < modelOptions.size(); ++row) {
+            require(modelOptions[row].value == modelValues[row] &&
+                        modelOptions[row].label ==
+                            QCoreApplication::translate("ScreenshotToolPalette",
+                                                        modelLabels.at(static_cast<size_t>(row))),
+                    "OCR model options preserve value order and translate the popup labels");
+        }
+        require(modelSelect->lineEdit()->text() ==
+                        QCoreApplication::translate("ScreenshotToolPalette", "Recognition: %1")
+                            .arg(modelOptions[3].label) &&
+                    modelRequests == 1,
+                "the selected OCR model and caption retranslate without changing settings");
         for (int row = 0; row < targetSelect->model()->rowCount(); ++row) {
             const auto& option = snow_shot::translation::translationLanguages()[row];
             const auto index = targetSelect->model()->index(row, 0);
@@ -8154,7 +9198,7 @@ void ocrToolReplacesSelectionActionToolbarContents() {
     require(formattingSelect->currentValue().toString() == QStringLiteral("remove") &&
                 punctuationSelect->currentValue().toString() == QStringLiteral("full"),
             "active OCR transforms should remain displayed on both selects");
-    palette.setTextTransformSelections({}, {});
+    palette.setRecognitionTextState({.available = true, .canChangeModel = true});
     require(!formattingSelect->currentValue().isValid() &&
                 !punctuationSelect->currentValue().isValid(),
             "published manual-edit state should clear both OCR transform selections");
@@ -8170,26 +9214,47 @@ void ocrToolReplacesSelectionActionToolbarContents() {
     require(requestedFormatting == QStringLiteral("none") &&
                 requestedPunctuation == QStringLiteral("none"),
             "both toolbars can explicitly request the shared None choice");
-    palette.setTextEditingState(true, true);
-    palette.setTextTranslationState(true, false, false, false, false, false);
+    palette.setRecognitionTextState({.available = true,
+                                     .mode = ScreenshotRecognitionTextState::Mode::Editing,
+                                     .canChangeModel = true});
     require(edit->buttonStyle() == adqt::widgets::AdButton::ButtonStyle::Solid &&
                 edit->accentRole() == adqt::widgets::AdButton::AccentRole::Primary &&
                 reset->isEnabled(),
             "Edit Reset should remain enabled after translation state is published");
-    palette.setTextTranslationState(true, false, true);
+    palette.setRecognitionTextState({.available = true,
+                                     .mode = ScreenshotRecognitionTextState::Mode::Editing,
+                                     .streaming = true,
+                                     .canChangeModel = true});
     require(reset->isEnabled() && formattingSelect->isEnabled() && punctuationSelect->isEnabled(),
             "background translation must not lock source OCR editing controls");
-    palette.setTextTranslationState(true, false, false);
+    palette.setRecognitionTextState({.available = true,
+                                     .mode = ScreenshotRecognitionTextState::Mode::Editing,
+                                     .canChangeModel = true});
     auto* ocrToolButton =
         qobject_cast<adqt::widgets::AdButton*>(controlWithTooltip(palette, "Text recognition"));
     require(ocrToolButton != nullptr &&
                 buttonBackgroundSample(*edit) == buttonBackgroundSample(*ocrToolButton),
             "the active OCR edit control should match the main toolbar active background");
-    palette.setTextEditingState(true, true, true, false);
+    palette.setRecognitionTextState({.available = true,
+                                     .mode = ScreenshotRecognitionTextState::Mode::Editing,
+                                     .canUndo = true,
+                                     .canChangeModel = true});
     require(undo->isEnabled() && !redo->isEnabled(),
             "OCR editing should expose the text document's undo state on the toolbar");
-    palette.setTextEditingState(true, false);
-    palette.setTextTranslationState(true, true, true, false, false, false);
+    palette.setRecognitionTextState({.available = true,
+                                     .mode = ScreenshotRecognitionTextState::Mode::Translation,
+                                     .streaming = true,
+                                     .canChangeModel = true});
+    modelSelect->setCurrentValue(QStringLiteral("korean_v5"));
+    require(copyAfterRecognition->isHidden(),
+            "the screenshot copy option is hidden during translation");
+    require(!modelSelect->isHidden() && modelRequests == 2 && translateAfterModelChange &&
+                modelSelect->lineEdit()->text() == QStringLiteral("Recognition: Korean"),
+            "the same control in Text translation requests OCR followed by translation");
+    require(palette.setPhysicalScale(1.5) && punctuationSelect->width() > punctuationWidth &&
+                modelSelect->width() == punctuationSelect->width(),
+            "the recognition model and punctuation selects scale to the same width");
+    require(palette.setPhysicalScale(1.0), "restore the OCR toolbar scale");
     require(!targetSelect->isHidden() && targetSelect->isEnabled() && targetSelect->searchEnabled(),
             "quick target is visible and remains searchable during streaming");
     require(!serviceSelect->isHidden() && serviceSelect->isEnabled() &&
@@ -8210,27 +9275,37 @@ void ocrToolReplacesSelectionActionToolbarContents() {
     targetSelect->setCurrentValue(QStringLiteral("ko"));
     require(targetRequests == 1 && requestedTarget == QStringLiteral("ko"),
             "quick target publishes a primary-language change");
-    require(translate->isEnabled() &&
+    require(edit->isEnabled() && translate->isEnabled() &&
+                edit->buttonStyle() == adqt::widgets::AdButton::ButtonStyle::Solid &&
                 translate->buttonStyle() == adqt::widgets::AdButton::ButtonStyle::Solid &&
                 !reset->isEnabled() && !textSelects.at(0)->isEnabled() &&
                 !textSelects.at(1)->isEnabled() && settings->isEnabled(),
             "streaming translation should remain dismissible while edits stay locked");
-    palette.setTextTranslationState(true, true, false, true, false, true);
+    palette.setRecognitionTextState({.available = true,
+                                     .mode = ScreenshotRecognitionTextState::Mode::Translation,
+                                     .canUndo = true,
+                                     .canReset = true,
+                                     .canChangeModel = true});
     require(reset->isEnabled() && undo->isEnabled() && !redo->isEnabled() &&
                 formattingSelect->isEnabled() && punctuationSelect->isEnabled(),
             "completed translation should expose Reset, history, and text formatting");
-    palette.setTextTranslationState(true, true, false, false, false, false, true);
+    palette.setRecognitionTextState(
+        {.available = true,
+         .mode = ScreenshotRecognitionTextState::Mode::OverlayTranslation,
+         .canChangeModel = true});
     require(edit->isEnabled() && translate->isEnabled() && settings->isEnabled() &&
+                edit->buttonStyle() == adqt::widgets::AdButton::ButtonStyle::Text &&
+                translate->buttonStyle() == adqt::widgets::AdButton::ButtonStyle::Solid &&
                 !reset->isEnabled() && !undo->isEnabled() && !redo->isEnabled() &&
                 !formattingSelect->isEnabled() && !punctuationSelect->isEnabled(),
-            "overlay translation should retain source Edit and settings without translation "
-            "editing controls");
-    palette.setTextTranslationState(true, false, false, false, false, false);
+            "the overlay keeps Text translation active and Edit available");
+    palette.setRecognitionTextState({.available = true, .canChangeModel = true});
     require(edit->buttonStyle() == adqt::widgets::AdButton::ButtonStyle::Text &&
                 edit->accentRole() == adqt::widgets::AdButton::AccentRole::Neutral &&
                 !reset->isEnabled(),
             "Edit should return to its inactive state after text editing exits");
     palette.setActiveTool(ScreenshotToolPalette::Tool::Ocr);
+    require(!copyAfterRecognition->isHidden(), "returning to OCR restores the copy option");
     require(targetSelect->isHidden() && serviceSelect->isHidden(),
             "quick target and service are hidden outside Text Translation");
     palette.setTextTranslationServices({}, {}, false);
@@ -8259,7 +9334,7 @@ void recognitionToolsKeepDrawingToolsAvailable() {
     ScreenshotToolPalette palette(options);
     const char* const drawingTools[] = {
         "Select elements", "Shape",  "Arrow",  "Line",      "Brush", "Text",
-        "Sequence number", "Filter", "Eraser", "Watermark",
+        "Sequence number", "Mosaic", "Eraser", "Watermark",
     };
 
     palette.setActiveTool(ScreenshotToolPalette::Tool::Ocr);
@@ -8390,7 +9465,99 @@ void repeatingDrawingShortcutsReturnsToSelect() {
             "unknown shortcuts should leave the active tool unchanged");
 }
 
-void repeatingActionShortcutsReturnsToSelect() {
+void repeatedToolsReturnToTheirToolbarDefault() {
+    using Tool = ScreenshotToolPalette::Tool;
+    using Presentation = ScreenshotToolPalette::MoveToolPresentation;
+    struct ToolbarCase {
+        bool recording;
+        bool move;
+        Presentation presentation;
+    };
+    for (const auto& fixture : {ToolbarCase{false, true, Presentation::EditSelection},
+                                ToolbarCase{false, true, Presentation::ResizeWindow},
+                                ToolbarCase{true, false, Presentation::EditSelection},
+                                ToolbarCase{false, true, Presentation::Pan},
+                                ToolbarCase{false, false, Presentation::EditSelection}}) {
+        ScreenshotToolPalette::Options options;
+        options.showMoveTool = fixture.move;
+        options.moveToolPresentation = fixture.presentation;
+        options.showRecordingControls = fixture.recording;
+        options.recordingDrawingMode = fixture.recording;
+        options.showOcrTool = !fixture.recording;
+        options.enableStyleToolbar = false;
+        ScreenshotToolPalette palette(options);
+        const Tool defaultTool = fixture.move ? Tool::Move : Tool::Select;
+        const auto requireDefault = [&] {
+            require(fixture.recording ? !palette.activeTool().has_value() &&
+                                            palette.recordingExportSettingsVisible()
+                                      : palette.activeTool() == defaultTool,
+                    "repeated activation must restore the owning toolbar's default");
+        };
+        int moves = 0, selects = 0;
+        QObject::connect(&palette, &ScreenshotToolPalette::moveRequested, [&] { ++moves; });
+        QObject::connect(&palette, &ScreenshotToolPalette::selectRequested, [&] { ++selects; });
+        for (const auto& [tool, tooltip] :
+             {std::pair{Tool::Select, "Select elements"}, std::pair{Tool::Shape, "Shape"},
+              std::pair{Tool::Ocr, "Text recognition"}}) {
+            if (tool == Tool::Ocr && fixture.recording)
+                continue;
+            auto* button =
+                qobject_cast<adqt::widgets::AdButton*>(controlWithTooltip(palette, tooltip));
+            require(button != nullptr, "the tool toggle fixture must expose its command");
+            for (const bool shortcut : {false, true}) {
+                palette.clearActiveTool();
+                const auto activate = [&] {
+                    if (shortcut)
+                        require(palette.activateToolShortcut(tool), "tool shortcut must activate");
+                    else
+                        button->click();
+                };
+                activate();
+                require(palette.activeTool() == tool && !palette.recordingExportSettingsVisible(),
+                        "the first activation must select the requested tool");
+                const int previousMoves = moves, previousSelects = selects;
+                palette.setActiveTool(tool);
+                palette.setActiveTool(tool);
+                require(palette.activeTool() == tool && moves == previousMoves &&
+                            selects == previousSelects,
+                        "programmatic synchronization must not toggle or dispatch commands");
+                activate();
+                requireDefault();
+                require(moves == previousMoves + (defaultTool == Tool::Move ? 1 : 0) &&
+                            selects == previousSelects + (defaultTool == Tool::Move ? 0 : 1),
+                        "returning to the default must dispatch its existing command once");
+            }
+        }
+        if (fixture.recording) {
+            auto* settings = palette.findChild<adqt::widgets::AdButton*>(
+                QStringLiteral("screenRecordingExportSettings"));
+            require(settings != nullptr, "recording must expose Export settings");
+            settings->click();
+            settings->click();
+            requireDefault();
+        } else if (defaultTool == Tool::Move) {
+            require(palette.activateToolShortcut(Tool::Move),
+                    "Move shortcut must remain available");
+            requireDefault();
+            const char* tooltip = fixture.presentation == Presentation::Pan ? "Pan"
+                                  : fixture.presentation == Presentation::EditSelection
+                                      ? "Edit selection"
+                                      : "Resize window";
+            auto* move =
+                qobject_cast<adqt::widgets::AdButton*>(controlWithTooltip(palette, tooltip));
+            require(move != nullptr, "the toolbar must expose its default tool");
+            move->click();
+            requireDefault();
+        }
+        palette.setActiveTool(Tool::Shape);
+        auto* shape = qobject_cast<adqt::widgets::AdButton*>(controlWithTooltip(palette, "Shape"));
+        shape->setEnabled(false);
+        require(!palette.activateToolShortcut(Tool::Shape) && palette.activeTool() == Tool::Shape,
+                "a disabled active tool must not toggle through its shortcut");
+    }
+}
+
+void repeatingActionShortcutsReturnsToDefault() {
     using Tool = ScreenshotToolPalette::Tool;
     ScreenshotToolPalette::Options options;
     options.showMoveTool = true;
@@ -8401,21 +9568,20 @@ void repeatingActionShortcutsReturnsToSelect() {
     options.showScrollingScreenshotTool = true;
     options.enableStyleToolbar = false;
     ScreenshotToolPalette palette(options);
-    int selectRequests = 0;
-    QObject::connect(&palette, &ScreenshotToolPalette::selectRequested,
-                     [&selectRequests]() { ++selectRequests; });
+    int moveRequests = 0;
+    QObject::connect(&palette, &ScreenshotToolPalette::moveRequested,
+                     [&moveRequests]() { ++moveRequests; });
     for (const Tool tool : {Tool::Move, Tool::Ocr, Tool::TextTranslation, Tool::Table, Tool::Qr,
                             Tool::ScrollingScreenshot}) {
         palette.setActiveTool(Tool::Select);
         require(palette.activateToolShortcut(tool) && palette.activeToolForTests() == tool,
                 "an action shortcut should activate its tool");
-        const int previousSelectRequests = selectRequests;
-        require(palette.activateToolShortcut(tool) &&
-                    palette.activeToolForTests() == Tool::Select &&
-                    selectRequests == previousSelectRequests + 1,
-                "repeating an active action shortcut should request Select exactly once");
+        const int previousMoveRequests = moveRequests;
+        require(palette.activateToolShortcut(tool) && palette.activeToolForTests() == Tool::Move &&
+                    moveRequests == previousMoveRequests + 1,
+                "repeating an active action shortcut should request Move exactly once");
         palette.setActiveTool(tool);
-        require(palette.activateToolShortcut(tool) && palette.activeToolForTests() == Tool::Select,
+        require(palette.activateToolShortcut(tool) && palette.activeToolForTests() == Tool::Move,
                 "shortcuts should toggle tools activated through another input path");
     }
 }
@@ -8433,6 +9599,7 @@ void groupedToolShortcutsToggleOnlyTheRequestedTool() {
                 settings.setLastFilterTool(QStringLiteral("pen-filter")),
             "grouped shortcut tests must start from known remembered drawing modes");
     ScreenshotToolPalette::Options options;
+    options.showMoveTool = true;
     options.showLineTool = true;
     options.showHighlightTool = true;
     options.showSpotlightTool = true;
@@ -8453,8 +9620,8 @@ void groupedToolShortcutsToggleOnlyTheRequestedTool() {
                 palette.activeToolForTests() == Tool::Arrow,
             "a shortcut should activate a different tool even when it shares the active button");
     require(palette.activateDrawingShortcut(QStringLiteral("arrow")) &&
-                palette.activeToolForTests() == Tool::Select,
-            "repeating a grouped tool shortcut should return to Select");
+                palette.activeToolForTests() == Tool::Move,
+            "repeating a grouped tool shortcut should return to Edit selection");
 
     for (const auto& [id, sibling, tool] :
          {std::tuple{"highlight", Tool::Spotlight, Tool::BrushHighlight},
@@ -8469,17 +9636,18 @@ void groupedToolShortcutsToggleOnlyTheRequestedTool() {
                                    std::pair{"filter", Tool::RectangleFilter}}) {
         palette.setActiveTool(tool);
         require(palette.activateDrawingShortcut(QString::fromLatin1(id)) &&
-                    palette.activeToolForTests() == Tool::Select,
+                    palette.activeToolForTests() == Tool::Move,
                 "shortcuts should toggle the active highlight or filter variant");
     }
 
     options.recordingDrawingMode = true;
+    options.showRecordingControls = true;
     ScreenshotToolPalette recordingPalette(options);
     require(recordingPalette.activateDrawingShortcut(QStringLiteral("shape")) &&
                 recordingPalette.activateDrawingShortcut(QStringLiteral("shape")) &&
-                recordingPalette.activeToolForTests() == Tool::Select &&
-                !recordingPalette.recordingExportSettingsVisible(),
-            "repeated recording shortcuts must return to Select");
+                !recordingPalette.activeToolForTests().has_value() &&
+                recordingPalette.recordingExportSettingsVisible(),
+            "repeated recording shortcuts must return to Export settings");
     recordingPalette.setActiveTool(Tool::Shape);
     recordingPalette.setActiveTool(Tool::Shape);
     require(recordingPalette.activeToolForTests() == Tool::Shape &&
@@ -8576,8 +9744,11 @@ void hiddenToolbarShortcutsPreserveToolsAndLayouts() {
             options.showTableTool = options.showQrTool = options.showScrollingScreenshotTool = true;
             options.showScreenRecordButton = options.showSaveButton = options.showHistoryActions =
                 true;
-            options.actions = ScreenshotToolPalette::PinAction | ScreenshotToolPalette::CopyAction |
-                              ScreenshotToolPalette::CancelAction;
+            options.actions =
+                ScreenshotToolPalette::CopyAction | ScreenshotToolPalette::CancelAction;
+            // The pinned toolbar does not expose a second Pin action.
+            if (actionKind == ScreenshotToolbarLayoutKind::ActionTools)
+                options.actions |= ScreenshotToolPalette::PinAction;
             options.actionToolsLayoutKind = actionKind;
             options.toolbarLayout = initiallyHidden ? hiddenDrawing : layout::normalizedLayout({});
             options.actionToolsLayout =
@@ -8627,8 +9798,8 @@ void hiddenToolbarShortcutsPreserveToolsAndLayouts() {
                     "each hidden drawing hotkey activates its remembered tool once with settings");
                 verifyHidden();
                 require(palette.activateDrawingShortcut(id) && requests == 1 &&
-                            palette.activeTool() == Tool::Select,
-                        "each hidden drawing hotkey retains toggle-to-Select behavior");
+                            palette.activeTool() == Tool::Move,
+                        "each hidden drawing hotkey returns to the default Move tool");
                 QObject::disconnect(connection);
             }
             struct ActionCommand {
@@ -8652,6 +9823,9 @@ void hiddenToolbarShortcutsPreserveToolsAndLayouts() {
                 {"redo", &ScreenshotToolPalette::redoRequested},
             };
             for (const auto& command : actionCommands) {
+                if (actionKind == ScreenshotToolbarLayoutKind::PinnedActionTools &&
+                    QLatin1String(command.id) == QLatin1String("pin_to_screen"))
+                    continue;
                 palette.setActiveTool(Tool::Select);
                 palette.setHistoryState({true, true});
                 int requests = 0;
@@ -8766,7 +9940,7 @@ void screenshotShortcutsShareButtonCommandsAndAvailability() {
                 palette.activateScreenshotShortcut(QStringLiteral("table_recognition")) &&
                 palette.activeToolForTests() == Tool::Table,
             "the enabled recognition option must remain reachable through its shortcut");
-    palette.setTableEditingState(true, true, false, false, false, false);
+    palette.setTableEditingState({.available = true, .canUndo = true});
     require(palette.activateScreenshotShortcut(QStringLiteral("undo")) &&
                 !palette.activateScreenshotShortcut(QStringLiteral("redo")),
             "recognition history shortcuts must use the toolbar's history availability");
@@ -8826,11 +10000,12 @@ void tableToolExposesStructureActionsAndOwnHistoryState() {
                 !undo->isEnabled() && !redo->isEnabled(),
             "table commands should remain disabled until a recognized document is ready");
 
-    palette.setTableEditingState(true, true, false, true, false, true);
+    palette.setTableEditingState(
+        {.available = true, .canUndo = true, .canMerge = true, .canReset = true});
     require(open->isEnabled(), "a recognized table enables spreadsheet opening");
-    palette.setTableBusy(true);
+    palette.setRecognitionProgress({.table = true});
     require(!open->isEnabled(), "busy table recognition disables spreadsheet opening");
-    palette.setTableBusy(false);
+    palette.setRecognitionProgress({});
     open->click();
     require(openRequests == 1, "one open click dispatches one command");
     require(merge->isEnabled() && !split->isEnabled() && reset->isEnabled() && undo->isEnabled() &&
@@ -8853,7 +10028,8 @@ void tableToolExposesStructureActionsAndOwnHistoryState() {
                      [&resetRequests]() { ++resetRequests; });
     merge->click();
     reset->click();
-    palette.setTableEditingState(true, true, true, false, true, true);
+    palette.setTableEditingState(
+        {.available = true, .canUndo = true, .canRedo = true, .canSplit = true, .canReset = true});
     split->click();
     require(mergeRequests == 1 && splitRequests == 1 && resetRequests == 1,
             "enabled table action buttons should forward exactly one command");
@@ -9010,6 +10186,22 @@ void mixedColorsKeepUniformStyleButtonsActive() {
     palette.setStyleToolbarState(selectedState);
     requireControlActive(palette, "No fill",
                          "uniform Border mode stays active when stored fill colors differ");
+    const QImage mixedSwatch = renderButton(*fillPicker->triggerContent());
+    require(mixedSwatch.pixelColor(mixedSwatch.width() / 2, (mixedSwatch.height() - 1) / 2) ==
+                snow_shot::presentation::styles::generateThemeColorScheme().map.colorError,
+            "uniform No fill shows a red diagonal even when the stored colors differ");
+    int edits = 0;
+    quint32 properties = 0;
+    observePaletteStyleEdit<SnowCanvasShapeEdit>(palette,
+                                                 [&](const SnowCanvasShapeStyle&, quint32 flags) {
+                                                     ++edits;
+                                                     properties = flags;
+                                                 });
+    fillPicker->commitValue(adqt::widgets::AdColorValue::solid(QColor(42, 99, 101)));
+    require(edits == 1 && properties == (SnowCanvasShapeStylePropertyFillColor |
+                                         SnowCanvasShapeStylePropertyFillStyle),
+            "resolving mixed colors under No fill must also enable Solid fill");
+    requireControlActive(palette, "Solid fill", "resolving mixed colors activates Solid fill");
     const QColor color(QStringLiteral("#FFCCC7"));
     selectedState.shapeStyle.fill = color;
     selectedState.shapeStyleMixed = SnowCanvasShapeStylePropertyFillStyle;
@@ -9017,6 +10209,10 @@ void mixedColorsKeepUniformStyleButtonsActive() {
     const QImage triggerImage = renderButton(*fillPicker->triggerContent());
     require(triggerImage.pixelColor(triggerImage.rect().center()) == color,
             "mixed fill styles retain the uniform color block in the color trigger");
+    require(edits == 1, "loading mixed fill styles must not issue an edit");
+    fillPicker->commitValue(adqt::widgets::AdColorValue::solid(QColor(23, 67, 109)));
+    require(edits == 2 && properties == SnowCanvasShapeStylePropertyFillColor,
+            "a color change must preserve mixed fill styles");
 }
 
 void rectangleStyleUsesScreenshotCreationDefaults() {
@@ -9068,14 +10264,14 @@ void lineToolIsDiscoverableSelectableAndUsesLinearStyleControls() {
         palette.findChild<QWidget*>(QStringLiteral("screenshotArrowStyleControls"));
     require(arrowControls == nullptr || arrowControls->isHidden(),
             "Line should not materialize or expose Arrow-only controls");
-    require(controlWithTooltip(palette, "Current stroke width") != nullptr &&
+    require(numericControlWithLabel(palette, "Stroke width") != nullptr &&
                 colorPickerWithAccessibleName(palette, "Stroke color") != nullptr &&
                 colorPickerWithAccessibleName(palette, "Fill color") != nullptr,
             "Line should expose stroke color, stroke width, and fill controls");
     auto* lineOpacity =
         palette.findChild<adqt::widgets::AdButton*>(QStringLiteral("screenshotLineOpacityButton"));
     require(lineOpacity == nullptr, "Line should not expose an opacity control");
-    require(controlWithTooltip(palette, "Corner radius (scroll to adjust)") == nullptr,
+    require(numericControlWithLabel(palette, "Corner radius") == nullptr,
             "Line should not materialize Rectangle-only corner radius");
 
     int lineStyleChangeCount = 0;
@@ -9089,11 +10285,122 @@ void lineToolIsDiscoverableSelectableAndUsesLinearStyleControls() {
         });
     clickStyleControl(palette, "Stroke width 4");
     require(lineStyleChangeCount == 1, "Line stroke edits should emit a Line-specific style patch");
-    SnowCanvasWidget canvas;
+    SnowCanvasRuntime canvasRuntime;
+    SnowCanvasWidget canvas{canvasRuntime};
     require(canvas.setCanvasTool(SnowCanvasTool::Line),
             "the canvas should accept the distinct Line tool identity");
     require(canvas.canvasTool() == SnowCanvasTool::Line,
             "the canvas should retain Line while using shared linear geometry");
+}
+
+void annotationShortcutCyclesPrimaryOptions() {
+    using Tool = ScreenshotToolPalette::Tool;
+    using Group = adqt::widgets::AdRadioButtonGroup;
+    const auto& shortcut = snow_shot::shortcuts::kCycleAnnotationToolOptions;
+    ScreenshotToolPalette palette(ScreenshotToolPalette::Options{});
+    const auto buttonWithLabel = [&](const char* label) -> QAbstractButton* {
+        const auto groups =
+            palette.findChildren<Group*>(QStringLiteral("screenshotAnnotationOptionGroup"));
+        for (const auto* group : groups) {
+            for (auto* button : group->buttons()) {
+                if (tooltipMatches(button->toolTip(), QString::fromUtf8(label)))
+                    return button;
+            }
+        }
+        return nullptr;
+    };
+    std::optional<SnowCanvasTool> requested;
+    snow_shot::presentation::bindScreenshotCanvasToolRequests(
+        palette, palette, [&](SnowCanvasTool tool) { requested = tool; });
+    struct OptionCycle {
+        Tool tool;
+        QList<const char*> labels;
+        QList<SnowCanvasTool> canvasTools;
+    };
+    const OptionCycle cycles[] = {
+        {Tool::Shape, {"Rectangle", "Ellipse", "Diamond"}, {}},
+        {Tool::Arrow, {"Straight arrow", "Curved arrow", "Elbow arrow"}, {}},
+        {Tool::Line, {"Straight line", "Curved line"}, {}},
+        {Tool::Angle, {"360° angle", "180° angle"}, {}},
+        {Tool::Brush, {"Regular brush", "Pressure-sensitive brush"}, {}},
+        {Tool::BrushHighlight,
+         {"Brush highlight", "Rectangle highlight"},
+         {SnowCanvasTool::PenHighlight, SnowCanvasTool::RectangleHighlight}},
+        {Tool::Spotlight, {"Rectangle", "Ellipse", "Diamond"}, {}},
+        {Tool::Magnifier, {"Rectangle", "Ellipse", "Diamond"}, {}},
+        {Tool::SequenceNumber,
+         {"Outlined circle", "Solid circle", "Outlined square", "Solid square", "Circle"},
+         {}},
+        {Tool::SpeechBubble, {"Rectangle", "Ellipse", "Diamond", "Thought bubble"}, {}},
+        {Tool::BrushFilter,
+         {"Brush mosaic", "Rectangle mosaic", "Auto mosaic"},
+         {SnowCanvasTool::PenFilter, SnowCanvasTool::RectangleFilter, SnowCanvasTool::AutoFilter}},
+        {Tool::Eraser,
+         {"Element eraser", "Rectangle eraser", "Brush eraser", "Smart erase"},
+         {SnowCanvasTool::Eraser, SnowCanvasTool::RectangleEraser, SnowCanvasTool::BrushEraser,
+          SnowCanvasTool::SmartEraser}},
+    };
+    for (const auto& cycle : cycles) {
+        palette.setActiveTool(cycle.tool);
+        auto* first = buttonWithLabel(cycle.labels.first());
+        require(first != nullptr, cycle.labels.first());
+        first->click();
+        for (qsizetype step = 1; step <= cycle.labels.size(); ++step) {
+            requested.reset();
+            require(palette.canActivateDrawingShortcut(shortcut) &&
+                        palette.activateDrawingShortcut(shortcut),
+                    cycle.labels.first());
+            const qsizetype index = step % cycle.labels.size();
+            auto* selected = buttonWithLabel(cycle.labels.at(index));
+            require(selected && selected->isChecked(), cycle.labels.at(index));
+            require(cycle.canvasTools.isEmpty() ? !requested
+                                                : requested == cycle.canvasTools.at(index),
+                    "option cycling must dispatch the same canvas command as clicking");
+        }
+    }
+
+    palette.setActiveTool(Tool::Shape);
+    auto* ellipse = buttonWithLabel("Ellipse");
+    require(ellipse != nullptr, "Shape must expose the Ellipse option");
+    ellipse->setEnabled(false);
+    require(palette.activateDrawingShortcut(shortcut) &&
+                palette.creationStyleDefaults().rectangle.shape ==
+                    SnowCanvasRectangleShape::Diamond,
+            "cycling Shape must skip a disabled option and update its creation style");
+
+    palette.setActiveTool(Tool::Distance);
+    using Unit = SnowCanvasDistanceUnit;
+    auto* unitsRow =
+        palette.findChild<QWidget*>(QStringLiteral("screenshotDistanceUnitButtonGroup"));
+    auto* units = unitsRow ? unitsRow->findChild<Group*>() : nullptr;
+    require(units && units->button(static_cast<int>(Unit::Mm)), "distance units are available");
+    units->button(static_cast<int>(Unit::Mm))->click();
+    for (const auto unit : {Unit::Cm, Unit::M, Unit::Km, Unit::Px, Unit::Pt, Unit::In, Unit::Ft,
+                            Unit::Um, Unit::Mm}) {
+        require(palette.activateDrawingShortcut(shortcut) &&
+                    palette.creationStyleDefaults().distance.unit == unit,
+                "distance cycling must include every real unit and wrap");
+    }
+    require(!units->button(static_cast<int>(Unit::Mm))->isHidden() &&
+                units->checkedId() == static_cast<int>(Unit::Mm),
+            "distance cycling synchronizes the visible unit selector");
+
+    palette.setActiveTool(Tool::Brush);
+    SnowCanvasStyleToolbarState mixed;
+    mixed.source = SnowCanvasStyleToolbarSource::SelectedFreeDraw;
+    mixed.shapeStyleMixed = SnowCanvasShapeStyleMixedBrushMode;
+    palette.setStyleToolbarState(mixed);
+    require(palette.activateDrawingShortcut(shortcut) &&
+                buttonWithLabel("Regular brush")->isChecked(),
+            "cycling a mixed selection must begin at the first option");
+    palette.setStyleToolbarVisible(false);
+    require(!palette.canActivateDrawingShortcut(shortcut) &&
+                !palette.activateDrawingShortcut(shortcut),
+            "cycling is inapplicable when the style toolbar is hidden");
+    palette.setActiveTool(Tool::Text);
+    require(!palette.canActivateDrawingShortcut(shortcut) &&
+                !palette.activateDrawingShortcut(shortcut),
+            "unsupported tools must leave the shortcut unhandled");
 }
 
 void pressureBrushToolbarPreservesStylesAndMixedSelection() {
@@ -9202,7 +10509,8 @@ void pressureBrushPreferencePersistsAndRejectsUnknownValues() {
     ScreenshotToolPalette::Options options;
     options.styleDefaults = defaults;
     ScreenshotToolPalette palette(options);
-    SnowCanvasWidget canvas;
+    SnowCanvasRuntime canvasRuntime;
+    SnowCanvasWidget canvas{canvasRuntime};
     ScreenshotStyleBinding binding(palette, canvas, &palette);
     applyScreenshotCanvasToolStyles(canvas, defaults);
     QObject::connect(&canvas, &SnowCanvasWidget::styleToolbarStateChanged, &palette,
@@ -9284,7 +10592,7 @@ void brushToolIsDistinctAndUsesIndependentPathStyleControls() {
     auto* opacity = palette.findChild<adqt::widgets::AdButton*>(
         QStringLiteral("screenshotFreeDrawOpacityButton"));
     require(opacity == nullptr, "Free Draw should not expose opacity");
-    require(controlWithTooltip(palette, "Corner radius (scroll to adjust)") == nullptr,
+    require(numericControlWithLabel(palette, "Corner radius") == nullptr,
             "Free Draw should not materialize Rectangle-only corner radius");
 
     int brushPatchCount = 0;
@@ -9299,7 +10607,8 @@ void brushToolIsDistinctAndUsesIndependentPathStyleControls() {
     clickStyleControl(palette, "Stroke width 4");
     require(brushPatchCount == 1, "Free Draw style edits should use its own shape kind");
 
-    SnowCanvasWidget canvas;
+    SnowCanvasRuntime canvasRuntime;
+    SnowCanvasWidget canvas{canvasRuntime};
     require(canvas.setCanvasTool(SnowCanvasTool::FreeDraw), "canvas should accept Free Draw");
     require(canvas.canvasTool() == SnowCanvasTool::FreeDraw,
             "canvas should retain Free Draw identity");
@@ -9461,38 +10770,87 @@ void highlightVariantsUseConfiguredPopoverGroup() {
             "leaving the highlight tools should clear the trigger and option states");
 }
 
-void highlightStyleToolbarWidthTracksActiveMode() {
+void modeSwitchesKeepStyleEditorsInPlace() {
+    using Tool = ScreenshotToolPalette::Tool;
     ScreenshotToolPalette::Options options;
     options.showHighlightTool = true;
+    options.showFilterTool = true;
+    options.showEraserTool = true;
     ScreenshotToolPalette palette(options);
+    palette.show();
+    int edits = 0;
+    int categories = 0;
+    palette.setStyleEditHandler([&](const SnowCanvasStyleEdit&) {
+        ++edits;
+        return true;
+    });
+    QObject::connect(&palette, &ScreenshotToolPalette::autoFilterCategoryRequested,
+                     [&] { ++categories; });
 
-    const auto expectedPanelSize = [&palette](const char* objectName) {
-        QWidget* controls = palette.findChild<QWidget*>(QString::fromUtf8(objectName));
-        require(controls != nullptr, "highlight style controls should be present");
-        require(controls->layout() != nullptr, "highlight controls should have a layout");
-        controls->layout()->activate();
-
-        const QMargins margins = palette.stylePanel()->layout()->contentsMargins();
-        return controls->sizeHint() +
-               QSize(margins.left() + margins.right(), margins.top() + margins.bottom());
+    const auto checkFamily = [&](const QList<Tool>& modes, const QList<QByteArray>& roles) {
+        QList<QRect> initial;
+        for (const Tool mode : modes) {
+            palette.setActiveTool(mode);
+            palette.prepareForDisplay();
+            QCoreApplication::processEvents();
+            QList<QRect> geometry{palette.stylePanel()->geometry(), palette.fullContentRect()};
+            require(palette.fullContentRect().width() >= palette.stylePanel()->width(),
+                    "toolbar placement must account for the complete style row");
+            for (const auto& role : roles) {
+                auto* editor = styleEditorRoot(palette.stylePanel(), role.constData());
+                require(editor && editor->isVisible(), "mode switches keep every editor visible");
+                geometry.append(QRect(editor->mapTo(&palette, QPoint()), editor->size()));
+                bool enabled = true;
+                if (role == "brush-width")
+                    enabled = mode == Tool::BrushFilter || mode == Tool::BrushEraser ||
+                              mode == Tool::BrushHighlight;
+                if (role == "filter-regions")
+                    enabled = mode == Tool::AutoFilter;
+                if (role == "highlight-border")
+                    enabled = mode == Tool::RectangleHighlight;
+                require(editor->isEnabled() == enabled,
+                        "only applicable style editors accept input");
+                if (!enabled) {
+                    const QPoint center = editor->rect().center();
+                    QWheelEvent wheel(center, editor->mapToGlobal(center), {}, {0, 120},
+                                      Qt::NoButton, Qt::NoModifier, Qt::NoScrollPhase, false);
+                    static_cast<void>(palette.handleToolbarWheel(&wheel));
+                    for (auto* button : editor->findChildren<adqt::widgets::AdButton*>())
+                        button->click();
+                }
+            }
+            if (auto* regions = palette.findChild<adqt::widgets::AdSelect*>(
+                    QStringLiteral("screenshotFillRegionsSelect"))) {
+                palette.setAutoFilterAvailable(false);
+                require(!regions->isEnabled(), "unavailable detection disables region actions");
+                palette.setAutoFilterAvailable(true);
+                require(regions->isEnabled() == (mode == Tool::AutoFilter),
+                        "detection availability cannot enable region actions in manual modes");
+                if (mode != Tool::AutoFilter)
+                    regions->setCurrentValue(QStringLiteral("text"));
+            }
+            require(edits == 0 && categories == 0,
+                    "disabled editors cannot apply style changes or actions");
+            if (initial.isEmpty())
+                initial = geometry;
+            require(geometry == initial,
+                    "changing modes keeps the panel and every editor in place");
+        }
     };
-
-    palette.setActiveTool(ScreenshotToolPalette::Tool::RectangleHighlight);
-    QCoreApplication::processEvents();
-    const QSize rectangleSize = expectedPanelSize("screenshotHighlightStyleControls");
-    require(palette.stylePanel()->size() == rectangleSize,
-            "rectangle highlight should size the style toolbar to its controls");
-
-    palette.setActiveTool(ScreenshotToolPalette::Tool::BrushHighlight);
-    QCoreApplication::processEvents();
-    const QSize penSize = expectedPanelSize("screenshotPenHighlightStyleControls");
-    require(palette.stylePanel()->size() == penSize,
-            "pen highlight should recalculate the style toolbar width");
-
-    palette.setActiveTool(ScreenshotToolPalette::Tool::RectangleHighlight);
-    QCoreApplication::processEvents();
-    require(palette.stylePanel()->size() == rectangleSize,
-            "switching back to rectangle highlight should restore its style toolbar width");
+    palette.setAutoFilterAvailable(true);
+    for (qreal scale : {0.8, 1.0, 1.1, 1.25, 1.5, 2.0}) {
+        // Compare a live scale change with rows activated at the new scale.
+        palette.setActiveTool(Tool::BrushFilter);
+        palette.setPhysicalScale(scale);
+        checkFamily(
+            {Tool::BrushFilter, Tool::RectangleFilter, Tool::AutoFilter, Tool::BrushFilter},
+            {"filter-mode", "filter-type", "brush-width", "filter-intensity", "filter-regions"});
+        checkFamily({Tool::RectangleHighlight, Tool::BrushHighlight, Tool::RectangleHighlight},
+                    {"highlight-mode", "highlight-color", "highlight-border", "brush-width"});
+        checkFamily({Tool::Eraser, Tool::RectangleEraser, Tool::BrushEraser, Tool::SmartEraser,
+                     Tool::Eraser},
+                    {"eraser-mode", "brush-width"});
+    }
 }
 
 void eraserStyleToolbarHeightMatchesOtherTools() {
@@ -9507,7 +10865,8 @@ void eraserStyleToolbarHeightMatchesOtherTools() {
         palette.setActiveTool(Tool::Shape);
         palette.prepareForDisplay();
         const int shapeHeight = palette.stylePanel()->height();
-        for (Tool tool : {Tool::Eraser, Tool::RectangleEraser, Tool::BrushEraser}) {
+        for (Tool tool :
+             {Tool::Eraser, Tool::RectangleEraser, Tool::BrushEraser, Tool::SmartEraser}) {
             palette.setActiveTool(tool);
             palette.prepareForDisplay();
             require(
@@ -9534,7 +10893,8 @@ void eraserToolsExposeRememberedModesAndIndependentWidth() {
     options.styleDefaults = originalDefaults;
     options.styleDefaults.brushEraser.strokeWidth = 30;
     ScreenshotToolPalette palette(options);
-    SnowCanvasWidget canvas;
+    SnowCanvasRuntime canvasRuntime;
+    SnowCanvasWidget canvas{canvasRuntime};
     canvas.setInteractionEnabled(true);
     snow_shot::presentation::applyScreenshotCanvasToolStyles(canvas, options.styleDefaults);
     snow_shot::presentation::ScreenshotStyleBinding binding(palette, canvas, &palette);
@@ -9566,10 +10926,11 @@ void eraserToolsExposeRememberedModesAndIndependentWidth() {
         return selector != nullptr ? selector->findChild<adqt::widgets::AdRadioButtonGroup*>()
                                    : nullptr;
     };
-    require(group() && group()->buttons().size() == 3 && palette.styleToolbarVisible(),
-            "eraser exposes exactly three secondary modes");
-    require(!palette.findChild<QWidget*>(QStringLiteral("screenshotBrushEraserStrokeWidthSummary")),
-            "element eraser has no stroke width editor");
+    require(group() && group()->buttons().size() == 4 && palette.styleToolbarVisible(),
+            "eraser exposes four secondary modes");
+    QPointer<adqt::widgets::AdButton> summary = palette.findChild<adqt::widgets::AdButton*>(
+        QStringLiteral("screenshotBrushEraserStrokeWidthSummary"));
+    require(summary && !summary->isEnabled(), "element eraser keeps the brush width disabled");
     group()->button(static_cast<int>(Tool::RectangleEraser))->click();
     require(palette.activeTool() == Tool::RectangleEraser && rectangleRequests == 1 &&
                 settings.lastEraserTool() == QStringLiteral("rectangle-eraser"),
@@ -9577,9 +10938,7 @@ void eraserToolsExposeRememberedModesAndIndependentWidth() {
     group()->button(static_cast<int>(Tool::BrushEraser))->click();
     require(palette.activeTool() == Tool::BrushEraser && brushRequests == 1,
             "brush mode activates exactly once");
-    auto* summary = palette.findChild<adqt::widgets::AdButton*>(
-        QStringLiteral("screenshotBrushEraserStrokeWidthSummary"));
-    require(summary != nullptr &&
+    require(summary && summary->isEnabled() &&
                 canvas.canvasStyleToolbarState().brushEraserStyle.strokeWidth == 30,
             "brush eraser exposes its independent default width");
     auto* preset = palette.findChild<adqt::widgets::AdButton*>(
@@ -9639,7 +10998,134 @@ void eraserToolsExposeRememberedModesAndIndependentWidth() {
             "rejected brush style commits leave creation preferences unchanged");
 }
 
-void recordingEraserActivationReturnsToSelect() {
+void smartEraserKeepsMosaicIndependent() {
+    using Tool = ScreenshotToolPalette::Tool;
+    using Button = adqt::widgets::AdButton;
+    const snow_shot::storage::ScreenshotToolbarSettings settings;
+    const auto filterPreferences =
+        snow_shot::presentation::screenshotDrawingTools({QStringLiteral("rectangle-filter")});
+    require(filterPreferences.contains(SnowCanvasTool::SmartEraser) &&
+                filterPreferences.contains(SnowCanvasTool::RectangleFilter),
+            "both rectangular Smart erase entry points follow the same selection preferences");
+    const QString originalEraser = settings.lastEraserTool();
+    const QString originalFilter = settings.lastFilterTool();
+    const QString originalTool = settings.lastDrawingTool();
+    const auto cleanup = qScopeGuard([&] {
+        static_cast<void>(settings.setLastEraserTool(originalEraser));
+        static_cast<void>(settings.setLastFilterTool(originalFilter));
+        static_cast<void>(settings.setLastDrawingTool(originalTool));
+    });
+    require(settings.setLastEraserTool(QStringLiteral("brush-eraser")) &&
+                settings.setLastFilterTool(QStringLiteral("pen-filter")),
+            "start with independent brush modes");
+    ScreenshotToolPalette::Options options;
+    options.showEraserTool = true;
+    options.showFilterTool = true;
+    options.styleDefaults.penFilter.type = SnowCanvasFilterType::GaussianBlur;
+    options.styleDefaults.rectangleFilter.type = SnowCanvasFilterType::SmartErase;
+    ScreenshotToolPalette palette(options);
+    auto* eraser = qobject_cast<Button*>(controlWithTooltip(palette, "Eraser"));
+    auto* mosaic = qobject_cast<Button*>(controlWithTooltip(palette, "Mosaic"));
+    require(eraser && mosaic, "both entry points are present");
+    int requests = 0;
+    QObject::connect(&palette, &ScreenshotToolPalette::smartEraserRequested, [&] { ++requests; });
+    eraser->click();
+    auto* smart = qobject_cast<adqt::widgets::AdRadio*>(controlWithTooltip(palette, "Smart erase"));
+    require(smart && smart->accessibleName() == QStringLiteral("Smart erase") &&
+                !smart->icon().isNull(),
+            "Smart erase has an accessible icon button");
+    smart->click();
+    const auto checkSmart = [&] {
+        auto* selected =
+            qobject_cast<adqt::widgets::AdRadio*>(controlWithTooltip(palette, "Smart erase"));
+        auto* width =
+            palette.findChild<Button*>(QStringLiteral("screenshotBrushEraserStrokeWidthSummary"));
+        require(palette.activeTool() == Tool::SmartEraser && selected && selected->isChecked() &&
+                    eraser->accentRole() == Button::AccentRole::Primary &&
+                    mosaic->accentRole() == Button::AccentRole::Neutral && width &&
+                    !width->isEnabled(),
+                "Smart erase stays in Eraser with brush width disabled");
+    };
+    checkSmart();
+    require(requests == 1 && settings.lastDrawingTool() == QStringLiteral("eraser") &&
+                settings.lastEraserTool() == QStringLiteral("smart-eraser") &&
+                settings.lastFilterTool() == QStringLiteral("pen-filter"),
+            "one click selects Smart erase and remembers only the Eraser mode");
+    mosaic->click();
+    require(palette.activeTool() == Tool::BrushFilter &&
+                palette.creationStyleDefaults().penFilter.type ==
+                    SnowCanvasFilterType::GaussianBlur,
+            "Mosaic keeps its brush and effect");
+    eraser->click();
+    checkSmart();
+    require(settings.setLastFilterTool(QStringLiteral("rectangle-filter")),
+            "remember rectangle Mosaic");
+    mosaic->click();
+    require(palette.activeTool() == Tool::RectangleFilter &&
+                palette.creationStyleDefaults().rectangleFilter.type ==
+                    SnowCanvasFilterType::SmartErase,
+            "Mosaic remains distinct even with the same rectangle effect");
+    require(palette.activateDrawingShortcut(QStringLiteral("eraser")), "return via shortcut");
+    checkSmart();
+    ScreenshotToolPalette restored(options);
+    require(restored.activateDrawingShortcut(QStringLiteral("eraser")) &&
+                restored.activeTool() == Tool::SmartEraser,
+            "rebuilt toolbars restore Smart erase");
+}
+
+void smartEraserIconAndLabelFollowTheToolbar() {
+    using namespace snow_shot::presentation;
+    auto& language = LanguageManager::instance();
+    auto& theme = styles::ThemeManager::instance();
+    const auto originalLanguage = language.languagePreference();
+    const auto originalTheme = theme.themeMode();
+    const auto restore = qScopeGuard([&] {
+        static_cast<void>(language.setLanguage(originalLanguage));
+        theme.setThemeMode(originalTheme);
+        adqt::theme::ThemeManager::instance().applyTo(*qApp);
+    });
+    ScreenshotToolPalette::Options options;
+    options.showEraserTool = true;
+    ScreenshotToolPalette palette(options);
+    palette.setActiveTool(ScreenshotToolPalette::Tool::SmartEraser);
+    palette.show();
+    const auto smartButton = [&] {
+        auto* selector =
+            palette.findChild<QWidget*>(QStringLiteral("screenshotEraserModeSelector"));
+        auto* group =
+            selector ? selector->findChild<adqt::widgets::AdRadioButtonGroup*>() : nullptr;
+        return group ? group->button(static_cast<int>(ScreenshotToolPalette::Tool::SmartEraser))
+                     : nullptr;
+    };
+    for (const bool dark : {false, true}) {
+        theme.setThemeMode(dark ? styles::ThemeMode::Dark : styles::ThemeMode::Light);
+        adqt::theme::ThemeManager::instance().applyTo(*qApp);
+        QCoreApplication::processEvents();
+        const auto* button = smartButton();
+        require(button && button->isVisible() && button->isChecked() &&
+                    !button->icon().pixmap(button->iconSize(), QIcon::Normal, QIcon::On).isNull(),
+                "Smart erase renders in both toolbar themes");
+        if (const auto directory = qEnvironmentVariable("SNOW_ERASER_PREVIEW_DIR");
+            !directory.isEmpty()) {
+            const auto file =
+                dark ? QStringLiteral("eraser-dark.png") : QStringLiteral("eraser-light.png");
+            require(palette.stylePanel()->grab().save(QDir(directory).filePath(file)),
+                    "save the Eraser sub-toolbar preview");
+        }
+    }
+    for (const auto& locale : {QStringLiteral("zh_CN"), QStringLiteral("zh_TW"),
+                               QStringLiteral("ru"), QStringLiteral("en_US")}) {
+        require(language.setLanguage(locale), "load Smart erase translations");
+        QCoreApplication::processEvents();
+        auto* button = smartButton();
+        const auto label = QCoreApplication::translate("ScreenshotToolPalette", "Smart erase");
+        require(button && button->accessibleName() == label &&
+                    tooltipMatches(button->toolTip(), label),
+                "Smart erase tooltip and accessible name follow the Mosaic translation");
+    }
+}
+
+void recordingEraserActivationReturnsToExportSettings() {
     using Tool = ScreenshotToolPalette::Tool;
     const snow_shot::storage::ScreenshotToolbarSettings settings;
     const QString originalMode = settings.lastEraserTool();
@@ -9660,7 +11146,8 @@ void recordingEraserActivationReturnsToSelect() {
     for (const auto& [tool, setting] :
          {std::pair{Tool::Eraser, QStringLiteral("eraser")},
           std::pair{Tool::RectangleEraser, QStringLiteral("rectangle-eraser")},
-          std::pair{Tool::BrushEraser, QStringLiteral("brush-eraser")}}) {
+          std::pair{Tool::BrushEraser, QStringLiteral("brush-eraser")},
+          std::pair{Tool::SmartEraser, QStringLiteral("smart-eraser")}}) {
         auto* selector =
             palette.findChild<QWidget*>(QStringLiteral("screenshotEraserModeSelector"));
         auto* group =
@@ -9672,19 +11159,19 @@ void recordingEraserActivationReturnsToSelect() {
                 "recording secondary mode activation persists its variant");
         int previousSelectRequests = selectRequests;
         button->click();
-        require(palette.activeTool() == Tool::Select && !palette.recordingExportSettingsVisible() &&
-                    selectRequests == previousSelectRequests + 1 &&
-                    settings.lastEraserTool() == setting,
-                "repeated recording eraser click requests Select while preserving its mode");
+        require(
+            !palette.activeTool().has_value() && palette.recordingExportSettingsVisible() &&
+                selectRequests == previousSelectRequests + 1 &&
+                settings.lastEraserTool() == setting,
+            "repeated recording eraser click restores Export settings while preserving its mode");
         button->click();
         require(palette.activeTool() == tool, "recording eraser click restores its last mode");
         previousSelectRequests = selectRequests;
         require(palette.activateDrawingShortcut(QStringLiteral("eraser")) &&
-                    palette.activeTool() == Tool::Select &&
-                    !palette.recordingExportSettingsVisible() &&
+                    !palette.activeTool().has_value() && palette.recordingExportSettingsVisible() &&
                     selectRequests == previousSelectRequests + 1 &&
                     settings.lastEraserTool() == setting,
-                "repeated recording eraser shortcut shares the Select toggle contract");
+                "repeated recording eraser shortcut restores Export settings");
         require(palette.activateDrawingShortcut(QStringLiteral("eraser")) &&
                     palette.activeTool() == tool,
                 "recording eraser shortcut restores its last mode");
@@ -9706,7 +11193,7 @@ void drawingModeSelectionsSurviveToolbarReentry() {
     ScreenshotToolPalette palette(options);
     auto* highlight =
         qobject_cast<adqt::widgets::AdButton*>(controlWithTooltip(palette, "Highlight"));
-    auto* filter = qobject_cast<adqt::widgets::AdButton*>(controlWithTooltip(palette, "Filter"));
+    auto* filter = qobject_cast<adqt::widgets::AdButton*>(controlWithTooltip(palette, "Mosaic"));
     require(highlight != nullptr && filter != nullptr, "both drawing entries should exist");
 
     const auto selectMode = [&palette](Tool current, Tool next) {
@@ -9907,7 +11394,7 @@ void filterToolExposesTypeAndIntensityControls() {
     ScreenshotToolPalette palette(options);
 
     auto* filterButton =
-        qobject_cast<adqt::widgets::AdButton*>(controlWithTooltip(palette, "Filter"));
+        qobject_cast<adqt::widgets::AdButton*>(controlWithTooltip(palette, "Mosaic"));
     require(filterButton != nullptr, "Filter toolbar control should be present");
     require(palette.ensureStyleFamily(ScreenshotToolPalette::Tool::BrushFilter),
             "Filter style rows should materialize on demand");
@@ -9952,8 +11439,8 @@ void filterToolExposesTypeAndIntensityControls() {
             "Filter type select should match the font-family select style");
     require(palette.findChild<QSlider*>(QStringLiteral("screenshotFilterOpacitySlider")) == nullptr,
             "Filter should not expose an opacity style editor");
-    require(typeSelect->model() != nullptr && typeSelect->model()->rowCount() == 7,
-            "Filter type select should expose all seven filter types");
+    require(typeSelect->model() != nullptr && typeSelect->model()->rowCount() == 8,
+            "Mosaic type should expose all eight choices");
     struct FilterTypeRow {
         int row;
         SnowCanvasFilterType type;
@@ -9963,10 +11450,10 @@ void filterToolExposesTypeAndIntensityControls() {
         {0, SnowCanvasFilterType::Mosaic, QStringLiteral("Mosaic")},
         {1, SnowCanvasFilterType::GaussianBlur, QStringLiteral("Gaussian blur")},
         {2, SnowCanvasFilterType::SmartErase, QStringLiteral("Smart erase")},
-        {3, SnowCanvasFilterType::Grayscale, QStringLiteral("Grayscale")},
-        {4, SnowCanvasFilterType::Inversion, QStringLiteral("Inversion")},
-        {5, SnowCanvasFilterType::Emboss, QStringLiteral("Emboss")},
-        {6, SnowCanvasFilterType::Brightness, QStringLiteral("Brightness")},
+        {4, SnowCanvasFilterType::Grayscale, QStringLiteral("Grayscale")},
+        {5, SnowCanvasFilterType::Inversion, QStringLiteral("Inversion")},
+        {6, SnowCanvasFilterType::Emboss, QStringLiteral("Emboss")},
+        {7, SnowCanvasFilterType::Brightness, QStringLiteral("Brightness")},
     };
     for (const FilterTypeRow& expected : filterTypeRows) {
         const QModelIndex row = typeSelect->model()->index(expected.row, 0);
@@ -9976,6 +11463,8 @@ void filterToolExposesTypeAndIntensityControls() {
                 "Filter type rows should follow display order with Smart Erase after Gaussian "
                 "blur");
     }
+    require(typeSelect->model()->index(3, 0).data().toString() == QStringLiteral("Solid fill"),
+            "Solid fill follows Smart erase in the manual Mosaic menu");
     require(!typeSelect->sortComparator(),
             "Filter type popup should preserve model order instead of sorting by enum value");
 
@@ -10066,10 +11555,10 @@ void filterToolExposesTypeAndIntensityControls() {
     require(penTypeSelect != nullptr && penIntensity != nullptr && widthSummary != nullptr &&
                 width54 != nullptr,
             "Pen Filter should expose type, width presets, width summary, and intensity");
-    require(controlWithTooltip(palette, "Brush filter width S (24px)") != nullptr &&
-                controlWithTooltip(palette, "Brush filter width M (30px)") != nullptr &&
-                controlWithTooltip(palette, "Brush filter width L (42px)") != nullptr &&
-                controlWithTooltip(palette, "Brush filter width XL (54px)") != nullptr,
+    require(controlWithTooltip(palette, "Brush mosaic width S (24px)") != nullptr &&
+                controlWithTooltip(palette, "Brush mosaic width M (30px)") != nullptr &&
+                controlWithTooltip(palette, "Brush mosaic width L (42px)") != nullptr &&
+                controlWithTooltip(palette, "Brush mosaic width XL (54px)") != nullptr,
             "Pen Filter should use the same numeric stroke-width presets as Pen Highlight");
 
     SnowCanvasFilterStyle lastStyle;
@@ -10125,7 +11614,8 @@ void filterToolExposesTypeAndIntensityControls() {
                 !disabledIntensityWheel.isAccepted(),
             "disabled Rectangle Filter intensity should not consume wheel input");
 
-    SnowCanvasWidget canvas;
+    SnowCanvasRuntime canvasRuntime;
+    SnowCanvasWidget canvas{canvasRuntime};
     require(canvas.setCanvasTool(SnowCanvasTool::RectangleFilter),
             "canvas should accept Rectangle Filter");
     require(canvas.canvasTool() == SnowCanvasTool::RectangleFilter,
@@ -10263,8 +11753,8 @@ void drawingToolbarGroupsUseToolbarPopoverMetrics() {
                 .isEmpty(),
             "live drawing groups should not create vertical toolbar positions");
 
-    require(palette.setPhysicalScale(1.5),
-            "drawing toolbar scale test should change the physical scale");
+    require(palette.setScaleContext(adqt::widgets::AdControlScaleContext::fromDprs(1.5, 1.0)),
+            "drawing toolbar scale test should apply a DPI change");
     QCoreApplication::processEvents();
     for (adqt::widgets::AdButton* button : drawingButtons) {
         require(button->size() == QSize(48, 48),
@@ -10369,18 +11859,19 @@ void spotlightControlsMatchMaskConfigurationBehavior() {
                 opacitySlider->accessibleDescription() == QStringLiteral("55%"),
             "Spotlight opacity must commit a complete accessible configuration");
 
-    const QPoint local = opacitySlider->rect().center();
-    QWheelEvent wheel(QPointF(local), opacitySlider->mapToGlobal(local), QPoint(), QPoint(0, 120),
+    palette.show();
+    QCoreApplication::processEvents();
+    const QPointF local(opacitySlider->width() - 0.25, opacitySlider->height() / 2.0);
+    QWheelEvent wheel(local, opacitySlider->mapToGlobal(local), QPoint(), QPoint(0, 120),
                       Qt::NoButton, Qt::NoModifier, Qt::NoScrollPhase, false);
-    require(palette.handleToolbarWheel(&wheel) && wheel.isAccepted() &&
-                opacitySlider->value() == 60 && commits == 4,
+    QCoreApplication::sendEvent(opacitySlider, &wheel);
+    require(wheel.isAccepted() && opacitySlider->value() == 60 && commits == 4,
             "Spotlight opacity wheel input must commit five percentage point steps");
-    const QPoint outside(opacitySlider->width() + 20, local.y());
-    QWheelEvent outsideWheel(QPointF(outside), opacitySlider->mapToGlobal(outside), QPoint(),
-                             QPoint(0, 120), Qt::NoButton, Qt::NoModifier, Qt::NoScrollPhase,
-                             false);
-    require(!palette.handleToolbarWheel(&outsideWheel) && opacitySlider->value() == 60 &&
-                commits == 4,
+    const QPointF outside(local.x(), opacitySlider->height() + 20);
+    QWheelEvent outsideWheel(outside, opacitySlider->mapToGlobal(outside), QPoint(), QPoint(0, 120),
+                             Qt::NoButton, Qt::NoModifier, Qt::NoScrollPhase, false);
+    require(!palette.handleToolbarWheel(&outsideWheel, opacitySlider) &&
+                opacitySlider->value() == 60 && commits == 4,
             "Spotlight opacity wheel handling must reject points outside the slider");
     require(palette.stepSpotlightOpacity(-1) && opacitySlider->value() == 55 && commits == 5 &&
                 qFuzzyCompare(lastConfig.opacity + 1.0, 1.55),
@@ -10469,11 +11960,14 @@ void watermarkToolExposesSharedStyleControls() {
                 "Watermark should reuse all text color presets");
     }
     require(text->placeholderText() == QStringLiteral("Watermark text") &&
-                text->accessibleName() == QStringLiteral("Watermark text") &&
+                text->accessibleName() == QStringLiteral("Watermark text") && text->isReadOnly() &&
+                text->toolTip() == QStringLiteral("Watermark text") &&
+                text->accessibleDescription().isEmpty() &&
                 text->controlSize() == adqt::widgets::AdLineEdit::ControlSize::Small &&
                 text->variant() == adqt::widgets::AdLineEdit::Variant::Borderless,
             "Watermark text should use the borderless small AdLineEdit");
-    require(fontSize->toolTip() == QStringLiteral("Current watermark font size") &&
+    require(fontSize->toolTip().isEmpty() &&
+                fontSize->accessibleName() == QStringLiteral("Watermark font size") &&
                 fontSize->accessibleDescription() == QStringLiteral("16px"),
             "Watermark font size should use the numeric summary preview");
     const QStringList fontSizeTooltips{
@@ -10501,7 +11995,6 @@ void watermarkToolExposesSharedStyleControls() {
                 family->model()->index(0, 0).data(adqt::widgets::AdSelect::DefaultLabelRole) ==
                     QStringLiteral("Default"),
             "Watermark font family should reuse the searchable text selector");
-    require(templateSelect->editable(), "Watermark templates should be editable");
     require(templateSelect->searchEnabled(),
             "Watermark templates should use the editable AdSelect input mode");
     require(templateSelect->searchPolicy() == adqt::widgets::AdSelect::SearchPolicy::External &&
@@ -10516,12 +12009,11 @@ void watermarkToolExposesSharedStyleControls() {
     require(templateSelect->variant() == adqt::widgets::AdSelect::Variant::Borderless &&
                 templateSelect->controlSize() == adqt::widgets::AdSelect::ControlSize::Small,
             "Watermark templates should use a borderless small select");
-    require(angle->toolTip() == QStringLiteral("Watermark angle") &&
-                angle->accessibleName() == angle->toolTip() &&
-                angle->cursor().shape() == Qt::SplitVCursor &&
-                gap->toolTip() == QStringLiteral("Watermark gap") &&
-                gap->accessibleName() == gap->toolTip() &&
-                gap->cursor().shape() == Qt::SplitVCursor && angle->size() == gap->size(),
+    require(angle->toolTip().isEmpty() &&
+                angle->accessibleName() == QStringLiteral("Watermark angle") &&
+                hasWheelAdjustmentCursor(angle) && gap->toolTip().isEmpty() &&
+                gap->accessibleName() == QStringLiteral("Watermark spacing") &&
+                hasWheelAdjustmentCursor(gap) && angle->size() == gap->size(),
             "Watermark angle and gap should use shared numeric icon editors");
     require(!opacityIcon->pixmap().isNull() && opacityIcon->size() == QSize(28, 28) &&
                 opacityIcon->toolTip() == QStringLiteral("Opacity") &&
@@ -10688,7 +12180,8 @@ void watermarkControlsFollowCommittedStateAndUndo() {
     options.showWatermarkTool = true;
     ScreenshotToolPalette palette(options);
     palette.setActiveTool(ScreenshotToolPalette::Tool::Watermark);
-    SnowCanvasWidget canvas;
+    SnowCanvasRuntime canvasRuntime;
+    SnowCanvasWidget canvas{canvasRuntime};
     require(canvas.setCanvasTool(SnowCanvasTool::Watermark),
             "canvas should activate Watermark for toolbar synchronization");
 
@@ -10796,13 +12289,15 @@ void watermarkEditsCommitCompleteConfigsAndClampWheel() {
                 initial.fontFamily,
             "unavailable watermark fonts should remain selected");
 
-    text->setText(QStringLiteral("  live text  "));
-    require(committed == 1 && previews == 0 && lastCommitted.text == QStringLiteral("live text") &&
-                qFuzzyCompare(lastCommitted.opacity + 1.0, initial.opacity + 1.0) &&
-                lastCommitted.fontFamily == initial.fontFamily,
-            "watermark typing should immediately commit trimmed text and preserve config fields");
-    require(QMetaObject::invokeMethod(text, "editingFinished", Qt::DirectConnection),
-            "watermark editingFinished should be invokable for normalization");
+    auto* popup = text->findChild<adqt::widgets::AdPopover*>();
+    require(popup != nullptr, "watermark text should have an editing popover");
+    popup->show();
+    auto* editor = popup->contentWidget()->findChild<adqt::widgets::AdTextEdit*>();
+    require(editor != nullptr, "watermark popover should contain a multiline editor");
+    editor->setPlainText(QStringLiteral("  live text  "));
+    require(committed == 0 && previews == 1 && lastPreview.fontFamily == initial.fontFamily,
+            "watermark typing should preview the draft with the existing style");
+    popup->hide();
     require(committed == 1 && text->text() == QStringLiteral("live text") &&
                 lastCommitted.text == QStringLiteral("live text") &&
                 lastCommitted.color == initial.color &&
@@ -10811,7 +12306,8 @@ void watermarkEditsCommitCompleteConfigsAndClampWheel() {
                 qFuzzyCompare(lastCommitted.angle + 1.0, initial.angle + 1.0) &&
                 qFuzzyCompare(lastCommitted.gap + 1.0, initial.gap + 1.0) &&
                 qFuzzyCompare(lastCommitted.opacity + 1.0, initial.opacity + 1.0),
-            "watermark editing completion should only normalize the displayed text");
+            "watermark editing completion should commit normalized single-line text once");
+    previews = 0;
 
     const adqt::widgets::AdColorValue livePickerColor =
         adqt::widgets::AdColorValue::solid(QColor(QStringLiteral("#654321")));
@@ -10926,13 +12422,228 @@ void watermarkEditsCommitCompleteConfigsAndClampWheel() {
     palette.hide();
 }
 
+void watermarkTextPopoverCommitsOneUndoStepPerSession() {
+    using Tool = ScreenshotToolPalette::Tool;
+    ScreenshotToolPalette::Options options;
+    options.showWatermarkTool = true;
+    ScreenshotToolPalette palette(options);
+    palette.move(24, 24);
+    palette.setActiveTool(Tool::Watermark);
+    palette.show();
+    QWidget outside;
+    outside.setGeometry(560, 350, 80, 40);
+    outside.show();
+    QApplication::processEvents();
+
+    SnowCanvasRuntime canvasRuntime;
+    SnowCanvasWidget canvas{canvasRuntime};
+    require(canvas.setCanvasTool(SnowCanvasTool::Watermark), "activate watermark canvas");
+    SnowCanvasWatermarkConfig initial;
+    initial.text = QStringLiteral("Initial");
+    initial.templateValue = QStringLiteral("{text}\n{YYYY}");
+    initial.templateApplicationTime = SnowCanvasWatermarkTemplateApplicationTime{2026, 9, 15};
+    require(canvas.setCanvasWatermarkConfig(initial), "seed the watermark config");
+    palette.setWatermarkConfig(initial);
+    palette.setStyleEditHandler(
+        [&](const SnowCanvasStyleEdit& edit) { return canvas.commitStyleEdit(edit); });
+    QObject::connect(&canvas, &SnowCanvasWidget::styleToolbarStateChanged, &palette,
+                     [&] { palette.setWatermarkConfig(canvas.canvasWatermarkConfig()); });
+    QObject::connect(&palette, &ScreenshotToolPalette::watermarkPreviewChanged, &canvas,
+                     &SnowCanvasWidget::previewCanvasWatermarkConfig);
+    int commits = 0;
+    QObject::connect(&canvas, &SnowCanvasWidget::styleEditCommitted, &palette,
+                     [&](const SnowCanvasStyleEdit&) { ++commits; });
+
+    const auto textPopover = [&] {
+        auto* field = palette.findChild<QLineEdit*>(QStringLiteral("screenshotWatermarkTextEdit"));
+        require(field != nullptr && field->isVisible(), "watermark summary should be visible");
+        auto* popup = field->findChild<adqt::widgets::AdPopover*>();
+        require(popup != nullptr, "the watermark summary should have a popover");
+        return popup;
+    };
+    QPointer<adqt::widgets::AdPopover> popup = textPopover();
+    require(popup->placement() == adqt::widgets::AdPopover::Placement::BottomLeft &&
+                popup->popupLayerMode() == adqt::widgets::AdPopover::PopupLayerMode::QtTool &&
+                !popup->arrowVisible(),
+            "the text editor should use an arrowless surface below the field's left edge");
+    require(!popup->contentWidget() && !popup->surfaceWidget(),
+            "the text editor and surface should be created on demand");
+
+    const auto click = [](QWidget* widget) {
+        const auto point = widget->rect().center();
+        QMouseEvent press(QEvent::MouseButtonPress, QPointF(point), widget->mapToGlobal(point),
+                          Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+        QMouseEvent release(QEvent::MouseButtonRelease, QPointF(point), widget->mapToGlobal(point),
+                            Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
+        QApplication::sendEvent(widget, &press);
+        QApplication::sendEvent(widget, &release);
+        QApplication::processEvents();
+    };
+    const auto open = [&] {
+        QApplication::processEvents();
+        auto* currentPopup = textPopover();
+        click(currentPopup->sourceWidget());
+        require(currentPopup->isVisible() && currentPopup->contentWidget(),
+                "click should open the watermark editor");
+        auto* editor = currentPopup->contentWidget()->findChild<adqt::widgets::AdTextEdit*>();
+        require(editor && editor->hasFocus(), "watermark popover should immediately take focus");
+        return editor;
+    };
+
+    auto* editor = open();
+    const QPointer<adqt::widgets::AdTextEdit> firstEditor(editor);
+    const QPointer<QWidget> firstSurface(popup->surfaceWidget());
+    QKeyEvent enter(QEvent::KeyPress, Qt::Key_Return, Qt::NoModifier);
+    QApplication::sendEvent(editor, &enter);
+    editor->insertPlainText(QStringLiteral("Next\\n\n"));
+    const QString firstDraft = QStringLiteral("Initial\nNext\\n\n");
+    const QString firstSummary = QStringLiteral(R"(Initial\nNext\\n\n)");
+    const QString templateSummary = QStringLiteral(R"({text}\n{YYYY})");
+    auto* field = palette.findChild<QLineEdit*>(QStringLiteral("screenshotWatermarkTextEdit"));
+    auto* select = palette.findChild<adqt::widgets::AdSelect*>(
+        QStringLiteral("screenshotWatermarkTemplateSelect"));
+    require(editor->plainText() == firstDraft && field->text() == firstSummary &&
+                select->lineEdit()->text() == templateSummary && commits == 0 &&
+                canvas.canvasWatermarkConfig() == initial,
+            "Enter should insert a newline and update the summary with a transient draft");
+    auto& languageManager = snow_shot::presentation::LanguageManager::instance();
+    require(languageManager.setLanguage(QStringLiteral("zh_CN")),
+            "switch language while the watermark editor is open");
+    QApplication::processEvents();
+    require(editor->accessibleName() == QStringLiteral("水印文本") &&
+                field->toolTip().contains(QStringLiteral("水印文本")) &&
+                field->toolTip().contains(firstSummary) &&
+                select->toolTip().contains(QStringLiteral("模板")) &&
+                select->toolTip().contains(templateSummary),
+            "the editor and toolbar should retranslate while preserving the full values");
+    require(languageManager.setLanguage(QStringLiteral("en_US")), "restore English");
+    click(&outside);
+    require(commits == 1 && canvas.canvasWatermarkConfig().text == firstDraft &&
+                canvas.canvasWatermarkConfig().templateApplicationTime ==
+                    initial.templateApplicationTime &&
+                !field->findChild<adqt::widgets::AdPopover*>()->isVisible(),
+            "a click in another window should commit once and preserve the template timestamp");
+
+    const QString secondDraft = QStringLiteral("\nSecond\n\nSession");
+    editor = open();
+    require(firstEditor && editor == firstEditor && firstSurface &&
+                popup->surfaceWidget() == firstSurface,
+            "reopening within the same tool should reuse the editor and surface");
+    editor->setPlainText(secondDraft);
+    palette.setActiveTool(Tool::Select);
+    require(commits == 2 && canvas.canvasWatermarkConfig().text == secondDraft,
+            "switching tools should submit one complete edit");
+    require(canvas.undo() && canvas.canvasWatermarkConfig().text == firstDraft && canvas.undo() &&
+                canvas.canvasWatermarkConfig() == initial && canvas.redo() &&
+                canvas.canvasWatermarkConfig().text == firstDraft && canvas.redo() &&
+                canvas.canvasWatermarkConfig().text == secondDraft,
+            "each editing session should have a separate undo and redo step");
+
+    palette.setActiveTool(Tool::Watermark);
+    const QPointer<adqt::widgets::AdTextEdit> abandonedEditor(open());
+    const QPointer<adqt::widgets::AdPopover> abandonedPopup(textPopover());
+    const QPointer<QWidget> abandonedSurface(abandonedPopup->surfaceWidget());
+    abandonedEditor->setPlainText(QStringLiteral("Abandoned"));
+    palette.releaseCapturePopups();
+    require(abandonedPopup && !abandonedPopup->contentWidget() &&
+                !abandonedPopup->surfaceWidget() && commits == 2 &&
+                canvas.canvasWatermarkConfig().text == secondDraft,
+            "capture teardown should discard the open draft");
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+    require(!abandonedEditor && !abandonedSurface && !abandonedPopup,
+            "capture teardown should destroy the retired editor and surface");
+    palette.setActiveTool(Tool::Watermark);
+    open();
+    click(&outside);
+    require(commits == 2, "closing the original text should make no edit");
+    auto* bold =
+        palette.findChild<adqt::widgets::AdButton*>(QStringLiteral("screenshotTextBoldButton"));
+    auto* italic =
+        palette.findChild<adqt::widgets::AdButton*>(QStringLiteral("screenshotTextItalicButton"));
+    require(bold && italic && !bold->isChecked() && !italic->isChecked() &&
+                canvas.canvasWatermarkConfig().horizontalAlign ==
+                    SnowCanvasTextHorizontalAlign::Center,
+            "watermark controls should start regular, upright, and centered");
+    bold->click();
+    italic->click();
+    auto* alignment = showPopoverForTrigger(controlWithAccessibleName(palette, "Text alignment"));
+    clickPopoverStyleControl(alignment, "Align text right");
+    require(commits == 5 && canvas.canvasWatermarkConfig().bold &&
+                canvas.canvasWatermarkConfig().italic &&
+                canvas.canvasWatermarkConfig().horizontalAlign ==
+                    SnowCanvasTextHorizontalAlign::Right &&
+                canvas.canvasWatermarkConfig().text == secondDraft,
+            "formatting controls should update the watermark while preserving its text");
+    require(canvas.undo() &&
+                canvas.canvasWatermarkConfig().horizontalAlign ==
+                    SnowCanvasTextHorizontalAlign::Center &&
+                canvas.undo() && !italic->isChecked() && bold->isChecked(),
+            "the formatting controls should reflect canvas undo");
+
+    auto spaces = canvas.canvasWatermarkConfig();
+    spaces.text = QStringLiteral("A B");
+    require(canvas.setCanvasWatermarkConfig(spaces),
+            "seed a watermark containing an ordinary space");
+    const QString nonBreakingSpace = QStringLiteral("A\u00a0B");
+    const int commitsBeforeSpaceChange = commits;
+    editor = open();
+    editor->selectAll();
+    editor->insertPlainText(nonBreakingSpace);
+    field = palette.findChild<QLineEdit*>(QStringLiteral("screenshotWatermarkTextEdit"));
+    require(field != nullptr && field->text() == nonBreakingSpace &&
+                canvas.canvasWatermarkConfig().text == spaces.text,
+            "a raw whitespace edit should update the draft without committing");
+    click(&outside);
+    require(commits == commitsBeforeSpaceChange + 1 &&
+                canvas.canvasWatermarkConfig().text == nonBreakingSpace,
+            "closing the editor should preserve the non-breaking space");
+    require(canvas.undo() && open()->document()->toRawText() == spaces.text,
+            "reopening after undo should load the raw text from the canvas");
+    click(&outside);
+
+    const int commitsBeforeRefresh = commits;
+    open();
+    auto refreshed = canvas.canvasWatermarkConfig();
+    refreshed.text = QStringLiteral("Updated by the canvas");
+    require(canvas.setCanvasWatermarkConfig(refreshed), "update text while the editor is open");
+    click(&outside);
+    require(commits == commitsBeforeRefresh && canvas.canvasWatermarkConfig() == refreshed &&
+                field->text() == refreshed.text,
+            "an untouched draft should preserve the latest canvas text");
+
+    canvas.resize(320, 200);
+    canvas.show();
+    const QString resizedDraft = QStringLiteral("Live\nDraft");
+    editor = open();
+    editor->setPlainText(resizedDraft);
+    auto* fontSize =
+        palette.findChild<QWidget*>(QStringLiteral("screenshotWatermarkFontSizeSummaryButton"));
+    require(fontSize && fontSize->isVisible(), "the watermark font size control should be visible");
+    const QPoint wheelPosition = fontSize->rect().center();
+    QWheelEvent wheel(QPointF(wheelPosition), QPointF(fontSize->mapToGlobal(wheelPosition)),
+                      QPoint(), QPoint(0, 120), Qt::NoButton, Qt::NoModifier, Qt::NoScrollPhase,
+                      false);
+    require(palette.handleToolbarWheel(&wheel, fontSize) &&
+                field->findChild<adqt::widgets::AdPopover*>()->isVisible() &&
+                editor->plainText() == resizedDraft && commits == commitsBeforeRefresh + 1 &&
+                canvas.canvasWatermarkConfig().text == refreshed.text &&
+                canvas.canvasWatermarkConfig().fontSize == refreshed.fontSize + 1,
+            "the font wheel should commit the size while the text stays in the editor");
+    const QImage draftAtNewSize = canvas.grab().toImage();
+    click(&outside);
+    require(commits == commitsBeforeRefresh + 2 &&
+                canvas.canvasWatermarkConfig().text == resizedDraft &&
+                draftAtNewSize == canvas.grab().toImage(),
+            "the open draft preview should render the same text and size as the committed result");
+}
+
 void watermarkTemplateLibraryAndEditorApplySnapshotsDeterministically() {
     const snow_shot::storage::WatermarkTemplateSettings templateSettings;
     require(templateSettings.setTemplates({
-                {QStringLiteral("Duplicate"), QStringLiteral("{text}-{YYYY}")},
+                {QStringLiteral("Duplicate"), QStringLiteral("{text}-{MM}")},
                 {QStringLiteral("Duplicate"), QStringLiteral("{text}-{YYYY}")},
             }),
-            "watermark-template fixture should persist duplicate rows");
+            "watermark-template fixture should persist duplicate names");
 
     int clockCalls = 0;
     ScreenshotToolPalette::Options options;
@@ -11090,14 +12801,13 @@ void watermarkTemplateLibraryAndEditorApplySnapshotsDeterministically() {
                                       : form->findChild<adqt::widgets::AdLineEdit*>(
                                             QStringLiteral("screenshotWatermarkTemplateNameInput"));
     auto* valueInput = form == nullptr ? nullptr
-                                       : form->findChild<adqt::widgets::AdLineEdit*>(QStringLiteral(
+                                       : form->findChild<adqt::widgets::AdTextEdit*>(QStringLiteral(
                                              "screenshotWatermarkTemplateValueInput"));
     auto* alert = form == nullptr ? nullptr
                                   : form->findChild<adqt::widgets::AdAlert*>(
                                         QStringLiteral("screenshotWatermarkTemplateInfoAlert"));
-    auto* nameItem = form == nullptr ? nullptr : form->itemForName(QStringLiteral("templateName"));
-    auto* valueItem =
-        form == nullptr ? nullptr : form->itemForName(QStringLiteral("templateValue"));
+    auto* nameItem = form == nullptr ? nullptr : form->field(QStringLiteral("templateName"));
+    auto* valueItem = form == nullptr ? nullptr : form->field(QStringLiteral("templateValue"));
     require(createModal != nullptr && createModal->isOpen(),
             "Add template should expose its open modal");
     require(form != nullptr, "Add template should expose its Ant Design form");
@@ -11107,7 +12817,7 @@ void watermarkTemplateLibraryAndEditorApplySnapshotsDeterministically() {
     require(nameItem != nullptr && valueItem != nullptr,
             "Add template should expose its named form items");
     require(createModal->mode() == adqt::widgets::AdModal::Mode::Window &&
-                createModal->windowModality() == Qt::ApplicationModal && createModal->centered() &&
+                createModal->windowModality() == Qt::WindowModal && createModal->centered() &&
                 createModal->ownerWindow() == &selectionDisplayOverlay &&
                 createModal->windowTitle() == QStringLiteral("Add template") &&
                 createModal->acceptButton()->text() == QStringLiteral("Add") &&
@@ -11119,7 +12829,7 @@ void watermarkTemplateLibraryAndEditorApplySnapshotsDeterministically() {
                     .manhattanLength() <= 4,
             "Add template should be geometrically centered on the selection display overlay");
     require(nameInput->text() == QStringLiteral("Template 3") && nameInput->maxLength() == 80 &&
-                valueInput->text() == QStringLiteral("{text}") && nameItem->required() &&
+                valueInput->plainText() == QStringLiteral("{text}") && nameItem->required() &&
                 valueItem->required(),
             "Add template should use the specified field defaults and required marks");
     require(alert->iconMode() == adqt::widgets::AdAlert::IconMode::Visible &&
@@ -11134,7 +12844,7 @@ void watermarkTemplateLibraryAndEditorApplySnapshotsDeterministically() {
             "Add template should place the information alert directly below the template value");
 
     nameInput->setText(QStringLiteral("   "));
-    valueInput->setText(QStringLiteral(" \t "));
+    valueInput->setPlainText(QStringLiteral(" \t \n "));
     createModal->acceptButton()->click();
     QCoreApplication::processEvents();
     require(createModal->isOpen() &&
@@ -11164,31 +12874,39 @@ void watermarkTemplateLibraryAndEditorApplySnapshotsDeterministically() {
     QCoreApplication::processEvents();
 
     nameInput->setText(QStringLiteral("  Added  "));
-    valueInput->setText(QStringLiteral("  {text} {DD}  "));
+    valueInput->setPlainText(QStringLiteral("  {text}"));
+    valueInput->moveCursor(QTextCursor::End);
+    QKeyEvent enter(QEvent::KeyPress, Qt::Key_Return, Qt::NoModifier);
+    QApplication::sendEvent(valueInput, &enter);
+    const QString templateTail = QStringLiteral(R"({DD} \n ↵ \\server  )");
+    valueInput->insertPlainText(templateTail);
+    const QString multilineTemplate = QStringLiteral("  {text}\n") + templateTail;
+    const QString toolbarTemplate = QStringLiteral(R"(  {text}\n{DD} \\n ↵ \\server  )");
+    require(createModal->isOpen() && valueInput->plainText() == multilineTemplate,
+            "Return should insert a line break in the template value");
     createModal->acceptButton()->click();
     QCoreApplication::processEvents();
     const QVector<snow_shot::storage::WatermarkTemplate> afterAdd = templateSettings.templates();
-    require(commits == 4 && clockCalls == 4 &&
-                applied.templateValue == QStringLiteral("  {text} {DD}  ") &&
+    require(commits == 4 && clockCalls == 4 && applied.templateValue == multilineTemplate &&
+                select->lineEdit()->text() == toolbarTemplate &&
                 applied.templateApplicationTime == expectedTime(13) && afterAdd.size() == 3 &&
-                afterAdd.at(2) ==
-                    snow_shot::storage::WatermarkTemplate{QStringLiteral("Added"),
-                                                          QStringLiteral("  {text} {DD}  ")},
+                afterAdd.at(2) == snow_shot::storage::WatermarkTemplate{QStringLiteral("Added"),
+                                                                        multilineTemplate},
             "successful creation should append, trim the name, preserve the value, and apply it");
 
     select->showPopup();
     QCoreApplication::processEvents();
     QListView* view = select->view();
-    QModelIndex firstDuplicate;
+    QModelIndex secondDuplicate;
     for (int row = 0; view != nullptr && row < view->model()->rowCount(); ++row) {
         const QModelIndex candidate = view->model()->index(row, 0);
-        if (candidate.data(Qt::UserRole).toString() == QStringLiteral("watermark-template:0")) {
-            firstDuplicate = candidate;
+        if (candidate.data(Qt::UserRole).toString() == QStringLiteral("watermark-template:1")) {
+            secondDuplicate = candidate;
             break;
         }
     }
-    require(firstDuplicate.isValid(), "the first duplicate template should have a popup row");
-    const QRect rowRect = view->visualRect(firstDuplicate);
+    require(secondDuplicate.isValid(), "the second duplicate template should have a popup row");
+    const QRect rowRect = view->visualRect(secondDuplicate);
     const QPoint deletePoint(rowRect.right() - 15, rowRect.center().y());
     const auto sendMouse = [view](QEvent::Type type, const QPoint& point, Qt::MouseButton button,
                                   Qt::MouseButtons buttons) {
@@ -11201,14 +12919,14 @@ void watermarkTemplateLibraryAndEditorApplySnapshotsDeterministically() {
     sendMouse(QEvent::MouseButtonRelease, deletePoint, Qt::LeftButton, Qt::NoButton);
     QCoreApplication::processEvents();
 
-    auto* deleteModal = palette.findChild<adqt::widgets::AdModal*>(
+    QPointer<adqt::widgets::AdModal> deleteModal = palette.findChild<adqt::widgets::AdModal*>(
         QStringLiteral("screenshotWatermarkTemplateDeleteModal"));
     const SnowCanvasWatermarkConfig beforeDelete = applied;
     require(deleteModal && deleteModal->ownerWindow() == &selectionDisplayOverlay,
             "watermark deletion must use the same display owner as creation");
     require(deleteModal != nullptr && deleteModal->isOpen() &&
                 deleteModal->mode() == adqt::widgets::AdModal::Mode::Window &&
-                deleteModal->windowModality() == Qt::ApplicationModal &&
+                deleteModal->windowModality() == Qt::WindowModal &&
                 deleteModal->windowTitle() == QStringLiteral("Delete template") &&
                 deleteModal->text() ==
                     QStringLiteral("Delete template \"Duplicate\"? This action cannot be undone") &&
@@ -11228,13 +12946,84 @@ void watermarkTemplateLibraryAndEditorApplySnapshotsDeterministically() {
     require(languageManager.setLanguage(QStringLiteral("en_US")),
             "English Delete template language restoration should succeed");
     QCoreApplication::processEvents();
+    const snow_shot::storage::WatermarkTemplate concurrent{QStringLiteral("Added elsewhere"),
+                                                           QStringLiteral("{text}-{hh}")};
+    auto updatedLibrary = templateSettings.templates();
+    updatedLibrary.removeFirst();
+    updatedLibrary.append(concurrent);
+    require(templateSettings.setTemplates(updatedLibrary),
+            "another window can remove a preceding row and add a new template");
     deleteModal->acceptButton()->click();
     QCoreApplication::processEvents();
     const QVector<snow_shot::storage::WatermarkTemplate> afterDelete = templateSettings.templates();
-    require(afterDelete.size() == 2 && afterDelete.at(0).name == QStringLiteral("Duplicate") &&
-                afterDelete.at(1).name == QStringLiteral("Added") && commits == 4 &&
-                applied == beforeDelete,
-            "deleting a duplicate row should remove only that index and leave the snapshot intact");
+    require((!deleteModal || !deleteModal->isOpen()) && afterDelete.size() == 2 &&
+                afterDelete.at(0).name == QStringLiteral("Added") &&
+                afterDelete.at(1) == concurrent && commits == 4 && applied == beforeDelete,
+            "deletion follows the confirmed template after its index shifts and preserves other "
+            "windows' changes");
+
+    emit select->selected(QVariant(QStringLiteral("watermark-template:0")),
+                          QStringLiteral("Added"));
+    require(applied.templateValue == multilineTemplate &&
+                select->lineEdit()->text() == toolbarTemplate,
+            "selecting a saved multiline template should restore every line");
+    const int lineBreakPosition = static_cast<int>(toolbarTemplate.indexOf(QStringLiteral("\\n")));
+    select->lineEdit()->setSelection(lineBreakPosition, 2);
+    QKeyEvent removeMarker(QEvent::KeyPress, Qt::Key_Delete, Qt::NoModifier);
+    QApplication::sendEvent(select->lineEdit(), &removeMarker);
+    require(applied.templateValue == QStringLiteral("  {text}") + templateTail &&
+                select->lineEdit()->text() == QStringLiteral(R"(  {text}{DD} \\n ↵ \\server  )") &&
+                templateSettings.templates().at(0).value == multilineTemplate,
+            "deleting the inline line-break marker should join the lines of the applied template");
+
+    QKeyEvent backslash(QEvent::KeyPress, Qt::Key_Backslash, Qt::NoModifier, QStringLiteral("\\"));
+    QApplication::sendEvent(select->lineEdit(), &backslash);
+    require(applied.templateValue == QStringLiteral("  {text}\\") + templateTail &&
+                select->lineEdit()->cursorPosition() == lineBreakPosition + 1,
+            "typing the first half of a newline should preserve the backslash and caret");
+    QKeyEvent letterN(QEvent::KeyPress, Qt::Key_N, Qt::NoModifier, QStringLiteral("n"));
+    QApplication::sendEvent(select->lineEdit(), &letterN);
+    require(applied.templateValue == multilineTemplate &&
+                select->lineEdit()->text() == toolbarTemplate &&
+                select->lineEdit()->cursorPosition() == lineBreakPosition + 2,
+            "typing n after the backslash should restore the newline at the caret");
+
+    auto* templateEditor = select->lineEdit();
+    templateEditor->setSelection(lineBreakPosition, 2);
+    QApplication::clipboard()->setText(QStringLiteral("one\\\r\ntwo\nthree"));
+    templateEditor->paste();
+    const QString pastedPrefix = QStringLiteral(R"(  {text}one\\\ntwo\nthree)");
+    require(templateEditor->text() == pastedPrefix + toolbarTemplate.mid(lineBreakPosition + 2) &&
+                templateEditor->cursorPosition() == pastedPrefix.size(),
+            "the caret should follow the entire multiline paste in the escaped toolbar text");
+    QKeyEvent exclamation(QEvent::KeyPress, Qt::Key_Exclam, Qt::NoModifier, QStringLiteral("!"));
+    QApplication::sendEvent(templateEditor, &exclamation);
+    require(
+        applied.templateValue == QStringLiteral("  {text}one\\\ntwo\nthree!") + templateTail,
+        "typing after a multiline paste should insert between the paste and the original suffix");
+
+    auto escaped = applied;
+    escaped.templateValue = QStringLiteral("line\\\n\n") + QStringLiteral(R"(C:\notes\\new\)");
+    palette.setWatermarkConfig(escaped);
+    const QString escapedSummary = QStringLiteral(R"(line\\\n\nC:\\notes\\\\new\)");
+    require(select->lineEdit()->text() == escapedSummary,
+            "the toolbar must distinguish consecutive newlines and literal path backslashes");
+    select->lineEdit()->setCursorPosition(static_cast<int>(escapedSummary.size()));
+    QKeyEvent append(QEvent::KeyPress, Qt::Key_Period, Qt::NoModifier, QStringLiteral("."));
+    QApplication::sendEvent(select->lineEdit(), &append);
+    require(applied.templateValue == escaped.templateValue + u'.' &&
+                select->lineEdit()->text() == escapedSummary + u'.',
+            "editing the toolbar should preserve path backslashes and consecutive newlines");
+
+    const QString longPrefix(32765, u'a');
+    auto longConfig = applied;
+    longConfig.text = longPrefix + QStringLiteral("\nZ");
+    longConfig.templateValue = longConfig.text;
+    palette.setWatermarkConfig(longConfig);
+    const QString longSummary = longPrefix + QStringLiteral(R"(\nZ)");
+    auto* field = palette.findChild<QLineEdit*>(QStringLiteral("screenshotWatermarkTextEdit"));
+    require(field && field->text() == longSummary && select->lineEdit()->text() == longSummary,
+            "escaped summaries must retain the suffix past QLineEdit's default maximum length");
 
     require(templateSettings.setTemplates({}), "empty watermark-template library should persist");
     select->hidePopup();
@@ -11485,9 +13274,34 @@ void drawTemplateSelectSavesFiltersInsertsAndDeletes() {
     require(deletion != nullptr && deletion->isOpen() && deletion->ownerWindow() == &display &&
                 deletion->acceptAccentRole() == adqt::widgets::AdButton::AccentRole::Danger,
             "the option delete action should open a danger confirmation on the current display");
+    const auto savedTemplates = settings.templates();
+    auto replacements = savedTemplates;
+    replacements.front().payload.append('\n');
+    require(settings.setTemplates(replacements), "replace the saved payload under the same name");
+    deletion->acceptButton()->click();
+    require(deletion->isOpen() && settings.templates() == replacements,
+            "delete confirmation must preserve a replacement with the original template name");
+    require(settings.setTemplates(savedTemplates), "restore the originally selected template");
     deletion->acceptButton()->click();
     QCoreApplication::processEvents();
     require(settings.templates().isEmpty(), "deleting a Draw Template should remove its row");
+
+    require(settings.setTemplates({{QStringLiteral("Saved template"), payload}}),
+            "seed a template for the pooled toolbar lifecycle");
+    select->showPopup();
+    require(palette.loadedDrawTemplateCountForTests() == 1,
+            "the annotation template selector should load the saved template");
+    palette.setActiveTool(ScreenshotToolPalette::Tool::Move);
+    require(palette.loadedDrawTemplateCountForTests() == 0,
+            "retiring the annotation template selector must release its settings snapshot");
+    palette.setActiveTool(ScreenshotToolPalette::Tool::Select);
+    select =
+        palette.findChild<adqt::widgets::AdSelect*>(QStringLiteral("screenshotDrawTemplateSelect"));
+    require(select != nullptr && palette.loadedDrawTemplateCountForTests() == 1 &&
+                select->options().size() == 1 &&
+                select->options().front().label == QStringLiteral("Saved template"),
+            "the pooled toolbar should reload the saved annotation template on re-entry");
+    require(settings.setTemplates({}), "restore an empty annotation template library");
     palette.hide();
 }
 
@@ -11579,7 +13393,7 @@ void shapeSelectorIsTheLeftmostStyleGroup() {
     QWidget* shapeGroup =
         controls->findChild<QWidget*>(QStringLiteral("screenshotShapeButtonGroup"));
     auto* strokeColor = colorPickerWithAccessibleName(palette, "Stroke color");
-    QWidget* strokeWidth = controlWithTooltip(palette, "Current stroke width");
+    QWidget* strokeWidth = numericControlWithLabel(palette, "Stroke width");
     QWidget* strokeRoot = styleEditorRoot(controls, "outline-stroke");
     QWidget* widthRoot = styleEditorRoot(controls, "outline-width");
     const QList<QFrame*> separators =
@@ -11761,6 +13575,56 @@ void spotlightShapePreferencesRoundTripAndAcceptLegacySettings() {
     }
 }
 
+void shapeCornerRadiusWheelUsesTheReceiverPosition() {
+    using Tool = ScreenshotToolPalette::Tool;
+    ScreenshotToolPalette palette(ScreenshotToolPalette::Options{});
+    palette.setActiveTool(Tool::Shape);
+    palette.show();
+    QCoreApplication::processEvents();
+    auto* radius =
+        palette.findChild<QWidget*>(QStringLiteral("screenshotSelectionCornerRadiusButton"));
+    require(radius != nullptr && radius->isVisible(), "Shape must show the corner radius editor");
+
+    const auto initial = palette.rectangleStyle();
+    int edits = 0;
+    quint32 properties = 0;
+    observePaletteStyleEdit<SnowCanvasShapeEdit>(palette,
+                                                 [&](const SnowCanvasShapeStyle&, quint32 changed) {
+                                                     ++edits;
+                                                     properties = changed;
+                                                 });
+    const auto wheel = [](QWidget* receiver, const QPointF& local, const QPointF& global,
+                          int delta) {
+        QWheelEvent event(local, global, {}, QPoint(0, delta), Qt::NoButton, Qt::NoModifier,
+                          Qt::NoScrollPhase, false);
+        QCoreApplication::sendEvent(receiver, &event);
+        require(event.isAccepted(), "wheel over a shape style control must be consumed");
+    };
+    const QPointF edge(radius->width() - 0.25, radius->height() / 2.0);
+    wheel(radius, edge, radius->mapToGlobal(edge), 120);
+    require(edits == 1 && properties == SnowCanvasShapeStylePropertyCornerRadius &&
+                palette.rectangleStyle().cornerRadii.topLeft == initial.cornerRadii.topLeft + 1 &&
+                palette.rectangleStyle().strokeWidth == initial.strokeWidth,
+            "fractional wheel positions inside the radius editor must adjust only the radius");
+
+    auto* row = radius->parentWidget();
+    const QPointF radiusCenter = radius->rect().center();
+    wheel(row, radius->mapTo(row, radiusCenter), row->mapToGlobal(QPointF(0, 0)), -120);
+    require(edits == 2 && properties == SnowCanvasShapeStylePropertyCornerRadius &&
+                palette.rectangleStyle().cornerRadii == initial.cornerRadii &&
+                palette.rectangleStyle().strokeWidth == initial.strokeWidth,
+            "the receiver's local position must determine the editor when global mapping differs");
+
+    auto* width = styleEditorRoot(row, "outline-width");
+    require(width != nullptr && width->isVisible(), "Shape must show the stroke width editor");
+    const QPointF widthCenter = width->rect().center();
+    wheel(width, widthCenter, width->mapToGlobal(widthCenter), 120);
+    require(edits == 3 && properties == SnowCanvasShapeStylePropertyStrokeWidth &&
+                palette.rectangleStyle().strokeWidth == initial.strokeWidth + 1 &&
+                palette.rectangleStyle().cornerRadii == initial.cornerRadii,
+            "wheel over the stroke width editor must still adjust only stroke width");
+}
+
 void spotlightCornerRadiusEditorReusesShapeBehavior() {
     using Tool = ScreenshotToolPalette::Tool;
     ScreenshotToolPalette::Options options;
@@ -11793,7 +13657,7 @@ void spotlightCornerRadiusEditorReusesShapeBehavior() {
         auto* radius = dynamic_cast<CornerRadiusEditorButton*>(
             palette.findChild<QWidget*>(QStringLiteral("screenshotSelectionCornerRadiusButton")));
         require(radius == editor && radius->size() == referenceSize &&
-                    radius->cursor().shape() == Qt::SplitVCursor && radius->value() == 17,
+                    hasWheelAdjustmentCursor(radius) && radius->value() == 17,
                 "Spotlight must reuse Shape's radius editor with its independent value");
         SnowCanvasStyleToolbarState state;
         state.source = SnowCanvasStyleToolbarSource::SelectedSpotlight;
@@ -11806,15 +13670,16 @@ void spotlightCornerRadiusEditorReusesShapeBehavior() {
         require(edits == before && radius->valueText() == QStringLiteral("-") &&
                     radius->value() == 23,
                 "selected Spotlight radii must synchronize silently and display mixed state");
-        const QPoint local = radius->rect().center();
-        QWheelEvent wheel(QPointF(local), radius->mapToGlobal(local), QPoint(), QPoint(0, 120),
-                          Qt::NoButton, Qt::NoModifier, Qt::NoScrollPhase, false);
+        const QPointF local(radius->width() - 0.25, radius->height() / 2.0);
+        QWheelEvent wheel(local, radius->mapToGlobal(local), QPoint(), QPoint(0, 120), Qt::NoButton,
+                          Qt::NoModifier, Qt::NoScrollPhase, false);
         auto* selectedShape = qobject_cast<QAbstractButton*>(controlWithTooltip(
             palette,
             state.shapeStyle.shape == SnowCanvasRectangleShape::Diamond ? "Diamond" : "Rectangle"));
-        require(palette.handleToolbarWheel(&wheel) && edits == before + 1 &&
-                    radius->value() == 24 && radius->valueText() == QStringLiteral("24") &&
-                    selectedShape != nullptr && selectedShape->isChecked() &&
+        QCoreApplication::sendEvent(radius, &wheel);
+        require(wheel.isAccepted() && edits == before + 1 && radius->value() == 24 &&
+                    radius->valueText() == QStringLiteral("24") && selectedShape != nullptr &&
+                    selectedShape->isChecked() &&
                     lastStyle.cornerRadii == SnowCanvasCornerRadii{24, 24, 24, 24},
                 "Spotlight scrolling must adjust the radius one pixel and resolve mixed state");
         radius->click();
@@ -11876,7 +13741,8 @@ void shapeSelectorIsExclusiveToTheShapeTool() {
 }
 
 void arrowStyleUsesScreenshotCreationColorOverride() {
-    SnowCanvasWidget canvas;
+    SnowCanvasRuntime canvasRuntime;
+    SnowCanvasWidget canvas{canvasRuntime};
     require(canvas.setCanvasTool(SnowCanvasTool::Arrow), "canvas should activate the arrow tool");
     const SnowCanvasStyleToolbarState engineArrowDefaults = canvas.canvasStyleToolbarState();
 
@@ -11916,7 +13782,8 @@ void requireControlInactive(ScreenshotToolPalette& palette, const char* tooltip,
 
 void arrowStyleControlsExposeAndEmitAllStyleProperties() {
     ScreenshotToolPalette palette(ScreenshotToolPalette::Options{});
-    SnowCanvasWidget canvas;
+    SnowCanvasRuntime canvasRuntime;
+    SnowCanvasWidget canvas{canvasRuntime};
     require(canvas.setCanvasTool(SnowCanvasTool::Arrow), "canvas should activate the arrow tool");
     const SnowCanvasStyleToolbarState arrowState = canvas.canvasStyleToolbarState();
     require(arrowState.source == SnowCanvasStyleToolbarSource::DefaultArrow,
@@ -11954,7 +13821,7 @@ void arrowStyleControlsExposeAndEmitAllStyleProperties() {
     require(separators.size() == 3,
             "arrow style controls should separate color, width, type, and endpoint settings");
     QWidget* arrowStrokeColorControl = controlWithAccessibleName(palette, "Arrow color");
-    QWidget* arrowStrokeWidthControl = controlWithTooltip(palette, "Current arrow width");
+    QWidget* arrowStrokeWidthControl = numericControlWithLabel(palette, "Arrow stroke width");
     QWidget* arrowStrokeRoot = styleEditorRoot(arrowControls, "outline-stroke");
     QWidget* arrowWidthRoot = styleEditorRoot(arrowControls, "outline-width");
     require(arrowStrokeColorControl != nullptr && arrowStrokeWidthControl != nullptr &&
@@ -12328,6 +14195,10 @@ void magnifierControlsPatchIndependentProperties() {
             palette.findChild<QWidget*>(QStringLiteral("screenshotMagnifierConnectionButtonGroup"));
         return root ? root->findChild<adqt::widgets::AdRadioButtonGroup*>() : nullptr;
     };
+    const auto sharp = [&]() {
+        return palette.findChild<adqt::widgets::AdButton*>(
+            QStringLiteral("screenshotMagnifierSharpButton"));
+    };
     const auto outline = [&]() {
         return palette.findChild<adqt::widgets::AdButton*>(
             QStringLiteral("screenshotMagnifierSourceOutlineButton"));
@@ -12339,12 +14210,13 @@ void magnifierControlsPatchIndependentProperties() {
     require(shapes() && shapes()->buttons().size() == 3 && factor() && radius() && ratio() &&
                 connections() && connections()->buttons().size() == 3 && outline() && leader() &&
                 initial.stroke == QColor(QStringLiteral("#f5222d")) && initial.strokeWidth == 2 &&
-                initial.factor == 2 &&
+                initial.factor == 2 && sharp() && !sharp()->isChecked() &&
+                !initial.sharpMagnification &&
                 initial.connectionType == SnowCanvasMagnifierConnectionType::Gradient &&
                 initial.sourceOutline && initial.leaderArrowhead == SnowCanvasArrowhead::None &&
                 initial.arrowRatio == 1.0 && ratio()->valueText() == QStringLiteral("1.0") &&
                 initial.cornerRadii == SnowCanvasCornerRadii{6, 6, 6, 6} &&
-                radius()->value() == 6 && factor()->valueText() == QStringLiteral("2.0×") &&
+                radius()->value() == 6 && factor()->valueText() == QStringLiteral("2.0") &&
                 connections()->checkedId() ==
                     static_cast<int>(SnowCanvasMagnifierConnectionType::Gradient) &&
                 outline()->isChecked() &&
@@ -12364,7 +14236,8 @@ void magnifierControlsPatchIndependentProperties() {
         const qsizetype factorIndex = widgets.indexOf(factor());
         const qsizetype leaderIndex = widgets.indexOf(
             palette.findChild<QWidget*>(QStringLiteral("screenshotMagnifierLeaderTypeButton")));
-        require(factorIndex >= 0 && factorIndex + 1 < widgets.size() &&
+        require(factorIndex > 0 && factorIndex + 2 < widgets.size() &&
+                    widgets.at(factorIndex - 1) == sharp() &&
                     widgets.at(factorIndex + 1) == connections()->parent() &&
                     widgets.at(factorIndex + 2) == outline(),
                 "magnifier factor must directly precede the connection group and source-outline "
@@ -12389,14 +14262,14 @@ void magnifierControlsPatchIndependentProperties() {
         palette.rememberStyleEdit(edit);
         return true;
     });
-    for (auto shape : {SnowCanvasRectangleShape::Ellipse, SnowCanvasRectangleShape::Diamond,
-                       SnowCanvasRectangleShape::Rectangle}) {
-        shapes()->button(static_cast<int>(shape))->click();
-        require(emitted.shape == shape && properties == SnowCanvasMagnifierStylePropertyShape,
-                "magnifier shape choices must patch only shape");
-        require(radius()->isHidden() == (shape == SnowCanvasRectangleShape::Ellipse),
-                "magnifier radius editing applies to rectangle and diamond lenses");
-        verifyLayout();
+    for (bool enabled : {true, false}) {
+        sharp()->click();
+        require(emitted.sharpMagnification == enabled && sharp()->isChecked() == enabled &&
+                    creationDefaults &&
+                    properties == SnowCanvasMagnifierStylePropertySharpMagnification &&
+                    emitted.factor == initial.factor &&
+                    palette.creationStyleDefaults().magnifier.sharpMagnification == enabled,
+                "sharp magnification changes only lens sampling and remembers the choice");
     }
     const auto wheel = [&](QWidget* control, int delta) {
         const QPoint point = control->rect().center();
@@ -12404,6 +14277,20 @@ void magnifierControlsPatchIndependentProperties() {
                           Qt::NoButton, Qt::NoModifier, Qt::NoScrollPhase, false);
         return palette.handleToolbarWheel(&event) && event.isAccepted();
     };
+    for (auto shape : {SnowCanvasRectangleShape::Ellipse, SnowCanvasRectangleShape::Diamond,
+                       SnowCanvasRectangleShape::Rectangle}) {
+        shapes()->button(static_cast<int>(shape))->click();
+        require(emitted.shape == shape && properties == SnowCanvasMagnifierStylePropertyShape,
+                "magnifier shape choices must patch only shape");
+        const bool ellipse = shape == SnowCanvasRectangleShape::Ellipse;
+        require(radius()->isVisible() && radius()->isEnabled() == !ellipse,
+                "magnifier radius must stay visible and be disabled only for ellipses");
+        if (ellipse) {
+            require(!wheel(radius(), 120) && emitted.cornerRadii == initial.cornerRadii,
+                    "disabled magnifier radius must ignore wheel input");
+        }
+        verifyLayout();
+    }
     for (auto connection :
          {SnowCanvasMagnifierConnectionType::None, SnowCanvasMagnifierConnectionType::LeaderLine,
           SnowCanvasMagnifierConnectionType::Gradient}) {
@@ -12468,11 +14355,12 @@ void magnifierControlsPatchIndependentProperties() {
             "factor wheel adjustments must use tenths and patch only the factor");
     for (int index = 0; index < 100; ++index)
         palette.stepMagnifierFactor(1);
-    require(emitted.factor == 10 && factor()->valueText() == QStringLiteral("10.0×"),
+    require(emitted.factor == 10 && factor()->valueText() == QStringLiteral("10.0"),
             "factor adjustments must stop at ten");
     for (int index = 0; index < 100; ++index)
         palette.stepMagnifierFactor(-1);
-    require(emitted.factor == 1, "factor adjustments must stop at one");
+    require(emitted.factor == 1 && factor()->valueText() == QStringLiteral("1.0"),
+            "factor adjustments must stop at one");
     factor()->click();
     require(emitted.factor == 2, "clicking the numeric factor must restore its default");
     clickStyleControl(palette, "Magnifier stroke width 4");
@@ -12543,12 +14431,13 @@ void magnifierControlsPatchIndependentProperties() {
     selected.source = SnowCanvasStyleToolbarSource::SelectedMagnifier;
     selected.selectedElementCount = 2;
     selected.magnifierStyle = remembered;
+    selected.magnifierStyle.shape = SnowCanvasRectangleShape::Ellipse;
     selected.magnifierStyle.factor = 3;
     selected.magnifierStyleMixed =
         SnowCanvasMagnifierStylePropertyShape | SnowCanvasMagnifierStylePropertyFactor |
         SnowCanvasMagnifierStylePropertyArrowRatio | SnowCanvasMagnifierStylePropertyCornerRadius;
     palette.setStyleToolbarState(selected);
-    require(shapes()->checkedId() == -1 && factor()->valueText() == QStringLiteral("-×") &&
+    require(shapes()->checkedId() == -1 && factor()->valueText() == QStringLiteral("-") &&
                 ratio()->valueText() == QStringLiteral("-") &&
                 palette.creationStyleDefaults().magnifier == remembered,
             "mixed selected magnifiers must clear their controls and preserve creation defaults");
@@ -12558,7 +14447,7 @@ void magnifierControlsPatchIndependentProperties() {
     require(!creationDefaults && emitted.arrowRatio == 1.0 &&
                 properties == SnowCanvasMagnifierStylePropertyArrowRatio &&
                 ratio()->valueText() == QStringLiteral("1.0") &&
-                factor()->valueText() == QStringLiteral("-×") && shapes()->checkedId() == -1 &&
+                factor()->valueText() == QStringLiteral("-") && shapes()->checkedId() == -1 &&
                 palette.creationStyleDefaults().magnifier == remembered,
             "selected proportion edits clear their mixed flag and remember only that property");
     factor()->click();
@@ -12567,8 +14456,9 @@ void magnifierControlsPatchIndependentProperties() {
                 shapes()->checkedId() == -1 &&
                 palette.creationStyleDefaults().magnifier == remembered,
             "a selected factor edit remembers its factor and preserves the other mixed properties");
-    require(radius()->valueText() == QStringLiteral("-"),
-            "mixed magnifier corner values must be shown in the control");
+    require(radius()->isVisible() && radius()->isEnabled() &&
+                radius()->valueText() == QStringLiteral("-"),
+            "mixed magnifier shapes must keep the radius editable and show mixed values");
     radius()->click();
     require(!creationDefaults && radius()->valueText() == QStringLiteral("6") &&
                 emitted.cornerRadii == SnowCanvasCornerRadii{6, 6, 6, 6} &&
@@ -12577,9 +14467,21 @@ void magnifierControlsPatchIndependentProperties() {
                 palette.creationStyleDefaults().magnifier == remembered,
             "selected corner edits remember their corners and preserve the other mixed properties");
     selected.magnifierStyleMixed = SnowCanvasMagnifierStylePropertyConnectionType |
+                                   SnowCanvasMagnifierStylePropertySharpMagnification |
                                    SnowCanvasMagnifierStylePropertySourceOutline;
     const QSize outlineSize = outline()->size();
     palette.setStyleToolbarState(selected);
+    require(sharp()->property("mixed").toBool() && !sharp()->isChecked() &&
+                sharp()->accessibleDescription() == QStringLiteral("Mixed"),
+            "a selection with both sampling modes shows a mixed toggle");
+    sharp()->click();
+    remembered.sharpMagnification = true;
+    require(!creationDefaults && emitted.sharpMagnification && sharp()->isChecked() &&
+                !sharp()->property("mixed").toBool() &&
+                sharp()->accessibleDescription().isEmpty() &&
+                properties == SnowCanvasMagnifierStylePropertySharpMagnification &&
+                palette.creationStyleDefaults().magnifier == remembered,
+            "clicking mixed sampling enables it for the selection and future lenses");
     require(connections()->checkedId() == -1 && outline()->property("mixed").toBool() &&
                 !outline()->isChecked() && !leader()->isEnabled() && !ratio()->isEnabled() &&
                 outline()->buttonStyle() == adqt::widgets::AdButton::ButtonStyle::Dashed &&
@@ -12625,7 +14527,8 @@ void magnifierStylesPersistSelectedEdits() {
     options.showMagnifierTool = true;
     options.styleDefaults = screenshotCanvasToolStyleDefaults();
     ScreenshotToolPalette palette(options);
-    SnowCanvasWidget canvas;
+    SnowCanvasRuntime canvasRuntime;
+    SnowCanvasWidget canvas{canvasRuntime};
     ScreenshotStyleBinding binding(palette, canvas, &palette);
     applyScreenshotCanvasToolStyles(canvas, options.styleDefaults);
     QObject::connect(&canvas, &SnowCanvasWidget::styleToolbarStateChanged, &palette,
@@ -12636,6 +14539,7 @@ void magnifierStylesPersistSelectedEdits() {
     palette.setStyleToolbarState(canvas.canvasStyleToolbarState());
     palette.stepMagnifierFactor(1);
     clickStyleControl(palette, "Magnifier stroke width 4");
+    clickStyleControl(palette, "Sharp magnification");
     auto saved = screenshotCanvasToolStyleDefaults();
     require(
         binding.lastSaveSucceeded() == true && saved.magnifier.factor == 2.1 &&
@@ -12643,7 +14547,8 @@ void magnifierStylesPersistSelectedEdits() {
             saved.magnifier.cornerRadii == SnowCanvasCornerRadii{3, 6, 9, 12} &&
             saved.magnifier.arrowRatio == 2.3 &&
             saved.magnifier.connectionType == SnowCanvasMagnifierConnectionType::None &&
-            !saved.magnifier.sourceOutline && saved.rectangle.strokeWidth == 9,
+            !saved.magnifier.sourceOutline && saved.magnifier.sharpMagnification &&
+            saved.rectangle.strokeWidth == 9,
         "bound magnifier controls must persist their properties without changing Shape defaults");
     auto selected = saved.magnifier;
     selected.factor = 7;
@@ -12679,9 +14584,10 @@ void magnifierStylesPersistSelectedEdits() {
     require(reopened.value(QStringLiteral("drawing/magnifier_style")) ==
                 storage.configuration().value(QStringLiteral("drawing/magnifier_style")),
             "magnifier preferences must survive reopening configuration");
-    SnowCanvasWidget restored;
+    SnowCanvasRuntime restoredRuntime;
+    SnowCanvasWidget restored{restoredRuntime};
     applyScreenshotCanvasToolStyles(restored, saved);
-    require(restored.canvasMagnifierStyle() == saved.magnifier,
+    require(restored.canvasStyleToolbarState().magnifierStyle == saved.magnifier,
             "restoring tool styles must apply all magnifier defaults to a new canvas");
     require(storage.configuration().setValue(
                 QStringLiteral("drawing/magnifier_style"),
@@ -12698,7 +14604,8 @@ void magnifierStylesPersistSelectedEdits() {
         normalized.factor == 10 && normalized.strokeWidth == 0 && normalized.arrowRatio == 3.0 &&
             normalized.shape == SnowCanvasRectangleShape::Rectangle &&
             normalized.connectionType == SnowCanvasMagnifierConnectionType::Gradient &&
-            normalized.sourceOutline && normalized.stroke == defaults.magnifier.stroke,
+            normalized.sourceOutline && !normalized.sharpMagnification &&
+            normalized.stroke == defaults.magnifier.stroke,
         "saved magnifier values must clamp numeric ranges and retain defaults for invalid fields");
 }
 
@@ -12808,7 +14715,6 @@ void magnifierStyleWheelsPersistCompletedSteps() {
     require(canvas.setViewportCamera(200, 150, 1) &&
                 canvas.setCanvasTool(SnowCanvasTool::Magnifier),
             "activate the pinned-style magnifier wheel fixture");
-    canvas.setWheelZoomEnabled(false);
     palette.setActiveTool(ScreenshotToolPalette::Tool::Magnifier);
     palette.setStyleToolbarState(canvas.canvasStyleToolbarState());
     int commits = 0;
@@ -12835,12 +14741,12 @@ void magnifierStyleWheelsPersistCompletedSteps() {
             "incomplete precise gestures must not save magnifier preferences");
     wheel(10, 120);
     require(commits == 1 && binding.lastSaveSucceeded() == true &&
-                canvas.canvasMagnifierStyle().factor == 2.1 &&
+                canvas.canvasStyleToolbarState().magnifierStyle.factor == 2.1 &&
                 screenshotCanvasToolStyleDefaults().magnifier.factor == 2.1 &&
                 palette.creationStyleDefaults().magnifier.factor == 2.1,
             "completed precise gestures must save and remember the actual engine factor");
     wheel(0, 360);
-    require(commits == 2 && canvas.canvasMagnifierStyle().factor == 2.4 &&
+    require(commits == 2 && canvas.canvasStyleToolbarState().magnifierStyle.factor == 2.4 &&
                 screenshotCanvasToolStyleDefaults().magnifier.factor == 2.4 &&
                 canvas.canvasToViewTransform() == camera,
             "coalesced wheel input must save one completed edit and preserve the camera");
@@ -12861,7 +14767,7 @@ void magnifierStyleWheelsPersistCompletedSteps() {
     wheel(100, 0);
     auto expectedSelected = saved;
     expectedSelected.magnifier.factor = 2.5;
-    require(commits == 3 && canvas.canvasMagnifierStyle().factor == 2.5 &&
+    require(commits == 3 && canvas.canvasStyleToolbarState().magnifierStyle.factor == 2.5 &&
                 screenshotCanvasToolStyleDefaults() == expectedSelected &&
                 palette.creationStyleDefaults().magnifier == expectedSelected.magnifier,
             "selected magnifier wheel edits remember only the completed factor change");
@@ -12893,7 +14799,8 @@ void magnifierStyleWheelsPersistCompletedSteps() {
     require(commits == 3 && opacityEdits == 0 && magnifier() == beforeSelectedWheel,
             "partial Select-tool wheel gestures must leave magnifier factor and opacity unchanged");
     wheel(-10, -120);
-    require(commits == 4 && canvas.canvasMagnifierStyle().factor == 2.4 && opacityEdits == 0 &&
+    require(commits == 4 && canvas.canvasStyleToolbarState().magnifierStyle.factor == 2.4 &&
+                opacityEdits == 0 &&
                 magnifier().value(QStringLiteral("opacity")) ==
                     beforeSelectedWheel.value(QStringLiteral("opacity")) &&
                 screenshotCanvasToolStyleDefaults() == saved &&
@@ -12910,10 +14817,11 @@ void magnifierStyleWheelsPersistCompletedSteps() {
                 "modified pinned magnifier wheels must preserve factors, opacity and camera");
     }
     wheel(70, 0);
-    require(commits == 4 && canvas.canvasMagnifierStyle().factor == 2.4,
+    require(commits == 4 && canvas.canvasStyleToolbarState().magnifierStyle.factor == 2.4,
             "modified pinned input must discard incomplete selected factor gestures");
     wheel(30, 0);
-    require(commits == 5 && canvas.canvasMagnifierStyle().factor == 2.5 && opacityEdits == 0,
+    require(commits == 5 && canvas.canvasStyleToolbarState().magnifierStyle.factor == 2.5 &&
+                opacityEdits == 0,
             "pinned selected factor gestures must resume after modified input");
     require(canvas.resetEditingState(), "clear the pinned magnifier adjustment target");
     const auto withoutTarget = magnifier();
@@ -12989,7 +14897,8 @@ void magnifierControlsRetranslateAndRenderPreviews() {
     mixedOutline.magnifierStyle.factor = 3.4;
     mixedOutline.magnifierStyle.connectionType = SnowCanvasMagnifierConnectionType::Gradient;
     mixedOutline.magnifierStyle.sourceOutline = true;
-    mixedOutline.magnifierStyleMixed = SnowCanvasMagnifierStylePropertySourceOutline;
+    mixedOutline.magnifierStyleMixed = SnowCanvasMagnifierStylePropertySourceOutline |
+                                       SnowCanvasMagnifierStylePropertySharpMagnification;
     palette.setStyleToolbarState(mixedOutline);
     for (const auto& locale :
          {QStringLiteral("en_US"), QStringLiteral("zh_CN"), QStringLiteral("zh_TW")}) {
@@ -13003,14 +14912,19 @@ void magnifierControlsRetranslateAndRenderPreviews() {
             palette.findChild<QWidget*>(QStringLiteral("screenshotMagnifierSourceOutlineButton"));
         auto* ratio =
             palette.findChild<QWidget*>(QStringLiteral("screenshotMagnifierArrowRatioButton"));
+        auto* sharp = palette.findChild<QWidget*>(QStringLiteral("screenshotMagnifierSharpButton"));
         require(
-            factor && connection && outline && ratio &&
-                ratio->toolTip() ==
-                    QCoreApplication::translate("ScreenshotToolPalette",
-                                                "Arrowhead scale (scroll to adjust)") &&
-                factor->toolTip() ==
-                    QCoreApplication::translate("ScreenshotToolPalette",
-                                                "Magnification factor (scroll to adjust)") &&
+            sharp &&
+                sharp->accessibleName() ==
+                    QCoreApplication::translate("ScreenshotToolPalette", "Sharp magnification") &&
+                sharp->accessibleDescription() ==
+                    QCoreApplication::translate("ScreenshotToolPalette", "Mixed") &&
+                factor && connection && outline && ratio && ratio->toolTip().isEmpty() &&
+                ratio->accessibleName() ==
+                    QCoreApplication::translate("ScreenshotToolPalette", "Arrowhead scale") &&
+                factor->toolTip().isEmpty() &&
+                factor->accessibleName() ==
+                    QCoreApplication::translate("ScreenshotToolPalette", "Magnification factor") &&
                 connection->accessibleName() ==
                     QCoreApplication::translate("ScreenshotToolPalette", "Connection type") &&
                 outline->accessibleName() ==
@@ -13028,7 +14942,7 @@ void magnifierControlsRetranslateAndRenderPreviews() {
                         QCoreApplication::translate("ScreenshotToolPalette", "Mixed") &&
                     group->checkedId() ==
                         static_cast<int>(SnowCanvasMagnifierConnectionType::Gradient) &&
-                    factorButton->valueText() == QStringLiteral("3.4×") &&
+                    factorButton->valueText() == QStringLiteral("3.4") &&
                     palette.creationStyleDefaults().magnifier == creationDefaults,
                 "language changes retranslate mixed source-outline descriptions while retaining "
                 "selection state and creation defaults");
@@ -13042,6 +14956,7 @@ void magnifierControlsRetranslateAndRenderPreviews() {
     }
     require(language.setLanguage(QStringLiteral("en_US")),
             "restore English for magnifier previews");
+    mixedOutline.magnifierStyle.factor = 1.0;
     mixedOutline.magnifierStyleMixed = 0;
     palette.setStyleToolbarState(mixedOutline);
     const QString directory = qEnvironmentVariable("SNOW_TEST_MAGNIFIER_PREVIEW_DIR");
@@ -13057,6 +14972,12 @@ void magnifierControlsRetranslateAndRenderPreviews() {
             palette.setPhysicalScale(dpr);
             palette.prepareForDisplay();
             QCoreApplication::processEvents();
+            auto* factor =
+                palette.findChild<QWidget*>(QStringLiteral("screenshotMagnifierFactorButton"));
+            auto* ratio =
+                palette.findChild<QWidget*>(QStringLiteral("screenshotMagnifierArrowRatioButton"));
+            require(factor && ratio && factor->size() == ratio->size(),
+                    "magnification and arrowhead scale use the same button size");
             const QString suffix = QStringLiteral("%1-%2").arg(
                 dark ? QStringLiteral("dark") : QStringLiteral("light"), QString::number(dpr));
             const QVector<adqt::icons::IconRef> icons{
@@ -13148,9 +15069,33 @@ void bracketSettingsAndIcons() {
                 palette.activeTool() == ScreenshotToolPalette::Tool::Bracket,
             "assignable bracket shortcut activates the toolbar tool");
     QCoreApplication::processEvents();
-    require(palette.findChild<QWidget*>(QStringLiteral("screenshotBracketStyleControls")) &&
-                !palette.findChild<QWidget*>(QStringLiteral("screenshotBracketUnitButtonGroup")),
-            "bracket exposes only stroke color and width controls");
+    auto* row = palette.findChild<QWidget*>(QStringLiteral("screenshotBracketStyleControls"));
+    auto* selector = palette.findChild<QWidget*>(QStringLiteral("screenshotSymbolTypeButtonGroup"));
+    auto* types = selector ? selector->findChild<adqt::widgets::AdRadioButtonGroup*>() : nullptr;
+    QList<QWidget*> rowWidgets;
+    if (row) {
+        for (int i = 0; i < row->layout()->count(); ++i) {
+            if (auto* widget = row->layout()->itemAt(i)->widget())
+                rowWidgets.append(widget);
+        }
+    }
+    auto* separator = palette.findChild<QFrame*>(QStringLiteral("screenshotSymbolSizeSeparator"));
+    auto* size = dynamic_cast<NumericValuePreviewButton*>(
+        palette.findChild<QWidget*>(QStringLiteral("screenshotSymbolSize")));
+    require(separator && size && rowWidgets.last() == size->parentWidget() &&
+                rowWidgets.value(rowWidgets.size() - 2) == separator && separator->isVisible() &&
+                size->isVisible() && !size->isEnabled(),
+            "Bracket keeps the trailing size group visible and disabled");
+    require(selector && types && rowWidgets.value(0) == selector &&
+                qobject_cast<QFrame*>(rowWidgets.value(1)) && types->buttons().size() == 3 &&
+                types->checkedId() == 0,
+            "symbol selector leads the row with Bracket checked");
+    const QStringList labels{QStringLiteral("Bracket"), QStringLiteral("Check Mark"),
+                             QStringLiteral("Cross")};
+    for (int id = 0; id < labels.size(); ++id)
+        require(types->buttons().at(id) == types->button(id) &&
+                    types->button(id)->accessibleName() == labels[id],
+                "symbol buttons follow the declared order and have accessible names");
     require(palette.creationStyleDefaults().bracket.stroke == QColor("#f5222d") &&
                 palette.creationStyleDefaults().bracket.strokeWidth == 2,
             "bracket starts with independent red two-unit strokes");
@@ -13164,14 +15109,114 @@ void bracketSettingsAndIcons() {
         palette.rememberStyleEdit(edit);
         return true;
     });
-    clickStyleControl(palette, "Bracket stroke width 4");
+    types->button(1)->click();
+    require(mask == 4 && emitted.symbolType == SnowCanvasSymbolType::CheckMark &&
+                types->checkedId() == 1,
+            "choosing a symbol sends only its type");
+    require(separator->isVisible() && size->isVisible() && size->value() == 24,
+            "Check Mark starts at 24 px");
+    auto* strokeGroup = rowWidgets.at(rowWidgets.size() - 3);
+    auto* sizeGroup = size->parentWidget();
+    const auto checkSeparator = [&](bool sizeEnabled, int gap) {
+        require(separator->isVisible() && size->isVisible() && size->isEnabled() == sizeEnabled,
+                "only the enabled state of the symbol size editor should change");
+        require(separator->x() - strokeGroup->geometry().right() - 1 == gap &&
+                    sizeGroup->x() - separator->geometry().right() - 1 == gap,
+                "switching symbols must preserve both standard separator gaps");
+        require(size->width() == size->height() &&
+                    sizeGroup->geometry().right() + 1 == row->width(),
+                "switching symbols must preserve the square size button and fit the row");
+    };
+    for (const qreal scale : {1.0, 1.25, 1.5, 2.0, 1.0}) {
+        palette.setPhysicalScale(scale);
+        QCoreApplication::processEvents();
+        const int gap = qRound(12 * scale);
+        const auto panelGeometry = palette.stylePanel()->geometry();
+        for (auto type : {SnowCanvasSymbolType::Cross, SnowCanvasSymbolType::Bracket,
+                          SnowCanvasSymbolType::CheckMark, SnowCanvasSymbolType::Bracket,
+                          SnowCanvasSymbolType::Cross, SnowCanvasSymbolType::CheckMark}) {
+            types->button(static_cast<int>(type))->click();
+            const bool sizeEnabled = type != SnowCanvasSymbolType::Bracket;
+            checkSeparator(sizeEnabled, gap);
+            QCoreApplication::processEvents();
+            checkSeparator(sizeEnabled, gap);
+            require(palette.stylePanel()->geometry() == panelGeometry,
+                    "switching symbols must keep the toolbar stationary");
+        }
+        if (const auto path = qEnvironmentVariable("SNOW_SYMBOL_SIZE_PREVIEW");
+            !path.isEmpty() && scale == 1.5)
+            require(palette.stylePanel()->grab().save(path), "save symbol width toolbar preview");
+    }
+    auto* sizePopup = popoverForTrigger(size);
+    require(sizePopup, "symbol size offers the numeric slider");
+    sizePopup->show();
+    auto* slider = numericSlider(sizePopup->contentWidget());
+    require(slider && slider->minimum() == 6 && slider->maximum() == 83 && slider->value() == 24,
+            "symbol size uses the sequence number slider range");
+    sizePopup->hide();
+    for (double expected : {30., 42., 54., 24.}) {
+        size->click();
+        require(emitted.symbolWidth == expected && emitted.strokeWidth == 2 && mask == 8,
+                "size summary cycles through the sequence-number presets");
+    }
+    clickStyleControl(palette, "Symbol width L (42px)");
+    const QPoint sizeCenter = size->rect().center();
+    QWheelEvent wheel(sizeCenter, size->mapToGlobal(sizeCenter), {}, {0, 120}, Qt::NoButton,
+                      Qt::NoModifier, Qt::NoScrollPhase, false);
+    require(palette.handleToolbarWheel(&wheel) && emitted.symbolWidth == 43 &&
+                emitted.strokeWidth == 2,
+            "wheel over the size summary changes only the symbol frame");
+    types->button(0)->click();
+    require(separator->isVisible() && size->isVisible() && !size->isEnabled(),
+            "switching to Bracket disables the size editor in place");
+    mask = 0;
+    size->click();
+    require(palette.handleToolbarWheel(&wheel) && mask == 0,
+            "disabled symbol size ignores clicks and prevents wheel edits to either width");
+    types->button(2)->click();
+    require(separator->isVisible() && size->isVisible() && size->value() == 43,
+            "Cross shares the remembered width");
+    require(types->checkedId() == 2 && !types->button(1)->isChecked(),
+            "symbol selection is exclusive");
+    clickStyleControl(palette, "Symbol stroke width 4");
     require(emitted.strokeWidth == 4 && mask == 2, "width preset only changes width");
-    clickStyleControl(palette, "Bracket stroke color #1677ff");
+    clickStyleControl(palette, "Symbol stroke color #1677ff");
     require(emitted.stroke == QColor("#1677ff") && mask == 1, "color preset only changes color");
     palette.setActiveTool(ScreenshotToolPalette::Tool::Angle);
     palette.setActiveTool(ScreenshotToolPalette::Tool::Bracket);
     require(palette.creationStyleDefaults().bracket == emitted,
             "reused controls retain independent bracket defaults");
+    SnowCanvasStyleToolbarState mixed;
+    mixed.source = SnowCanvasStyleToolbarSource::SelectedBracket;
+    mixed.selectedElementCount = 2;
+    mixed.bracketStyleMixed = static_cast<quint32>(SnowCanvasBracketStyleProperty::Type);
+    palette.setStyleToolbarState(mixed);
+    selector = palette.findChild<QWidget*>(QStringLiteral("screenshotSymbolTypeButtonGroup"));
+    types = selector ? selector->findChild<adqt::widgets::AdRadioButtonGroup*>() : nullptr;
+    require(types && types->checkedId() == -1, "mixed symbol selection clears the checked button");
+    types->button(1)->click();
+    require(mask == 4 && types->checkedId() == 1, "one type click resolves mixed symbols");
+    for (const double width : {3.0, 800.0}) {
+        SnowCanvasStyleToolbarState selected;
+        selected.source = SnowCanvasStyleToolbarSource::SelectedBracket;
+        selected.selectedElementCount = 1;
+        selected.bracketStyle.symbolType = SnowCanvasSymbolType::Cross;
+        selected.bracketStyle.symbolWidth = width;
+        palette.setStyleToolbarState(selected);
+        auto* summary = palette.findChild<QWidget*>(QStringLiteral("screenshotSymbolSize"));
+        require(summary && summary->isVisible(), "selected cross shows its width control");
+        const QPoint center = summary->rect().center();
+        const auto step = [&](int direction) {
+            QWheelEvent event(center, summary->mapToGlobal(center), {}, {0, direction * 120},
+                              Qt::NoButton, Qt::NoModifier, Qt::NoScrollPhase, false);
+            return palette.handleToolbarWheel(&event);
+        };
+        const int outward = width < 6.0 ? -1 : 1;
+        mask = 0;
+        require(step(outward) && mask == 0, "outward wheel preserves an out-of-range width");
+        require(step(-outward) && mask == 8 && emitted.symbolWidth == (width < 6.0 ? 6.0 : 512.0),
+                "inward wheel returns the selected width to the editable range");
+    }
     auto* bracket =
         palette.findChild<adqt::widgets::AdButton*>(QStringLiteral("screenshotBracketButton"));
     auto* angle =
@@ -13184,7 +15229,7 @@ void bracketSettingsAndIcons() {
     const auto svg = bracket->iconRef().descriptor()->svg;
     require(svg.find("1024 1024") != std::string_view::npos &&
                 svg.find("stroke-width=\"72\"") != std::string_view::npos &&
-                svg.find("stroke-linecap=\"round\"") != std::string_view::npos,
+                svg.find("stroke-linejoin=\"round\"") != std::string_view::npos,
             "bracket follows the Ant icon grid, stroke, and rounded detail rules");
     QImage sheet(400, 280, QImage::Format_ARGB32_Premultiplied);
     sheet.fill(Qt::white);
@@ -13230,7 +15275,7 @@ void bracketSettingsAndIcons() {
         require(language.setLanguage(locale), "load bracket translations");
         QCoreApplication::processEvents();
         require(bracket->accessibleName() ==
-                    QCoreApplication::translate("ScreenshotToolPalette", "Bracket annotation"),
+                    QCoreApplication::translate("ScreenshotToolPalette", "Symbol annotation"),
                 "bracket accessible name retranslates with the toolbar");
     }
     require(language.setLanguage(QStringLiteral("en_US")), "restore test language");
@@ -13465,7 +15510,10 @@ void angleSettingsAndWheelPreserveIndependentProperties() {
                     QCoreApplication::translate("ScreenshotToolPalette", "180° angle") &&
                 units->button(static_cast<int>(SnowCanvasAngleUnit::Degrees))->accessibleName() ==
                     QCoreApplication::translate("ScreenshotToolPalette", "Degrees") &&
-                decimals->model()->index(3, 0).data(decimals->labelRole()).toString() ==
+                decimals->model()
+                        ->index(3, 0)
+                        .data(adqt::widgets::AdSelect::DefaultLabelRole)
+                        .toString() ==
                     QCoreApplication::translate("ScreenshotToolPalette", "3 decimal places") &&
                 units->checkedId() == static_cast<int>(SnowCanvasAngleUnit::Radians) &&
                 decimals->currentValue().toInt() == 3 && edits == beforeLanguage &&
@@ -13746,8 +15794,10 @@ void distanceSettingsExposeIndependentPropertiesAndHoverWheel() {
         const QString precisionLabel =
             QCoreApplication::translate("ScreenshotToolPalette", "3 decimal places");
         require(value->accessibleName() == factorLabel &&
-                    decimals->model()->index(3, 0).data(decimals->labelRole()).toString() ==
-                        precisionLabel,
+                    decimals->model()
+                            ->index(3, 0)
+                            .data(adqt::widgets::AdSelect::DefaultLabelRole)
+                            .toString() == precisionLabel,
                 "language changes should translate distance control labels");
         require(value->value() == 1218.75 &&
                     units->checkedId() == static_cast<int>(SnowCanvasDistanceUnit::Mm) &&
@@ -13843,9 +15893,13 @@ void distanceMoreUnitsFollowAuthoritativeSelection() {
         return palette.findChild<adqt::widgets::AdRadio*>(
             QStringLiteral("screenshotDistanceMoreUnitsButton"));
     };
+    const auto unitEditor = [&]() {
+        return palette.findChild<QWidget*>(QStringLiteral("screenshotDistanceUnitButtonGroup"));
+    };
     auto* more = moreButton();
-    auto* group = palette.findChild<QWidget*>(QStringLiteral("screenshotDistanceUnitButtonGroup"))
-                      ->findChild<adqt::widgets::AdRadioButtonGroup*>();
+    auto* editor = unitEditor();
+    require(editor, "the distance unit editor is available");
+    auto* group = editor->findChild<adqt::widgets::AdRadioButtonGroup*>();
     auto* popover = popoverForTrigger(more);
     require(more && popover && group && group->buttons().size() == 5 &&
                 !group->button(static_cast<int>(SnowCanvasDistanceUnit::Px)) &&
@@ -13974,10 +16028,13 @@ void distanceMoreUnitsFollowAuthoritativeSelection() {
          {QStringLiteral("en_US"), QStringLiteral("zh_CN"), QStringLiteral("zh_TW")}) {
         require(language.setLanguage(locale), "load distance unit translations");
         QCoreApplication::processEvents();
-        require(more->accessibleName() == QCoreApplication::translate("ScreenshotToolPalette",
-                                                                      "More distance units") &&
+        more = moreButton();
+        editor = unitEditor();
+        require(more && editor && more->toolTip().isEmpty() && editor->toolTip().isEmpty() &&
+                    more->accessibleName().isEmpty() && editor->accessibleName().isEmpty() &&
                     more->isChecked(),
-                "More retranslates without losing its selected state");
+                "changing languages keeps the unit editor and More free of descriptions and "
+                "preserves the selection");
     }
 }
 
@@ -13996,9 +16053,6 @@ void distanceActualValueUpdatesTheCanvasAndUndo() {
         palette, canvas, &palette, {}, [](const SnowCanvasStyleEdit&) { return true; });
     QObject::connect(&canvas, &SnowCanvasWidget::styleToolbarStateChanged, &palette,
                      [&] { palette.setStyleToolbarState(canvas.canvasStyleToolbarState()); });
-    auto snap = canvas.canvasSnapConfig();
-    snap.enabled = false;
-    require(canvas.setCanvasSnapConfig(snap), "disable snapping for actual value coverage");
     require(canvas.setCanvasTool(SnowCanvasTool::Distance) &&
                 canvas.setDistanceCreationPixelScale({2.0, 3.0}),
             "create a calibrated distance annotation");
@@ -14042,14 +16096,14 @@ void distanceActualValueUpdatesTheCanvasAndUndo() {
     };
     const auto points = record(QStringLiteral("Arrow")).value(QStringLiteral("points"));
     value->setExactValue(QStringLiteral("25.125"));
-    require(qAbs(canvas.canvasDistanceStyle().factor - 25.125 / length) < 1e-12 &&
+    require(qAbs(canvas.canvasStyleToolbarState().distanceStyle.factor - 25.125 / length) < 1e-12 &&
                 value->displayText() == QStringLiteral("25.125") &&
                 record(QStringLiteral("Text")).value(QStringLiteral("text")).toString() ==
                     QStringLiteral("25.125 mm") &&
                 record(QStringLiteral("Arrow")).value(QStringLiteral("points")) == points,
             "editing actual value should update the factor and label while preserving geometry");
     require(canvas.undo() && value->value() == displayedLength &&
-                canvas.canvasDistanceStyle().factor == 1.0,
+                canvas.canvasStyleToolbarState().distanceStyle.factor == 1.0,
             "undo should restore the factor and actual value input");
     require(canvas.redo() && value->displayText() == QStringLiteral("25.125"),
             "redo should restore the user's actual value");
@@ -14059,24 +16113,27 @@ void distanceActualValueUpdatesTheCanvasAndUndo() {
     const QStringList unitLabels{QStringLiteral("px"), QStringLiteral("pt"), QStringLiteral("in"),
                                  QStringLiteral("ft"), QString::fromUtf8("μm")};
     for (const auto& unitLabel : unitLabels) {
-        const auto before = canvas.canvasDistanceStyle();
+        const auto before = canvas.canvasStyleToolbarState().distanceStyle;
         clickPopoverStyleControl(showPopoverForTrigger(more), unitLabel.toUtf8().constData());
-        require(more->isChecked() && canvas.canvasDistanceStyle().factor == before.factor &&
+        require(more->isChecked() &&
+                    canvas.canvasStyleToolbarState().distanceStyle.factor == before.factor &&
                     value->displayText() == QStringLiteral("25.125") &&
                     record(QStringLiteral("Text")).value(QStringLiteral("text")).toString() ==
                         QStringLiteral("25.125 %1").arg(unitLabel) &&
                     record(QStringLiteral("Arrow")).value(QStringLiteral("points")) == points,
                 "unit changes preserve the value and geometry while rendering the selected suffix");
-        require(canvas.undo() && canvas.canvasDistanceStyle() == before && !more->isChecked(),
+        require(canvas.undo() && canvas.canvasStyleToolbarState().distanceStyle == before &&
+                    !more->isChecked(),
                 "undoing overflow selection restores the inline unit and clears More");
         require(canvas.redo() && more->isChecked(), "redo restores More highlighting");
         require(canvas.undo() && !more->isChecked(), "restore mm for the next unit");
     }
-    const double factor = canvas.canvasDistanceStyle().factor;
+    const double factor = canvas.canvasStyleToolbarState().distanceStyle.factor;
     mouse(QEvent::MouseButtonPress, {130, 220}, Qt::LeftButton, Qt::LeftButton);
     mouse(QEvent::MouseMove, {160, 260}, Qt::NoButton, Qt::LeftButton);
     mouse(QEvent::MouseButtonRelease, {160, 260}, Qt::LeftButton, Qt::NoButton);
-    require(qAbs(value->value() - 50.25) < 1e-10 && canvas.canvasDistanceStyle().factor == factor,
+    require(qAbs(value->value() - 50.25) < 1e-10 &&
+                canvas.canvasStyleToolbarState().distanceStyle.factor == factor,
             "resizing an annotation should refresh its actual value while preserving its scale");
     require(canvas.undo() && value->displayText() == QStringLiteral("25.125"),
             "undoing geometry should refresh the actual value without changing style");
@@ -14095,12 +16152,185 @@ void distanceActualValueUpdatesTheCanvasAndUndo() {
     };
     key(Qt::Key_A, Qt::ControlModifier);
     key(Qt::Key_2, Qt::NoModifier, QStringLiteral("20"));
-    key(Qt::Key_Return, Qt::NoModifier);
+
+    QObject::connect(&palette, &ScreenshotToolPalette::textStylePopupInteractionBegan, &canvas,
+                     &SnowCanvasWidget::beginTextStylePopupInteraction);
+    QObject::connect(&palette, &ScreenshotToolPalette::textStylePopupInteractionEnded, &canvas,
+                     [&] { canvas.endTextStylePopupInteraction(&palette); });
+    const QPoint previousCursor = QCursor::pos();
+    const auto restoreCursor = qScopeGuard([previousCursor] { QCursor::setPos(previousCursor); });
+    const auto beforeDrag = runtime.documentCheckpoint();
+    const auto historyBeforeDrag = runtime.serializeDocumentHistory();
+    const auto beforeStyle = canvas.canvasStyleToolbarState().distanceStyle;
+    const auto previewMaximum = [&](const char* label) {
+        const auto translatedLabel = QCoreApplication::translate("ScreenshotToolPalette", label);
+        auto* trigger =
+            numericControlWithLabel(*value->parentWidget(), translatedLabel.toUtf8().constData());
+        auto* popup = hoverNumericTrigger(trigger);
+        auto* slider = numericSlider(popup->contentWidget());
+        require(slider, "distance control opens a numeric slider");
+        QFocusEvent focusOut(QEvent::FocusOut, Qt::OtherFocusReason);
+        QApplication::sendEvent(&canvas, &focusOut);
+        const QPoint end(slider->width() - 1, slider->height() / 2);
+        numericSliderPointer(slider, QEvent::MouseButtonPress, end);
+        require(slider->sliderDown() && slider->sliderPosition() == slider->maximum() &&
+                    canvas.hasActiveTextEditing() && runtime.documentCheckpoint() == beforeDrag &&
+                    runtime.serializeDocumentHistory() == historyBeforeDrag,
+                "distance slider previews without committing the inline draft or style");
+        return slider;
+    };
+    previewMaximum("Distance stroke width");
+    key(Qt::Key_Escape, Qt::NoModifier);
+    require(canvas.hasActiveTextEditing() && runtime.documentCheckpoint() == beforeDrag &&
+                runtime.serializeDocumentHistory() == historyBeforeDrag,
+            "canceling a distance slider preserves the inline draft and committed styles");
+
+    auto* scaleSlider = previewMaximum("Endpoint scale");
+    const double newScale = scaleSlider->maximum();
+    numericSliderPointer(scaleSlider, QEvent::MouseButtonRelease,
+                         QPoint(scaleSlider->width() - 1, scaleSlider->height() / 2));
     require(!canvas.hasActiveTextEditing() && value->isVisible() &&
                 value->displayText() == QStringLiteral("20") &&
                 record(QStringLiteral("Text")).value(QStringLiteral("text")).toString() ==
-                    QStringLiteral("20.000 mm"),
-            "inline commit synchronizes the distance toolbar value");
+                    QStringLiteral("20.000 mm") &&
+                canvas.canvasStyleToolbarState().distanceStyle.endpointScale == newScale &&
+                canvas.canvasStyleToolbarState().distanceStyle.strokeWidth ==
+                    beforeStyle.strokeWidth,
+            "slider release commits the pending value and the endpoint scale");
+    require(canvas.undo() &&
+                canvas.canvasStyleToolbarState().distanceStyle.endpointScale ==
+                    beforeStyle.endpointScale &&
+                value->displayText() == QStringLiteral("20"),
+            "one undo restores the style while preserving the committed value");
+}
+
+void outlineTriggersPreviewToolColors() {
+    using Tool = ScreenshotToolPalette::Tool;
+    ScreenshotToolPalette::Options options;
+    options.showTextTool = true;
+    auto& styles = options.styleDefaults;
+    styles.text.color = QColor(12, 71, 143);
+    styles.text.stroke = QColor(215, 80, 13);
+    styles.text.fill = QColor(143, 25, 183);
+    styles.arrow.stroke = QColor(15, 159, 55);
+    styles.arrow.arrowOutlineColor = QColor(211, 46, 120);
+    styles.rectangleHighlight.fill = QColor(193, 152, 22);
+    styles.rectangleHighlight.stroke = QColor(37, 52, 207);
+    ScreenshotToolPalette palette(options);
+
+    struct PreviewCase {
+        Tool tool;
+        const char* colorName;
+        const char* outlineName;
+        QColor fill;
+        QColor outline;
+    };
+    const PreviewCase cases[]{
+        {Tool::Text, "Text color", "Text outline width", styles.text.color, styles.text.stroke},
+        {Tool::Arrow, "Arrow color", "Arrow outline width", styles.arrow.stroke,
+         styles.arrow.arrowOutlineColor},
+        {Tool::RectangleHighlight, "Highlight color", "Highlight outline width",
+         styles.rectangleHighlight.fill, styles.rectangleHighlight.stroke},
+    };
+    for (const auto& test : cases) {
+        palette.setActiveTool(test.tool);
+        auto* color = colorPickerWithAccessibleName(palette, test.colorName);
+        auto* outline = colorPickerWithAccessibleName(palette, test.outlineName);
+        require(color && outline && outline->triggerContent(),
+                "outline preview needs both pickers");
+        const auto check = [&](const QColor& fill, const QColor& edge) {
+            const QImage image = renderButton(*outline->triggerContent());
+            const auto pixel = [&](qreal x, qreal y) {
+                return image.pixelColor(qFloor(image.width() / 2.0 + x * palette.physicalScale()),
+                                        qFloor(image.height() / 2.0 + y * palette.physicalScale()));
+            };
+            require(pixel(-5, -5) == fill && pixel(5, -5) == fill && pixel(0, 5) == fill,
+                    "the T crossbar and stem use the tool color");
+            require(pixel(0, -8) == edge && pixel(0, 7) == edge && pixel(2.5, 5) == edge &&
+                        pixel(-2.5, 5) == edge,
+                    "the T crossbar and stem have the configured outline");
+            const QColor background = pixel(6, 5);
+            require(pixel(0, -9) == background && pixel(0, 8) == background &&
+                        pixel(5, -1) == background && pixel(-3.5, 5) == background,
+                    "the compact T leaves space above and below the glyph and beside its stem");
+        };
+        for (qreal scale : {1.0, 1.5, 2.0}) {
+            palette.setPhysicalScale(scale);
+            check(test.fill, test.outline);
+        }
+        const QColor newFill(37, 134, 150);
+        const QColor newOutline(185, 37, 28);
+        color->commitValue(adqt::widgets::AdColorValue::solid(newFill));
+        check(newFill, test.outline);
+        outline->commitValue(adqt::widgets::AdColorValue::solid(newOutline));
+        check(newFill, newOutline);
+        palette.setActiveTool(Tool::Shape);
+        palette.setActiveTool(test.tool);
+        outline = colorPickerWithAccessibleName(palette, test.outlineName);
+        require(outline && outline->triggerContent(), "switching back restores the outline picker");
+        check(newFill, newOutline);
+    }
+}
+
+void textOutlinePreviewTracksSelection() {
+    ScreenshotToolPalette palette(ScreenshotToolPalette::Options{});
+    palette.setActiveTool(ScreenshotToolPalette::Tool::Text);
+    // Sample the outer edge clear of the antialiased fill, even with a transparent outline.
+    constexpr int scale = 2;
+    palette.setPhysicalScale(scale);
+    SnowCanvasStyleToolbarState selected;
+    selected.source = SnowCanvasStyleToolbarSource::SelectedText;
+    selected.textStyle.color = QColor(12, 71, 143);
+    selected.textStyle.stroke = QColor(215, 80, 13);
+    palette.setStyleToolbarState(selected);
+    auto* picker = colorPickerWithAccessibleName(palette, "Text outline width");
+    require(picker && picker->triggerContent(), "selected text has an outline preview");
+    QWidget& trigger = *picker->triggerContent();
+    const QImage initial = renderButton(trigger);
+    for (int width : {0, 2, 72}) {
+        selected.textStyle.strokeWidth = width;
+        palette.setStyleToolbarState(selected);
+        require(renderButton(trigger) == initial &&
+                    trigger.accessibleDescription() == QStringLiteral("%1px").arg(width),
+                "width changes only the accessible value of the T preview");
+    }
+    selected.textStyle.fill = QColor(53, 87, 109);
+    palette.setStyleToolbarState(selected);
+    require(renderButton(trigger) == initial, "text background does not color the T");
+    selected.textStyle.color = QColor(66, 127, 103);
+    palette.setStyleToolbarState(selected);
+    const QPoint center = initial.rect().center();
+    const QPoint edge(center.x(), (initial.height() - 16 * scale) / 2);
+    require(renderButton(trigger).pixelColor(center) == selected.textStyle.color,
+            "a selection color change alone refreshes the T fill");
+    selected.textStyleMixed = SnowCanvasTextStyleMixedColor;
+    palette.setStyleToolbarState(selected);
+    const QImage neutral = renderButton(trigger);
+    require(neutral.pixelColor(center) != selected.textStyle.color &&
+                neutral.pixelColor(edge) == selected.textStyle.stroke &&
+                trigger.accessibleDescription() == QStringLiteral("72px"),
+            "mixed text colors keep the uniform outline and use a neutral fill");
+    selected.textStyleMixed = SnowCanvasTextStyleMixedStroke;
+    palette.setStyleToolbarState(selected);
+    require(trigger.accessibleDescription() == QStringLiteral("Mixed") &&
+                renderButton(trigger).pixelColor(edge) != selected.textStyle.stroke,
+            "mixed outlines retain the mixed-value indicator");
+    selected.textStyleMixed = 0;
+    selected.textStyle.stroke = Qt::transparent;
+    palette.setStyleToolbarState(selected);
+    const QImage noOutline = renderButton(trigger);
+    const QColor background = noOutline.pixelColor(center + QPoint(7, 5) * scale);
+    require(noOutline.pixelColor(center) == selected.textStyle.color &&
+                noOutline.pixelColor(edge) == background,
+            "a fully transparent outline leaves only the T fill");
+    selected.textStyle.color.setAlpha(0);
+    selected.textStyle.stroke = QColor(215, 80, 13, 128);
+    palette.setStyleToolbarState(selected);
+    const QImage translucent = renderButton(trigger);
+    require(translucent.pixelColor(center) == background &&
+                translucent.pixelColor(edge) != background &&
+                translucent.pixelColor(edge) != initial.pixelColor(edge),
+            "the T fill and outline respect their independent alpha channels");
 }
 
 void arrowOutlineEditorMatchesTextStroke() {
@@ -14120,7 +16350,7 @@ void arrowOutlineEditorMatchesTextStroke() {
     require(picker != nullptr && picker->alphaChannelEnabled(),
             "outline uses the alpha-enabled shared picker");
     require(picker->triggerContent()->accessibleDescription() == QStringLiteral("0px") &&
-                picker->triggerContent()->cursor().shape() == Qt::SplitVCursor,
+                hasWheelAdjustmentCursor(picker->triggerContent()),
             "outline starts at 0px and uses the text stroke adjustment cursor");
     const auto initial = palette.creationStyleDefaults().arrow;
     require(initial.arrowOutlineWidth == 0 && initial.arrowOutlineColor == QColor(0xff, 0xcc, 0xc7),
@@ -14142,10 +16372,11 @@ void arrowOutlineEditorMatchesTextStroke() {
             ++changes;
         });
     const auto wheel = [&](int delta) {
-        const QPoint local = picker->rect().center();
-        QWheelEvent event(QPointF(local), picker->mapToGlobal(local), QPoint(), QPoint(0, delta),
+        const QPointF local(picker->width() - 0.25, picker->height() / 2.0);
+        QWheelEvent event(local, picker->mapToGlobal(local), QPoint(), QPoint(0, delta),
                           Qt::NoButton, Qt::NoModifier, Qt::NoScrollPhase, false);
-        require(palette.handleToolbarWheel(&event), "outline consumes hover wheel");
+        QCoreApplication::sendEvent(picker, &event);
+        require(event.isAccepted(), "outline consumes hover wheel");
     };
     wheel(120);
     require(emitted.arrowOutlineWidth == 1 && emitted.strokeWidth == initial.strokeWidth &&
@@ -14165,6 +16396,11 @@ void arrowOutlineEditorMatchesTextStroke() {
     QCoreApplication::processEvents();
     auto* popup = picker->findChild<adqt::widgets::AdPopover*>();
     require(popup != nullptr, "outline picker owns its shared popup");
+    auto* summary =
+        dynamic_cast<StrokeWidthPreviewButton*>(picker->popupContent()->findChild<QWidget*>(
+            QStringLiteral("screenshotOutlineWidthSummary")));
+    require(summary, "arrow outline popup has the shared width summary");
+    auto* firstWidthPreset = popoverButtonWithTooltip(popup, "Arrow outline width 2px");
     for (const char* label :
          {"Arrow outline width 2px", "Arrow outline width 4px", "Arrow outline width 8px"})
         require(popoverButtonWithTooltip(popup, label) != nullptr,
@@ -14181,12 +16417,13 @@ void arrowOutlineEditorMatchesTextStroke() {
     require(language.setLanguage(QStringLiteral("zh_CN")),
             "outline translates to Simplified Chinese");
     QCoreApplication::processEvents();
-    require(widthPreset->toolTip() == QStringLiteral("箭头描边宽度 4px"),
-            "open outline popup retranslates");
+    require(widthPreset->toolTip() == QStringLiteral("箭头描边宽度 4 像素") &&
+                summary->accessibleName() == picker->accessibleName(),
+            "open outline popup retranslates the width summary and presets");
     require(language.setLanguage(QStringLiteral("zh_TW")),
             "outline translates to Traditional Chinese");
     QCoreApplication::processEvents();
-    require(widthPreset->toolTip() == QStringLiteral("箭頭描邊寬度 4px"),
+    require(widthPreset->toolTip() == QStringLiteral("箭頭描邊寬度 4 像素"),
             "outline uses Traditional Chinese");
     require(language.setLanguage(QStringLiteral("en_US")), "restore English for mixed values");
     picker->setPopupVisible(false);
@@ -14198,10 +16435,19 @@ void arrowOutlineEditorMatchesTextStroke() {
         SnowCanvasShapeStyleMixedArrowOutlineColor | SnowCanvasShapeStyleMixedArrowOutlineWidth;
     palette.setStyleToolbarState(selected);
     require(picker->property("mixed").toBool(), "mixed outline colors are displayed");
-    wheel(120);
+    picker->setPopupVisible(true);
+    require(summary->mixed() &&
+                firstWidthPreset->buttonStyle() == adqt::widgets::AdButton::ButtonStyle::Text,
+            "mixed outline width clears the selected preset");
+    const QPointF local = summary->rect().center();
+    QWheelEvent event(local, summary->mapToGlobal(local), {}, {0, 120}, Qt::NoButton,
+                      Qt::NoModifier, Qt::NoScrollPhase, false);
+    QApplication::sendEvent(summary, &event);
     require(properties == SnowCanvasShapeStylePropertyArrowOutlineWidth &&
-                emitted.arrowOutlineWidth == 3 && picker->property("mixed").toBool(),
+                emitted.arrowOutlineWidth == 3 && !summary->mixed() &&
+                picker->property("mixed").toBool(),
             "width edit leaves mixed outline color intact");
+    picker->setPopupVisible(false);
     palette.setActiveTool(ScreenshotToolPalette::Tool::Text);
     palette.setActiveTool(ScreenshotToolPalette::Tool::Arrow);
     QCoreApplication::processEvents();
@@ -14243,7 +16489,7 @@ void arrowRatioEditorAdjustsAndResets() {
                     rootInRow(controlWithAccessibleName(palette, "Arrow outline width")) &&
                 rowWidgets.at(ratioIndex + 1) == rootInRow(start),
             "arrow type, separator, outline, ratio, and start arrowhead must be consecutive");
-    require(editor->cursor().shape() == Qt::SplitVCursor,
+    require(hasWheelAdjustmentCursor(editor),
             "ratio uses the same adjustment cursor as rounded corners");
     const auto wheel = [&palette, &editor](int delta) {
         const QPoint local = editor->rect().center();
@@ -14316,7 +16562,8 @@ void arrowheadOptionsRetranslateInPlace() {
             "English should be active before testing arrowhead retranslation");
 
     ScreenshotToolPalette palette(ScreenshotToolPalette::Options{});
-    SnowCanvasWidget canvas;
+    SnowCanvasRuntime canvasRuntime;
+    SnowCanvasWidget canvas{canvasRuntime};
     require(canvas.setCanvasTool(SnowCanvasTool::Arrow),
             "canvas should activate the arrow tool for retranslation");
     palette.setStyleToolbarState(canvas.canvasStyleToolbarState());
@@ -14343,8 +16590,13 @@ void arrowheadOptionsRetranslateInPlace() {
                                         QStringLiteral("arrowhead-standard"),
             "end arrowhead options should use the right-facing asset");
     endPopover->hide();
-    QWidget* ratioTrigger = controlWithTooltip(palette, "Arrowhead scale (scroll to adjust)");
+    QWidget* ratioTrigger = numericControlWithLabel(palette, "Arrowhead scale");
     require(ratioTrigger != nullptr, "ratio editor must expose translated accessible text");
+    const auto ratioLabelTranslated = [ratioTrigger] {
+        const auto label = QCoreApplication::translate("ScreenshotToolPalette", "Arrowhead scale");
+        return label != QStringLiteral("Arrowhead scale") &&
+               ratioTrigger->accessibleName() == label;
+    };
     QWidget* shaftTrigger = controlWithAccessibleName(palette, "Arrow shaft type");
     require(shaftTrigger != nullptr, "shaft trigger must be available");
     auto* shaftPopover = showPopoverForTrigger(shaftTrigger);
@@ -14363,8 +16615,7 @@ void arrowheadOptionsRetranslateInPlace() {
             "arrowhead trigger should retranslate to Simplified Chinese");
     require(noneOption->toolTip() == QStringLiteral("\u8d77\u59cb\u7bad\u5934 \u65e0"),
             "open arrowhead option should retranslate to Simplified Chinese");
-    require(ratioTrigger->accessibleName() == QStringLiteral("箭头端点比例（滚动调整）"),
-            "ratio editor retranslates to Simplified Chinese");
+    require(ratioLabelTranslated(), "ratio editor retranslates to Simplified Chinese");
     require(shaftTrigger->accessibleName() == QStringLiteral("箭杆类型") &&
                 taperedOption->toolTip() == QStringLiteral("渐宽箭杆"),
             "shaft editor must retranslate to Simplified Chinese");
@@ -14378,8 +16629,7 @@ void arrowheadOptionsRetranslateInPlace() {
             "arrowhead trigger should retranslate to Traditional Chinese");
     require(noneOption->toolTip() == QStringLiteral("\u8d77\u59cb\u7bad\u982d \u7121"),
             "open arrowhead option should retranslate to Traditional Chinese");
-    require(ratioTrigger->accessibleName() == QStringLiteral("箭頭端點比例（捲動調整）"),
-            "ratio editor retranslates to Traditional Chinese");
+    require(ratioLabelTranslated(), "ratio editor retranslates to Traditional Chinese");
     require(shaftTrigger->accessibleName() == QStringLiteral("箭桿類型") &&
                 taperedOption->toolTip() == QStringLiteral("漸寬箭桿"),
             "shaft editor must retranslate to Traditional Chinese");
@@ -14390,6 +16640,7 @@ void arrowheadOptionsRetranslateInPlace() {
             "English should be restorable after arrowhead retranslation");
     QCoreApplication::processEvents();
     require(startTrigger->accessibleName() == QStringLiteral("Start arrowhead") &&
+                ratioTrigger->accessibleName() == QStringLiteral("Arrowhead scale") &&
                 noneOption->toolTip() == QStringLiteral("Start arrowhead none"),
             "open arrowhead controls should restore English");
     palette.hide();
@@ -14577,7 +16828,7 @@ void textEmphasisButtonsToggleMixedStylesAndSurviveReuse() {
     auto* italic = findButton("screenshotTextItalicButton");
     require(bold != nullptr && italic != nullptr && bold->isCheckable() && italic->isCheckable(),
             "text styles expose independent checkable emphasis buttons");
-    auto* font = controlWithTooltip(palette, "Current text font size");
+    auto* font = numericControlWithLabel(palette, "Text font size");
     auto* alignment = controlWithAccessibleName(palette, "Text alignment");
     auto* row = palette.findChild<QWidget*>(QStringLiteral("screenshotTextStyleControls"));
     require(font != nullptr && alignment != nullptr && row != nullptr &&
@@ -14715,8 +16966,8 @@ void retiredStyleEditorsIgnorePendingCommands() {
     options.styleDefaults.arrow.arrowRatio = 2.3;
     ScreenshotToolPalette palette(options);
     palette.setActiveTool(ScreenshotToolPalette::Tool::Text);
-    QPointer<adqt::widgets::AdButton> fontSummary(qobject_cast<adqt::widgets::AdButton*>(
-        controlWithTooltip(palette, "Current text font size")));
+    QPointer<adqt::widgets::AdButton> fontSummary(
+        qobject_cast<adqt::widgets::AdButton*>(numericControlWithLabel(palette, "Text font size")));
     require(fontSummary != nullptr, "Text must expose a font size command before retirement");
     int textEdits = 0;
     observePaletteStyleEdit<SnowCanvasTextEdit>(
@@ -14834,11 +17085,11 @@ void watermarkTemplateDialogBindingsRetireWithTheirEditor() {
     require(form != nullptr, "the committing template dialog must expose its form");
     auto* name = form->findChild<adqt::widgets::AdLineEdit*>(
         QStringLiteral("screenshotWatermarkTemplateNameInput"));
-    auto* value = form->findChild<adqt::widgets::AdLineEdit*>(
+    auto* value = form->findChild<adqt::widgets::AdTextEdit*>(
         QStringLiteral("screenshotWatermarkTemplateValueInput"));
     require(name != nullptr && value != nullptr, "the template dialog must expose its fields");
     name->setText(QStringLiteral("Retirement test"));
-    value->setText(QStringLiteral("{text} retirement"));
+    value->setPlainText(QStringLiteral("{text} retirement"));
     int commits = 0;
     observePaletteStyleEdit<SnowCanvasWatermarkEdit>(
         palette, [&](const SnowCanvasWatermarkConfig& config) {
@@ -14893,12 +17144,12 @@ void textStyleControlsExposeAndEmitAllRequestedProperties() {
                 (arrowControls == nullptr || !arrowControls->isVisible()),
             "text mode should hide rectangle and arrow controls");
 
-    auto* fontSizeSummary = controlWithTooltip(palette, "Current text font size");
+    auto* fontSizeSummary = numericControlWithLabel(palette, "Text font size");
     require(fontSizeSummary != nullptr, "text font-size summary should be present");
     require(fontSizeSummary->accessibleDescription() == QStringLiteral("30px"),
             "text font-size summary should display the exact value and unit");
-    require(fontSizeSummary->cursor().shape() == Qt::SplitVCursor,
-            "text font-size summary should use the vertical split cursor");
+    require(hasWheelAdjustmentCursor(fontSizeSummary),
+            "text font-size summary should use the wheel cursor");
     const QStringList fontSizePresetTooltips{
         QStringLiteral("Text font size S (24px)"),
         QStringLiteral("Text font size M (30px)"),
@@ -14988,9 +17239,9 @@ void textStyleControlsExposeAndEmitAllRequestedProperties() {
             "text color pickers should expose the requested alpha behavior");
     require(strokePicker->triggerContent() != nullptr &&
                 strokePicker->triggerContent()->accessibleDescription() == QStringLiteral("0px"),
-            "zero text stroke width should display as 0px");
-    require(strokePicker->triggerContent()->cursor().shape() == Qt::SplitVCursor,
-            "text stroke-width trigger should use the vertical split cursor");
+            "zero text outline width should remain accessible as 0px");
+    require(hasWheelAdjustmentCursor(strokePicker->triggerContent()),
+            "text stroke-width trigger should use the wheel cursor");
     strokePicker->setPopupVisible(true);
     strokePicker->setPopupVisible(false);
     fillPicker->setPopupVisible(true);
@@ -15006,9 +17257,11 @@ void textStyleControlsExposeAndEmitAllRequestedProperties() {
     auto* strokeWidthPresetLayout = strokeWidthPresets != nullptr
                                         ? qobject_cast<QHBoxLayout*>(strokeWidthPresets->layout())
                                         : nullptr;
-    require(strokeWidthPresetLayout != nullptr && strokeWidthPresetLayout->count() == 4 &&
-                strokeWidthPresetLayout->itemAt(3)->spacerItem() != nullptr,
-            "text stroke width presets should use the fill color row layout");
+    require(strokeWidthPresetLayout != nullptr && strokeWidthPresetLayout->count() == 5 &&
+                strokeWidthPresetLayout->itemAt(0)->widget()->objectName() ==
+                    QStringLiteral("screenshotOutlineWidthSummary") &&
+                strokeWidthPresetLayout->itemAt(4)->spacerItem() != nullptr,
+            "text outline width summary should precede the three presets");
     QWidget* strokeColorPresets = nullptr;
     QWidget* textFillColorPresets = nullptr;
     for (QWidget* widget : QApplication::allWidgets()) {
@@ -15204,6 +17457,26 @@ void textStylePopupLifecyclesAreBalanced() {
     require(
         begins == 4 && ends == 4,
         "restored alignment option clicks must close one interaction without duplicate observers");
+
+    auto* fontSize = popoverForTrigger(numericControlWithLabel(palette, "Text font size"));
+    auto* cornerRadius =
+        popoverForTrigger(numericControlWithLabel(palette, "Text background corner radius"));
+    auto* currentColorPicker = colorPickerWithAccessibleName(palette, "Text color");
+    require(fontSize && cornerRadius && currentColorPicker,
+            "text style popup reset fixture has numeric and color editors");
+    currentColorPicker->setPopupVisible(true);
+    palette.resetStyleState();
+    require(!currentColorPicker->popupVisible() && begins == 5 && ends == 5,
+            "style reset closes the color popup and ends its interaction");
+    for (auto* numeric : {fontSize, cornerRadius}) {
+        const int previous = begins;
+        numeric->show();
+        require(numeric->isVisible() && begins == previous + 1 && ends == previous,
+                "numeric popups begin the same editing interaction");
+        palette.resetStyleState();
+        require(!numeric->isVisible() && begins == previous + 1 && ends == begins,
+                "style reset closes the numeric popup and ends its interaction");
+    }
 }
 
 void retainedEditorsApplyDestinationMixedStateDuringReconciliation() {
@@ -15353,16 +17626,42 @@ void sequenceNumberNumericTypeEditorPreservesValuesAndRetranslates() {
     group->button(4)->click();
     require(changes == 5, "choosing the representative mixed format still commits");
     state.serialNumberStyleMixed = 0;
-    state.serialNumberStyle.type = SnowCanvasSerialNumberType::Circle;
-    palette.setStyleToolbarState(state);
-    require(!group->button(0)->isEnabled() && group->checkedId() == 4,
-            "unnumbered circles disable format editing and retain the format");
-    state.serialNumberStyle.type = SnowCanvasSerialNumberType::OutlinedSquare;
-    palette.setStyleToolbarState(state);
-    require(group->button(0)->isEnabled(), "numbered badges restore format editing");
-    palette.setPhysicalScale(1.5);
+    using Type = SnowCanvasSerialNumberType;
+    constexpr int romanId = static_cast<int>(Numeric::Roman);
+    for (const auto type :
+         {Type::OutlinedCircle, Type::SolidCircle, Type::OutlinedSquare, Type::SolidSquare}) {
+        group->button(romanId)->click();
+        state.serialNumberStyle.type = Type::Circle;
+        palette.setStyleToolbarState(state);
+        require(group->checkedId() == romanId, "unnumbered circles retain the numeric format");
+        for (auto* button : group->buttons()) {
+            require(!button->isEnabled(), "unnumbered circles disable every numeric format");
+        }
+        state.serialNumberStyle.type = type;
+        palette.setStyleToolbarState(state);
+        require(group->checkedId() == romanId, "numbered badges keep the selected format");
+        for (int id = 0; id < 5; ++id) {
+            auto* button = group->button(id);
+            require(button->isEnabled(), "numbered badges restore every numeric format");
+            const int previousChanges = changes;
+            button->click();
+            require(changes == previousChanges + 1 &&
+                        state.serialNumberStyle.numericType == Numeric(id),
+                    "each restored numeric format can be selected");
+        }
+    }
+    auto* serialFill = colorPickerWithAccessibleName(palette, "Sequence number background color");
+    require(serialFill && !serialFill->isEnabled(), "solid squares disable background editing");
     palette.setActiveTool(ScreenshotToolPalette::Tool::Text);
+    auto* textFill = colorPickerWithAccessibleName(palette, "Text background color");
+    auto* textSolid = controlWithTooltip(palette, "Solid text background");
+    require(textFill && textFill->isEnabled() && textSolid && textSolid->isEnabled(),
+            "Text restores background editing after a solid badge");
     palette.setActiveTool(ScreenshotToolPalette::Tool::SequenceNumber);
+    serialFill = colorPickerWithAccessibleName(palette, "Sequence number background color");
+    require(serialFill && !serialFill->isEnabled(),
+            "returning to a solid badge disables fill again");
+    palette.setPhysicalScale(1.5);
     group = findGroup();
     require(group->checkedId() == 4, "format survives editor recreation and DPI changes");
     auto& language = snow_shot::presentation::LanguageManager::instance();
@@ -15533,7 +17832,7 @@ void sequenceNumberStyleControlsExposeAndEmitRequestedProperties() {
                     adqt::icons::describeIcon(adqt::icons::antd::outlined::Number()).key.name,
             "sequence number should be an underlined input with its existing icon as a prefix");
     const int numberEditorIndex = sequenceNumberLayout->indexOf(numberEditor);
-    auto* fontSizeSummary = controlWithTooltip(palette, "Current sequence number font size");
+    auto* fontSizeSummary = numericControlWithLabel(palette, "Sequence number font size");
     require(fontSizeSummary != nullptr &&
                 fontSizeSummary->accessibleDescription() == QStringLiteral("30px"),
             "sequence-number font size should display the current value");
@@ -15801,19 +18100,19 @@ void stylePopoverTriggersProvideMouseFeedback() {
         require(palette.ensureStyleFamily(tool),
                 "the popup-feedback test should materialize each inspected style family");
     }
-    QWidget* strokeWidthSummary = controlWithTooltip(palette, "Current stroke width");
+    QWidget* strokeWidthSummary = numericControlWithLabel(palette, "Stroke width");
     require(strokeWidthSummary != nullptr, "stroke width summary should be present");
     auto* strokeWidthButton = qobject_cast<adqt::widgets::AdButton*>(strokeWidthSummary);
     require(strokeWidthButton != nullptr,
             "stroke width summary should use the shared preview button");
-    require(strokeWidthSummary->cursor().shape() == Qt::SplitVCursor,
-            "stroke width summary should use the vertical split cursor");
+    require(hasWheelAdjustmentCursor(strokeWidthSummary),
+            "stroke width summary should use the wheel cursor");
     QWidget* strokeWidthPreset = controlWithTooltip(palette, "Stroke width 2");
-    require(strokeWidthPreset != nullptr && strokeWidthPreset->cursor().shape() != Qt::SplitVCursor,
+    require(strokeWidthPreset != nullptr && !hasWheelAdjustmentCursor(strokeWidthPreset),
             "fixed stroke-width presets should not indicate wheel adjustment");
-    QWidget* cornerRadius = controlWithTooltip(palette, "Corner radius (scroll to adjust)");
-    require(cornerRadius != nullptr && cornerRadius->cursor().shape() == Qt::SplitVCursor,
-            "corner-radius editor should use the vertical split cursor");
+    QWidget* cornerRadius = numericControlWithLabel(palette, "Corner radius");
+    require(cornerRadius != nullptr && hasWheelAdjustmentCursor(cornerRadius),
+            "corner-radius editor should use the wheel cursor");
 
     QList<QWidget*> triggers;
     QList<adqt::widgets::AdColorPicker*> popupPickers;
@@ -15898,6 +18197,816 @@ void stylePopoverTriggersProvideMouseFeedback() {
             "sequence number font-family trigger should retain an accessible name");
 }
 
+void waitForNumericPopup() {
+    QEventLoop loop;
+    QTimer::singleShot(250, &loop, &QEventLoop::quit);
+    loop.exec();
+}
+
+void numericPopoverMatchesToolbarColorPickerHover() {
+    const QPoint previousCursor = QCursor::pos();
+    const auto restoreCursor = qScopeGuard([previousCursor] { QCursor::setPos(previousCursor); });
+    ScreenshotToolPalette palette(ScreenshotToolPalette::Options{});
+    palette.setActiveTool(ScreenshotToolPalette::Tool::Shape);
+    palette.resize(palette.contentSizeHint());
+    const QRect screen = QApplication::primaryScreen()->availableGeometry();
+    palette.move(screen.center() - palette.rect().center());
+    palette.show();
+    QApplication::processEvents();
+
+    auto* trigger = numericControlWithLabel(palette, "Stroke width");
+    auto* popup = popoverForTrigger(trigger);
+    auto* picker = colorPickerWithAccessibleName(palette, "Stroke color");
+    require(popup && picker && picker->triggerContent(), "hover fixture has both toolbar editors");
+    auto* colorPopover = picker->findChild<adqt::widgets::AdPopover*>();
+    require(colorPopover && popup->hoverOpenDelayMs() > 0 &&
+                popup->hoverOpenDelayMs() == colorPopover->hoverOpenDelayMs() &&
+                popup->hoverCloseDelayMs() == colorPopover->hoverCloseDelayMs(),
+            "numeric and color popups share both hover delays");
+
+    enterToolbarControl(trigger);
+    require(!popup->isVisible(), "passing over a numeric trigger does not open it immediately");
+    enterToolbarControl(picker->triggerContent());
+    waitForNumericPopup();
+    require(picker->popupVisible() && !popup->isVisible() && !popup->contentWidget(),
+            "moving on to the color trigger cancels the pending numeric popup");
+
+    enterToolbarControl(trigger);
+    waitForNumericPopup();
+    require(!picker->popupVisible() && popup->isVisible(),
+            "moving back to the numeric trigger closes the color popup and opens the slider");
+}
+
+void numericSettingsSlidersPreviewAndCommit() {
+    using Tool = ScreenshotToolPalette::Tool;
+    const QPoint previousCursor = QCursor::pos();
+    const auto restoreCursor = qScopeGuard([previousCursor] { QCursor::setPos(previousCursor); });
+    ScreenshotToolPalette::Options options;
+    options.showMoveTool = true;
+    options.enableMoveOptionsToolbar = true;
+    options.showScrollingScreenshotTool = true;
+    ScreenshotToolPalette palette(options);
+    palette.setActiveTool(Tool::Move);
+    palette.setLayoutCompactionState({true, 5}, true, true);
+    palette.setSelectionBackgroundOpacityState(20, true);
+    palette.resize(palette.contentSizeHint());
+    const QRect screen = QApplication::primaryScreen()->availableGeometry();
+    palette.move(screen.center() - palette.rect().center());
+    palette.show();
+    QApplication::processEvents();
+
+    auto* opacity = dynamic_cast<IconNumericValuePreviewButton*>(
+        numericControlWithLabel(palette, "Selection background opacity"));
+    std::optional<int> preview;
+    int opacityEdits = 0;
+    bool previewVisible = false;
+    QObject::connect(&palette, &ScreenshotToolPalette::selectionBackgroundOpacityPreviewChanged,
+                     &palette, [&](std::optional<int> value) { preview = value; });
+    QObject::connect(&palette, &ScreenshotToolPalette::selectionBackgroundPreviewVisibleChanged,
+                     &palette, [&](bool value) { previewVisible = value; });
+    QObject::connect(&palette, &ScreenshotToolPalette::selectionBackgroundOpacityChanged, &palette,
+                     [&](int value) {
+                         require(value == opacity->value(),
+                                 "commit the value shown by the trigger");
+                         ++opacityEdits;
+                     });
+    auto* popup = hoverNumericTrigger(opacity);
+    auto* slider = numericSlider(popup->contentWidget());
+    require(slider && slider->value() == 20 && previewVisible,
+            "entering the opacity trigger starts its canvas preview");
+    const auto globalRect = [](const QWidget* widget) {
+        return QRect(widget->mapToGlobal(QPoint()), widget->size());
+    };
+    require(globalRect(popup->contentWidget()).top() > globalRect(opacity).bottom(),
+            "numeric popup opens below when there is room");
+    QCursor::setPos(slider->mapToGlobal(slider->rect().center()));
+    QEvent leave(QEvent::Leave);
+    QApplication::sendEvent(opacity, &leave);
+    waitForNumericPopup();
+    require(popup->isVisible() && previewVisible, "opacity preview stays visible over the slider");
+    numericSliderPointer(slider, QEvent::MouseButtonPress, slider->rect().center());
+    numericSliderPointer(slider, QEvent::MouseMove, QPoint(slider->width(), slider->height() / 2));
+    require(preview == 100 && opacity->value() == 100 && previewVisible && opacityEdits == 0,
+            "opacity slider previews the value before commit");
+    numericSliderPointer(slider, QEvent::MouseButtonRelease,
+                         QPoint(slider->width() - 2, slider->height() / 2));
+    require(!preview && opacityEdits == 1 && previewVisible && opacity->value() == 100,
+            "opacity release commits once and keeps the overlay preview active");
+    QCursor::setPos(screen.topLeft() + QPoint(5, 5));
+    QApplication::sendEvent(popup->surfaceWidget(), &leave);
+    waitForNumericPopup();
+    require(!popup->isVisible() && !previewVisible, "opacity preview closes after leaving");
+
+    palette.setStyleToolbarAboveMain(true);
+    QApplication::processEvents();
+    popup = hoverNumericTrigger(opacity);
+    const QRect popupBelow = globalRect(popup->contentWidget());
+    require(popupBelow.top() > globalRect(opacity).bottom() &&
+                popupBelow.intersects(globalRect(palette.mainPanel())),
+            "the numeric popup keeps its preferred side even when it covers the main toolbar");
+    popup->hide();
+
+    palette.move(palette.x(), screen.top());
+    QApplication::processEvents();
+    popup = hoverNumericTrigger(opacity);
+    const QRect topEdgePopup = globalRect(popup->contentWidget());
+    require(topEdgePopup.top() > globalRect(opacity).bottom() &&
+                topEdgePopup.intersects(globalRect(palette.mainPanel())) &&
+                screen.contains(topEdgePopup),
+            "the numeric popup stays next to its trigger at the top edge");
+    popup->hide();
+
+    palette.setStyleToolbarAboveMain(false);
+    palette.move(palette.x(), screen.bottom() - palette.height() + 1);
+    QApplication::processEvents();
+    popup = hoverNumericTrigger(opacity);
+    const QRect bottomEdgePopup = globalRect(popup->contentWidget());
+    require(bottomEdgePopup.bottom() < globalRect(opacity).top() &&
+                bottomEdgePopup.intersects(globalRect(palette.mainPanel())) &&
+                screen.contains(bottomEdgePopup),
+            "the numeric popup flips at the screen edge even when it covers the main toolbar");
+    popup->hide();
+    palette.move(screen.center() - palette.rect().center());
+    QApplication::processEvents();
+
+    const auto simpleSetting = [](ScreenshotToolPalette& owner, const char* label, double minimum,
+                                  double maximum, int& commits) {
+        auto* trigger =
+            dynamic_cast<IconNumericValuePreviewButton*>(numericControlWithLabel(owner, label));
+        require(trigger && trigger->toolTip().isEmpty() && hasWheelAdjustmentCursor(trigger),
+                "numeric settings should advertise wheel adjustment without a tooltip");
+        auto* setting = hoverNumericTrigger(trigger);
+        auto* handle = numericSlider(setting->contentWidget());
+        require(handle && handle->minimum() == minimum && handle->maximum() == maximum,
+                "setting slider uses its valid range");
+        const int before = commits;
+        numericSliderPointer(handle, QEvent::MouseButtonPress, handle->rect().center());
+        require(trigger->value() != handle->value() && commits == before,
+                "setting slider updates the trigger before emitting a change");
+        numericSliderPointer(handle, QEvent::MouseButtonRelease, handle->rect().center());
+        require(commits == before + 1 && trigger->value() == handle->value(),
+                "setting slider emits one change on release");
+        setting->hide();
+    };
+    int spacingEdits = 0;
+    QObject::connect(&palette, &ScreenshotToolPalette::layoutCompactionChanged, &palette,
+                     [&](bool enabled, int) {
+                         require(enabled, "spacing preserves the explicit compaction toggle");
+                         ++spacingEdits;
+                     });
+    simpleSetting(palette, "Layout spacing", 0, 100, spacingEdits);
+    palette.setStyleToolbarAboveMain(false);
+    palette.setActiveTool(Tool::ScrollingScreenshot);
+    QApplication::processEvents();
+    int intervalEdits = 0;
+    QObject::connect(&palette, &ScreenshotToolPalette::scrollingAutoScrollIntervalMsChanged,
+                     &palette, [&](int) { ++intervalEdits; });
+    simpleSetting(palette, "Auto-scroll interval", 128, 1000, intervalEdits);
+
+    ScreenshotToolPalette::Options recordingOptions;
+    recordingOptions.showRecordingControls = true;
+    recordingOptions.recordingDrawingMode = true;
+    ScreenshotToolPalette recording(recordingOptions);
+    recording.show();
+    QApplication::processEvents();
+    int delayEdits = 0;
+    QObject::connect(&recording, &ScreenshotToolPalette::recordingStartDelaySecondsChanged,
+                     &recording, [&](int) { ++delayEdits; });
+    simpleSetting(recording, "Recording start delay", 0, 10, delayEdits);
+}
+
+void endingCaptureDiscardsAnActiveNumericPopupPreview() {
+    using Tool = ScreenshotToolPalette::Tool;
+    const QPoint previousCursor = QCursor::pos();
+    const auto restoreCursor = qScopeGuard([previousCursor] { QCursor::setPos(previousCursor); });
+    ScreenshotToolPalette::Options options;
+    options.showMoveTool = true;
+    options.enableMoveOptionsToolbar = true;
+    ScreenshotToolPalette palette(options);
+    palette.setActiveTool(Tool::Move);
+    palette.setSelectionBackgroundOpacityState(20, true);
+    palette.resize(palette.contentSizeHint());
+    palette.move(QApplication::primaryScreen()->availableGeometry().center() -
+                 palette.rect().center());
+    palette.show();
+    QApplication::processEvents();
+
+    std::optional<int> preview;
+    int commits = 0;
+    QObject::connect(&palette, &ScreenshotToolPalette::selectionBackgroundOpacityPreviewChanged,
+                     &palette, [&](std::optional<int> value) { preview = value; });
+    QObject::connect(&palette, &ScreenshotToolPalette::selectionBackgroundOpacityChanged, &palette,
+                     [&](int) { ++commits; });
+    auto* trigger = numericControlWithLabel(palette, "Selection background opacity");
+    QPointer<adqt::widgets::AdPopover> popup = hoverNumericTrigger(trigger);
+    QPointer<QWidget> surface = popup->surfaceWidget();
+    QPointer<adqt::widgets::AdSlider> slider = numericSlider(popup->contentWidget());
+    require(slider && surface, "the preview fixture needs a numeric popup surface");
+    numericSliderPointer(slider, QEvent::MouseButtonPress, slider->rect().center());
+    numericSliderPointer(slider, QEvent::MouseMove, QPoint(slider->width(), slider->height() / 2));
+    require(preview == 100 && commits == 0, "the active slider must preview without committing");
+
+    palette.releaseCapturePopups();
+    require(!preview && commits == 0 && surface && !surface->isVisible(),
+            "capture cleanup must cancel the drag and hide the popup immediately");
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+    require(!surface && !slider && popup && !popup->surfaceWidget() && !popup->contentWidget(),
+            "the reusable Move trigger must release its popup surface and slider");
+
+    palette.setActiveTool(Tool::Move);
+    QApplication::processEvents();
+    require(numericControlWithLabel(palette, "Selection background opacity") == trigger &&
+                hoverNumericTrigger(trigger) == popup,
+            "the next capture must reuse the Move trigger and its popup binding");
+    slider = numericSlider(popup->contentWidget());
+    require(slider && slider->value() == 20 && commits == 0,
+            "the next capture must open at the last committed slider value");
+}
+
+void selectionBackgroundBlurSliderPreviewsAndCommits() {
+    const QPoint previousCursor = QCursor::pos();
+    const auto restoreCursor = qScopeGuard([previousCursor] { QCursor::setPos(previousCursor); });
+    ScreenshotToolPalette::Options options;
+    options.showMoveTool = true;
+    options.enableMoveOptionsToolbar = true;
+    ScreenshotToolPalette palette(options);
+    palette.setActiveTool(ScreenshotToolPalette::Tool::Move);
+    palette.setSelectionBackgroundOpacityState(0, true);
+    palette.resize(palette.contentSizeHint());
+    const QRect screen = QApplication::primaryScreen()->availableGeometry();
+    palette.move(screen.center() - palette.rect().center());
+    palette.show();
+    QApplication::processEvents();
+
+    auto* trigger = dynamic_cast<IconNumericValuePreviewButton*>(
+        numericControlWithLabel(palette, "Selection background opacity"));
+    auto* popup = hoverNumericTrigger(trigger);
+    auto* opacity = numericSlider(popup->contentWidget());
+    auto* blur = popup->contentWidget()->findChild<adqt::widgets::AdSlider*>(
+        QStringLiteral("screenshotSelectionBackgroundBlurSlider"));
+    require(blur && opacity && blur->y() > opacity->y() &&
+                blur->accessibleName() == QStringLiteral("Background Blur") &&
+                blur->minimum() == 0 && blur->maximum() == 100 && blur->singleStep() == 1 &&
+                blur->isEnabled() && blur->value() == 0,
+            "the blur row follows opacity and is adjustable with opacity at zero");
+
+    std::optional<int> preview;
+    QList<int> commits;
+    int opacityEdits = 0;
+    QObject::connect(&palette, &ScreenshotToolPalette::selectionBackgroundBlurPreviewChanged,
+                     &palette, [&](std::optional<int> value) { preview = value; });
+    QObject::connect(&palette, &ScreenshotToolPalette::selectionBackgroundBlurChanged, &palette,
+                     [&](int value) { commits.append(value); });
+    QObject::connect(&palette, &ScreenshotToolPalette::selectionBackgroundOpacityChanged, &palette,
+                     [&](int) { ++opacityEdits; });
+    const int y = blur->height() / 2;
+    numericSliderPointer(blur, QEvent::MouseButtonPress, blur->rect().center());
+    require(preview && *preview > 0 && *preview < 100 && commits.isEmpty() && blur->value() == 0,
+            "dragging previews intermediate values before committing");
+    numericSliderPointer(blur, QEvent::MouseMove, QPoint(blur->width() - 1, y));
+    require(preview == 100 && commits.isEmpty() && trigger->value() == 0,
+            "blur reaches 100 while the opacity trigger still reports opacity");
+    numericSliderPointer(blur, QEvent::MouseButtonRelease, QPoint(blur->width() - 1, y));
+    require(!preview && commits == QList<int>{100} && blur->value() == 100,
+            "releasing blur commits its final value once");
+
+    numericSliderPointer(blur, QEvent::MouseButtonPress, QPoint(1, y));
+    require(preview == 0, "the blur preview reaches the off position");
+    QKeyEvent escape(QEvent::KeyPress, Qt::Key_Escape, Qt::NoModifier);
+    QApplication::sendEvent(blur, &escape);
+    require(!preview && commits == QList<int>{100} && !popup->isVisible(),
+            "Escape cancels blur edits");
+    popup = hoverNumericTrigger(trigger);
+    require(blur->value() == 100, "reopening restores the committed blur thumb");
+    numericSliderPointer(blur, QEvent::MouseButtonPress, QPoint(1, y));
+    numericSliderPointer(blur, QEvent::MouseButtonRelease, QPoint(1, y));
+    require(!preview && commits == QList<int>{100, 0} && blur->value() == 0 && opacityEdits == 0 &&
+                trigger->value() == 0,
+            "releasing at zero turns blur off independently of opacity");
+
+    palette.setSelectionBackgroundBlurPercent(47);
+    require(blur->value() == 47 && commits.size() == 2,
+            "loading a saved blur updates the row without committing an edit");
+    RecordingOptionsTranslator translator;
+    require(QCoreApplication::installTranslator(&translator), "install fixture translator");
+    QApplication::processEvents();
+    require(blur->accessibleName() == QStringLiteral("Translated Background Blur"),
+            "the open blur row retranslates with its trigger");
+    QCoreApplication::removeTranslator(&translator);
+    popup->hide();
+}
+
+void numericSlidersCoverToolbarControls() {
+    using Tool = ScreenshotToolPalette::Tool;
+    ScreenshotToolPalette::Options options;
+    options.showBrushTool = true;
+    options.showLineTool = true;
+    options.showHighlightTool = true;
+    options.showRectangleHighlightTool = true;
+    options.showBrushHighlightTool = true;
+    options.showMagnifierTool = true;
+    options.showSpotlightTool = true;
+    options.showTextTool = true;
+    options.showSequenceNumberTool = true;
+    options.showFilterTool = true;
+    options.showEraserTool = true;
+    options.showWatermarkTool = true;
+    options.styleDefaults.magnifier.shape = SnowCanvasRectangleShape::Rectangle;
+    options.styleDefaults.magnifier.connectionType = SnowCanvasMagnifierConnectionType::LeaderLine;
+    options.styleDefaults.rectangleHighlight.strokeWidth = 0;
+    ScreenshotToolPalette palette(options);
+    palette.show();
+    const auto selectTool = [&](Tool tool) {
+        palette.setActiveTool(tool);
+        palette.resize(palette.contentSizeHint());
+        QApplication::processEvents();
+    };
+    const auto checkSlider = [&](Tool tool, const char* label, double minimum, double maximum) {
+        selectTool(tool);
+        auto* trigger = numericControlWithLabel(palette, label);
+        if (!trigger)
+            std::cerr << "Missing numeric slider trigger " << label << std::endl;
+        require(trigger && trigger->toolTip().isEmpty(),
+                "numeric trigger has a label and no tooltip");
+        auto* popup = popoverForTrigger(trigger);
+        require(popup && !popup->arrowVisible() &&
+                    popup->placement() == adqt::widgets::AdPopover::Placement::Bottom,
+                "numeric popups prefer arrowless bottom placement");
+        popup->show();
+        auto* slider = numericSlider(popup->contentWidget());
+        require(slider && slider->accessibleName() == QString::fromUtf8(label) &&
+                    slider->minimum() == minimum && slider->maximum() == maximum,
+                "slider is labeled and uses the parameter range");
+        require(slider->width() == 180,
+                "numeric popover slider matches the recording audio gain slider width");
+        require(slider->value() >= minimum && slider->value() <= maximum,
+                "slider starts within its range");
+        popup->hide();
+    };
+    const auto checkWidthColorPicker = [&](Tool tool, const char* label) {
+        selectTool(tool);
+        auto* picker = colorPickerWithAccessibleName(palette, label);
+        require(picker && picker->triggerContent() && !picker->popupContent(),
+                "outline width keeps its original trigger and builds its popup on demand");
+        picker->setPopupVisible(true);
+        auto* content = picker->popupContent();
+        require(content, "outline picker builds its popup contents");
+        const auto controls = content->findChildren<adqt::widgets::AdButton*>();
+        require(std::any_of(controls.begin(), controls.end(),
+                            [](QWidget* button) {
+                                return dynamic_cast<ColorSwatchButton*>(button) != nullptr;
+                            }),
+                "outline popup retains its color presets");
+        auto* summary = dynamic_cast<StrokeWidthPreviewButton*>(
+            content->findChild<QWidget*>(QStringLiteral("screenshotOutlineWidthSummary")));
+        require(summary && !popoverForTrigger(summary) &&
+                    summary->accessibleName() == QString::fromUtf8(label) &&
+                    hasWheelAdjustmentCursor(summary) &&
+                    summary->buttonStyle() == adqt::widgets::AdButton::ButtonStyle::Outline &&
+                    summary->accessibleDescription() == QStringLiteral("0px"),
+                "outline summary uses the arrow width button without a slider popup");
+        auto* row = summary->parentWidget()->layout();
+        require(row && row->count() == 5 && row->itemAt(0)->widget() == summary,
+                "outline summary precedes its three presets and the trailing space");
+        auto* firstPreset = dynamic_cast<StrokeWidthPreviewButton*>(row->itemAt(1)->widget());
+        require(firstPreset && firstPreset->strokeWidth() == 2 &&
+                    firstPreset->size() == summary->size(),
+                "outline summary matches its preset dimensions");
+
+        int changes = 0;
+        palette.setStyleEditHandler([&](const SnowCanvasStyleEdit& command) {
+            if (tool == Tool::Text) {
+                const auto* edit = std::get_if<SnowCanvasTextEdit>(&command);
+                require(edit && edit->properties == SnowCanvasTextStyleMixedStrokeWidth &&
+                            edit->style.stroke == options.styleDefaults.text.stroke,
+                        "text outline input edits width only");
+            } else {
+                const auto* edit = std::get_if<SnowCanvasShapeEdit>(&command);
+                if (tool == Tool::Arrow) {
+                    require(edit && edit->kind == SnowCanvasShapeKind::Arrow &&
+                                edit->properties == SnowCanvasShapeStylePropertyArrowOutlineWidth &&
+                                edit->style.strokeWidth == options.styleDefaults.arrow.strokeWidth,
+                            "arrow outline input edits outline width only");
+                } else {
+                    require(edit && edit->kind == SnowCanvasShapeKind::RectangleHighlight &&
+                                edit->properties == SnowCanvasShapeStylePropertyStrokeWidth &&
+                                edit->style.stroke ==
+                                    options.styleDefaults.rectangleHighlight.stroke,
+                            "highlight outline input edits width only");
+                }
+            }
+            ++changes;
+            palette.rememberStyleEdit(command);
+            return true;
+        });
+        const auto wheel = [](QWidget* receiver, const QPoint& pixel, const QPoint& angle,
+                              Qt::ScrollPhase phase = Qt::NoScrollPhase) {
+            const QPointF local = receiver->rect().center();
+            QWheelEvent event(local, receiver->mapToGlobal(local), pixel, angle, Qt::NoButton,
+                              Qt::NoModifier, phase, false);
+            event.ignore();
+            QApplication::sendEvent(receiver, &event);
+            return event.isAccepted();
+        };
+        require(wheel(summary, {}, {0, -120}) && changes == 0,
+                "scrolling down at zero consumes input without an edit");
+        require(wheel(summary, {}, {0, 120}) && changes == 1 && summary->strokeWidth() == 1,
+                "one mouse notch increments the outline once");
+        require(wheel(summary, {}, {0, 240}) && changes == 2 && summary->strokeWidth() == 3,
+                "two combined mouse notches add two pixels in one edit");
+        require(wheel(summary, {0, -1}, {0, 120}, Qt::ScrollBegin) && changes == 3 &&
+                    summary->strokeWidth() == 2,
+                "a precise wheel gesture responds immediately using the pixel delta");
+        require(wheel(summary, {0, -1}, {}, Qt::ScrollUpdate) && changes == 3 &&
+                    summary->strokeWidth() == 2,
+                "a small trackpad update is consumed without an edit");
+        require(wheel(summary, {0, -99}, {}, Qt::ScrollUpdate) && changes == 4 &&
+                    summary->strokeWidth() == 1,
+                "trackpad updates accumulate to a full step");
+        wheel(summary, {}, {}, Qt::ScrollEnd);
+        require(wheel(summary, {0, -100}, {}, Qt::ScrollMomentum) && changes == 4 &&
+                    summary->strokeWidth() == 1,
+                "trackpad momentum is consumed without an edit");
+        summary->click();
+        require(changes == 4 && summary->strokeWidth() == 1 && picker->popupVisible(),
+                "clicking the summary leaves the width and picker unchanged");
+        firstPreset->click();
+        require(changes == 5 && summary->strokeWidth() == 2,
+                "the existing preset still sets the outline width");
+        require(firstPreset->buttonStyle() == adqt::widgets::AdButton::ButtonStyle::Tonal,
+                "the selected preset follows the summary");
+        picker->setPopupVisible(false);
+        picker->setPopupVisible(true);
+        require(picker->popupContent() == content && summary->strokeWidth() == 2,
+                "reopening retains the row and the edited width");
+        picker->setPopupVisible(false);
+        palette.setStyleEditHandler({});
+    };
+    checkSlider(Tool::Shape, "Stroke width", 1, 72);
+    checkSlider(Tool::Shape, "Corner radius", 0, 83);
+    checkSlider(Tool::SpeechBubble, "Stroke width", 1, 72);
+    checkSlider(Tool::Line, "Stroke width", 1, 72);
+    checkSlider(Tool::Brush, "Stroke width", 1, 72);
+    checkSlider(Tool::Arrow, "Arrow stroke width", 1, 72);
+    checkWidthColorPicker(Tool::Arrow, "Arrow outline width");
+    checkSlider(Tool::Arrow, "Arrowhead scale", 0.5, 3);
+    checkWidthColorPicker(Tool::RectangleHighlight, "Highlight outline width");
+    checkSlider(Tool::BrushHighlight, "Brush highlight width", 1, 72);
+    checkSlider(Tool::Spotlight, "Corner radius", 0, 83);
+    checkSlider(Tool::Magnifier, "Magnifier stroke width", 1, 72);
+    checkSlider(Tool::Magnifier, "Magnification factor", 1, 10);
+    checkSlider(Tool::Magnifier, "Corner radius", 0, 83);
+    checkSlider(Tool::Magnifier, "Arrowhead scale", 0.5, 3);
+    checkSlider(Tool::Bracket, "Symbol stroke width", 1, 72);
+    checkSlider(Tool::Angle, "Angle stroke width", 1, 72);
+    checkSlider(Tool::Distance, "Distance stroke width", 1, 72);
+    checkSlider(Tool::Distance, "Endpoint scale", 0.5, 3);
+    checkSlider(Tool::Text, "Text font size", 6, 83);
+    checkWidthColorPicker(Tool::Text, "Text outline width");
+    checkSlider(Tool::Text, "Text background corner radius", 0, 83);
+    checkSlider(Tool::SequenceNumber, "Sequence number font size", 6, 83);
+    checkSlider(Tool::BrushFilter, "Brush mosaic width", 1, 72);
+    checkSlider(Tool::BrushEraser, "Brush eraser width", 1, 72);
+    checkSlider(Tool::Watermark, "Watermark font size", 6, 83);
+    checkSlider(Tool::Watermark, "Watermark angle", -90, 90);
+    checkSlider(Tool::Watermark, "Watermark spacing", 10, 200);
+}
+
+void fontSlidersShowOversizedValuesAtMaximum() {
+    using Tool = ScreenshotToolPalette::Tool;
+    constexpr double oversizedFontSize = 120;
+    ScreenshotToolPalette::Options options;
+    options.showTextTool = true;
+    options.showSequenceNumberTool = true;
+    options.showWatermarkTool = true;
+    ScreenshotToolPalette palette(options);
+    int commits = 0;
+    palette.setStyleEditHandler([&](const SnowCanvasStyleEdit&) {
+        ++commits;
+        return true;
+    });
+    palette.show();
+    const auto checkSlider = [&](const char* label) {
+        palette.resize(palette.contentSizeHint());
+        QApplication::processEvents();
+        auto* trigger =
+            dynamic_cast<NumericValuePreviewButton*>(numericControlWithLabel(palette, label));
+        auto* popup = hoverNumericTrigger(trigger);
+        auto* slider = numericSlider(popup->contentWidget());
+        require(slider && slider->value() == slider->maximum() && slider->maximum() == 83 &&
+                    trigger->value() == oversizedFontSize,
+                "oversized font fills the slider while displaying the actual size");
+        const int baseline = commits;
+        const QPoint end(slider->width() - 1, slider->height() / 2);
+        numericSliderPointer(slider, QEvent::MouseButtonPress, end);
+        numericSliderPointer(slider, QEvent::MouseButtonRelease, end);
+        require(commits == baseline && trigger->value() == oversizedFontSize,
+                "pressing the saturated thumb preserves the oversized value");
+        const QPoint middle = slider->rect().center();
+        numericSliderPointer(slider, QEvent::MouseButtonPress, end);
+        numericSliderPointer(slider, QEvent::MouseMove, middle);
+        require(commits == baseline && trigger->value() == slider->sliderPosition() &&
+                    trigger->value() < slider->maximum(),
+                "dragging from the end previews a size within the slider range");
+        numericSliderPointer(slider, QEvent::MouseButtonRelease, middle);
+        require(commits == baseline + 1 && trigger->value() == slider->value(),
+                "dragging from the saturated thumb commits once on release");
+        popup->hide();
+    };
+    SnowCanvasStyleToolbarState state;
+    palette.setActiveTool(Tool::Text);
+    state.source = SnowCanvasStyleToolbarSource::DefaultText;
+    state.textStyle.fontSize = oversizedFontSize;
+    palette.setStyleToolbarState(state);
+    checkSlider("Text font size");
+    palette.setActiveTool(Tool::SequenceNumber);
+    state.source = SnowCanvasStyleToolbarSource::DefaultSerialNumber;
+    state.serialNumberStyle.fontSize = oversizedFontSize;
+    palette.setStyleToolbarState(state);
+    checkSlider("Sequence number font size");
+    palette.setActiveTool(Tool::Watermark);
+    SnowCanvasWatermarkConfig watermark;
+    watermark.fontSize = oversizedFontSize;
+    palette.setWatermarkConfig(watermark);
+    checkSlider("Watermark font size");
+}
+
+void numericSliderAppliesMixedStyleOnce() {
+    using namespace snow_shot::presentation;
+    SnowCanvasRuntime runtime;
+    SnowCanvasWidget canvas(runtime);
+    canvas.resize(330, 240);
+    canvas.show();
+    require(canvas.setViewportCamera(165, 120, 1), "initialize slider canvas camera");
+    require(canvas.setCanvasTool(SnowCanvasTool::Select), "enable rectangle fixture selection");
+    const auto result = runtime.applyAnnotationTransaction(QByteArrayLiteral(R"({
+        "version": 1,
+        "operations": [
+          {"type":"rectangle","bounds":[30,35,65,55],"style":{"stroke_width":36.25}},
+          {"type":"rectangle","bounds":[130,35,65,55],"style":{"stroke_width":36.75}}
+        ]
+    })"));
+    require(!result.isEmpty(), "create two shapes with distinct strokes");
+    numericSliderPointer(&canvas, QEvent::MouseButtonPress, QPoint(8, 10));
+    numericSliderPointer(&canvas, QEvent::MouseMove, QPoint(242, 132));
+    numericSliderPointer(&canvas, QEvent::MouseButtonRelease, QPoint(242, 132));
+    require(runtime.selectedElementIds().size() == 2, "select both slider fixture shapes");
+
+    ScreenshotToolPalette palette(ScreenshotToolPalette::Options{});
+    int commits = 0;
+    int saves = 0;
+    ScreenshotStyleBinding binding(palette, canvas, &palette, {},
+                                   [&saves](const SnowCanvasStyleEdit&) {
+                                       ++saves;
+                                       return true;
+                                   });
+    QObject::connect(&canvas, &SnowCanvasWidget::styleEditCommitted, &palette, [&] { ++commits; });
+    QObject::connect(&canvas, &SnowCanvasWidget::styleToolbarStateChanged, &palette,
+                     [&] { palette.setStyleToolbarState(canvas.canvasStyleToolbarState()); });
+    palette.setActiveTool(ScreenshotToolPalette::Tool::Shape);
+    palette.setStyleToolbarState(canvas.canvasStyleToolbarState());
+    palette.resize(palette.contentSizeHint());
+    const QRect screen = QApplication::primaryScreen()->availableGeometry();
+    palette.move(screen.center() - palette.rect().center());
+    palette.show();
+    QApplication::processEvents();
+
+    auto* trigger =
+        dynamic_cast<StrokeWidthPreviewButton*>(numericControlWithLabel(palette, "Stroke width"));
+    require(trigger && trigger->mixed(), "mixed trigger exposes the existing representative width");
+    auto* popup = popoverForTrigger(trigger);
+    require(popup && !popup->isVisible(), "numeric popup is lazy");
+    const auto before = runtime.documentCheckpoint();
+    const auto history = runtime.serializeDocumentHistory();
+    const QImage original = canvas.grab().toImage();
+    const auto open = [&] {
+        require(hoverNumericTrigger(trigger) == popup, "hover reuses the same numeric popup");
+        auto* slider = numericSlider(popup->contentWidget());
+        require(slider != nullptr, "find hovered stroke-width slider");
+        return slider;
+    };
+    auto* slider = open();
+    const double originalWidth = trigger->strokeWidth();
+    require(slider->value() == originalWidth && commits == 0 &&
+                runtime.documentCheckpoint() == before,
+            "hover initializes a mixed slider without applying a style");
+    const QPoint sliderMiddle = slider->rect().center();
+    numericSliderPointer(slider, QEvent::MouseButtonPress, sliderMiddle);
+    numericSliderPointer(slider, QEvent::MouseButtonRelease, sliderMiddle);
+    require(trigger->mixed() && trigger->strokeWidth() == originalWidth && commits == 0 &&
+                saves == 0 && runtime.documentCheckpoint() == before,
+            "pressing an off-grid thumb keeps the mixed selection unchanged");
+    const QPoint outside(slider->width() + 25, slider->height() + 140);
+    numericSliderPointer(slider, QEvent::MouseButtonPress, sliderMiddle);
+    numericSliderPointer(slider, QEvent::MouseMove, outside);
+    waitForNumericPopup();
+    require(popup->isVisible() && !trigger->mixed() && trigger->strokeWidth() == 72,
+            "drag updates the trigger and holds the popup outside its body");
+    require(commits == 0 && saves == 0 && runtime.documentCheckpoint() == before &&
+                runtime.serializeDocumentHistory() == history &&
+                canvas.grab().toImage() != original,
+            "drag paints a live preview while the document and history retain their state");
+    numericSliderPointer(slider, QEvent::MouseButtonRelease, outside);
+    waitForNumericPopup();
+    require(!popup->isVisible() && commits == 1 && saves == 1 &&
+                runtime.documentCheckpoint() != before,
+            "release commits and saves once, then closes outside the hover region");
+    const auto after = runtime.documentCheckpoint();
+    require(canvas.undo() && runtime.documentCheckpoint() == before && canvas.redo() &&
+                runtime.documentCheckpoint() == after,
+            "one undo restores both original widths and one redo reapplies the change");
+
+    slider = open();
+    numericSliderPointer(slider, QEvent::MouseButtonPress, slider->rect().center());
+    QKeyEvent escape(QEvent::KeyPress, Qt::Key_Escape, Qt::NoModifier);
+    QApplication::sendEvent(&canvas, &escape);
+    require(!popup->isVisible() && commits == 1 && runtime.documentCheckpoint() == after &&
+                trigger->strokeWidth() == 72,
+            "Escape restores the preview without committing");
+}
+
+void numericSliderPreservesAnActiveTextDraft() {
+    using namespace snow_shot::presentation;
+    QWidget host;
+    host.resize(800, 450);
+    host.show();
+    SnowCanvasRuntime runtime;
+    SnowCanvasWidget canvas(runtime, &host);
+    canvas.resize(330, 240);
+    canvas.show();
+    QApplication::processEvents();
+    require(canvas.setViewportCamera(165, 120, 1) && canvas.setCanvasTool(SnowCanvasTool::Text),
+            "initialize the text slider canvas");
+    numericSliderPointer(&canvas, QEvent::MouseButtonPress, QPoint(50, 50));
+    numericSliderPointer(&canvas, QEvent::MouseButtonRelease, QPoint(50, 50));
+    require(canvas.hasActiveTextEditing(), "start a text draft");
+    QKeyEvent key(QEvent::KeyPress, Qt::Key_H, Qt::NoModifier, QStringLiteral("Hello"));
+    QApplication::sendEvent(&canvas, &key);
+
+    ScreenshotToolPalette::Options options;
+    options.showTextTool = true;
+    ScreenshotToolPalette palette(options, &host);
+    palette.move(25, 255);
+    int saves = 0;
+    ScreenshotStyleBinding binding(palette, canvas, &palette, {},
+                                   [&saves](const SnowCanvasStyleEdit&) {
+                                       ++saves;
+                                       return true;
+                                   });
+    QObject::connect(&palette, &ScreenshotToolPalette::textStylePopupInteractionBegan, &canvas,
+                     [&] { canvas.beginTextStylePopupInteraction(); });
+    QObject::connect(&palette, &ScreenshotToolPalette::textStylePopupInteractionEnded, &canvas,
+                     [&] { canvas.endTextStylePopupInteraction(&palette); });
+    palette.setActiveTool(ScreenshotToolPalette::Tool::Text);
+    palette.setStyleToolbarState(canvas.canvasStyleToolbarState());
+    palette.resize(palette.contentSizeHint());
+    palette.show();
+    QApplication::processEvents();
+
+    auto* trigger = dynamic_cast<NumericValuePreviewButton*>(
+        numericControlWithLabel(palette, "Text font size"));
+    require(canvas.hasActiveTextEditing(), "show the style toolbar with a pending text draft");
+    auto* popup = hoverNumericTrigger(trigger);
+    auto* slider = numericSlider(popup->contentWidget());
+    const auto before = runtime.documentCheckpoint();
+    const double initialSize = trigger->value();
+    numericSliderPointer(slider, QEvent::MouseButtonPress, slider->rect().center());
+    require(canvas.hasActiveTextEditing() && trigger->value() != initialSize &&
+                canvas.canvasStyleToolbarState().textStyle.fontSize == trigger->value() &&
+                runtime.documentCheckpoint() == before && saves == 0,
+            "font slider previews through the active draft");
+    numericSliderPointer(slider, QEvent::MouseButtonRelease, slider->rect().center());
+    require(canvas.hasActiveTextEditing() &&
+                canvas.canvasStyleToolbarState().textStyle.fontSize == trigger->value() &&
+                saves == 1 && runtime.documentCheckpoint() == before,
+            "font slider remembers the size once and preserves the draft");
+    popup->hide();
+
+    auto* outline = colorPickerWithAccessibleName(palette, "Text outline width");
+    require(outline, "text editing exposes the outline picker");
+    outline->setPopupVisible(true);
+    QApplication::processEvents();
+    auto* widthSummary =
+        dynamic_cast<StrokeWidthPreviewButton*>(outline->popupContent()->findChild<QWidget*>(
+            QStringLiteral("screenshotOutlineWidthSummary")));
+    require(widthSummary, "text outline popup exposes the wheel control");
+    const double initialWidth = widthSummary->strokeWidth();
+    const QPointF local = widthSummary->rect().center();
+    QWheelEvent wheel(local, widthSummary->mapToGlobal(local), {}, {0, 120}, Qt::NoButton,
+                      Qt::NoModifier, Qt::NoScrollPhase, false);
+    QApplication::sendEvent(widthSummary, &wheel);
+    require(outline->popupVisible() && canvas.hasActiveTextEditing() &&
+                widthSummary->strokeWidth() == initialWidth + 1 &&
+                canvas.canvasStyleToolbarState().textStyle.strokeWidth == initialWidth + 1 &&
+                saves == 2 && runtime.documentCheckpoint() == before,
+            "scrolling the outline width remembers one edit and preserves the text draft");
+    outline->setPopupVisible(false);
+}
+
+void numericSliderPreviewsWatermarkWithoutSaving() {
+    using namespace snow_shot::presentation;
+    SnowCanvasRuntime runtime;
+    SnowCanvasWidget canvas(runtime);
+    canvas.resize(330, 240);
+    canvas.show();
+    SnowCanvasWatermarkConfig config;
+    config.text = QStringLiteral("Watermark");
+    config.color = QColor(Qt::red);
+    config.opacity = 1.0;
+    config.angle = 31.0;
+    require(canvas.setCanvasTool(SnowCanvasTool::Watermark) &&
+                canvas.setCanvasWatermarkConfig(config),
+            "initialize a rendered watermark");
+    require(runtime.reorientDocument(QTransform().rotate(90), [] { return true; }),
+            "rotate the canvas with a watermark");
+    const auto rotatedConfig = canvas.canvasWatermarkConfig();
+    require(rotatedConfig.angle == config.angle && rotatedConfig.canvasQuarterTurns == 1,
+            "canvas rotation leaves the authored watermark angle available to the editor");
+
+    ScreenshotToolPalette::Options options;
+    options.showWatermarkTool = true;
+    ScreenshotToolPalette palette(options);
+    int saves = 0;
+    ScreenshotStyleBinding binding(palette, canvas, &palette, {},
+                                   [&saves](const SnowCanvasStyleEdit&) {
+                                       ++saves;
+                                       return true;
+                                   });
+    palette.setActiveTool(ScreenshotToolPalette::Tool::Watermark);
+    palette.setWatermarkConfig(canvas.canvasWatermarkConfig());
+    palette.resize(palette.contentSizeHint());
+    palette.show();
+    QApplication::processEvents();
+
+    auto* trigger = dynamic_cast<IconNumericValuePreviewButton*>(
+        numericControlWithLabel(palette, "Watermark angle"));
+    require(trigger && trigger->value() == config.angle,
+            "the angle control displays the authored angle after rotation");
+    auto* popup = hoverNumericTrigger(trigger);
+    auto* slider = numericSlider(popup->contentWidget());
+    require(slider != nullptr, "watermark angle offers a slider");
+    const auto before = runtime.documentCheckpoint();
+    const QImage original = canvas.grab().toImage();
+    const QPoint middle = slider->rect().center();
+    numericSliderPointer(slider, QEvent::MouseButtonPress, middle);
+    numericSliderPointer(slider, QEvent::MouseMove, QPoint(middle.x() / 2, middle.y()));
+    const double previewAngle = trigger->value();
+    require(previewAngle != config.angle && canvas.grab().toImage() != original &&
+                canvas.canvasWatermarkConfig().angle == config.angle &&
+                runtime.documentCheckpoint() == before && saves == 0,
+            "watermark slider previews on the canvas before saving");
+    numericSliderPointer(slider, QEvent::MouseButtonRelease, QPoint(middle.x() / 2, middle.y()));
+    require(canvas.canvasWatermarkConfig().angle == previewAngle && saves == 1 && canvas.undo() &&
+                runtime.documentCheckpoint() == before,
+            "watermark slider saves once and one undo restores the original angle");
+    popup->hide();
+
+    palette.setWatermarkConfig(canvas.canvasWatermarkConfig());
+    const QPoint position = trigger->rect().center();
+    QWheelEvent wheel(QPointF(position), trigger->mapToGlobal(position), {}, QPoint(0, 120),
+                      Qt::NoButton, Qt::NoModifier, Qt::NoScrollPhase, false);
+    require(palette.handleToolbarWheel(&wheel, trigger) && wheel.isAccepted(),
+            "the rotated watermark accepts one angle wheel step");
+    const auto steppedConfig = canvas.canvasWatermarkConfig();
+    require(steppedConfig.angle == config.angle + 1 && steppedConfig.canvasQuarterTurns == 1,
+            "one wheel step edits the local angle and keeps canvas rotation");
+}
+
+void angleNumericSliderOwnsItsWheelInput() {
+    ScreenshotToolPalette palette(ScreenshotToolPalette::Options{});
+    palette.setActiveTool(ScreenshotToolPalette::Tool::Angle);
+    palette.resize(palette.contentSizeHint());
+    palette.show();
+    QApplication::processEvents();
+    auto* trigger = numericControlWithLabel(palette, "Angle stroke width");
+    require(trigger != nullptr, "angle width trigger exists");
+    auto* popup = showPopoverForTrigger(trigger);
+    auto* slider = numericSlider(popup->contentWidget());
+    require(slider != nullptr, "angle width offers a slider");
+    int angleSteps = 0;
+    int widthEdits = 0;
+    QObject::connect(&palette, &ScreenshotToolPalette::angleValueAdjustmentRequested,
+                     [&angleSteps](int steps, bool) { angleSteps += steps; });
+    observePaletteStyleEdit<SnowCanvasAngleStyleEdit>(
+        palette, [&widthEdits](const SnowCanvasAngleStyle&, quint32 properties) {
+            require(properties == static_cast<quint32>(SnowCanvasAngleStyleProperty::StrokeWidth),
+                    "angle width wheel touches only stroke width");
+            ++widthEdits;
+        });
+    const auto wheel = [](QWidget* widget, const QPoint& point,
+                          Qt::KeyboardModifiers modifiers = Qt::NoModifier) {
+        QWheelEvent event(point, widget->mapToGlobal(point), {}, QPoint(0, 120), Qt::NoButton,
+                          modifiers, Qt::NoScrollPhase, false);
+        QApplication::sendEvent(widget, &event);
+    };
+    wheel(trigger, trigger->rect().center());
+    wheel(slider, slider->rect().center(), Qt::ShiftModifier);
+    require(widthEdits == 2 && angleSteps == 0 && slider->value() == 4,
+            "width wheel is consistent on the angle trigger and slider");
+    wheel(&palette, palette.mainPanel()->geometry().center());
+    require(widthEdits == 2 && angleSteps == 1, "other toolbar positions still adjust angle");
+}
+
 void cornerRadiusButtonsRestoreTheDefaultValue() {
     ScreenshotToolPalette::Options options;
     options.showTextTool = true;
@@ -15918,7 +19027,7 @@ void cornerRadiusButtonsRestoreTheDefaultValue() {
                 emittedRectangleStyle = style;
             }
         });
-    clickStyleControl(palette, "Corner radius (scroll to adjust)");
+    qobject_cast<QAbstractButton*>(numericControlWithLabel(palette, "Corner radius"))->click();
     require(qFuzzyCompare(emittedRectangleStyle.cornerRadii.topLeft + 1.0, 7.0),
             "clicking the rectangle corner-radius button should restore 6px");
 
@@ -15932,7 +19041,9 @@ void cornerRadiusButtonsRestoreTheDefaultValue() {
     observePaletteStyleEdit<SnowCanvasTextEdit>(
         palette,
         [&emittedTextStyle](const SnowCanvasTextStyle& style) { emittedTextStyle = style; });
-    clickStyleControl(palette, "Text background corner radius (scroll to adjust)");
+    qobject_cast<QAbstractButton*>(
+        numericControlWithLabel(palette, "Text background corner radius"))
+        ->click();
     require(qFuzzyCompare(emittedTextStyle.cornerRadii.topLeft + 1.0, 7.0),
             "clicking the text corner-radius button should restore 6px");
 }
@@ -16110,12 +19221,28 @@ void borderFillControlsRetainColorAndSavedPreferences() {
     }
 
     using Tool = ScreenshotToolPalette::Tool;
+    ScreenshotToolPalette::Options options;
+    options.showTextTool = true;
+    options.showSequenceNumberTool = true;
+    ScreenshotToolPalette palette(options);
+    int edits = 0;
+    quint32 properties = 0;
+    QColor editedColor;
+    SnowCanvasFillStyle editedStyle = SnowCanvasFillStyle::Border;
+    const auto record = [&](const auto& style, quint32 flags) {
+        ++edits;
+        properties = flags;
+        editedColor = style.fill;
+        editedStyle = style.fillStyle;
+    };
+    observePaletteStyleEdit<SnowCanvasShapeEdit>(palette, record);
+    observePaletteStyleEdit<SnowCanvasTextEdit>(palette, record);
+    observePaletteStyleEdit<SnowCanvasSerialNumberEdit>(palette, record);
+    const auto errorColor =
+        snow_shot::presentation::styles::generateThemeColorScheme().map.colorError;
     for (auto tool : {Tool::Shape, Tool::SpeechBubble, Tool::Line, Tool::Brush, Tool::Text,
                       Tool::SequenceNumber}) {
-        ScreenshotToolPalette::Options options;
-        options.showTextTool = true;
-        options.showSequenceNumberTool = true;
-        ScreenshotToolPalette palette(options);
+        edits = 0;
         palette.setActiveTool(tool);
         const bool text = tool == Tool::Text;
         const bool serial = tool == Tool::SequenceNumber;
@@ -16129,28 +19256,74 @@ void borderFillControlsRetainColorAndSavedPreferences() {
         auto* trigger = picker->triggerContent();
         require(trigger != nullptr, "fill color trigger should be present");
         const QImage initialSwatch = renderButton(*trigger);
-        require(initialSwatch.pixelColor(initialSwatch.rect().center()) == QColor("#FFCCC7"),
-                "Border mode displays the stored fill color as a solid block");
+        require(initialSwatch.pixelColor(initialSwatch.width() / 2,
+                                         (initialSwatch.height() - 1) / 2) == errorColor,
+                "No fill starts with a slash over the stored color");
+        const char* solid = text     ? "Solid text background"
+                            : serial ? "Solid sequence number background"
+                                     : "Solid fill";
+        const quint32 fillProperties =
+            text ? SnowCanvasTextStyleMixedFill | SnowCanvasTextStyleMixedFillStyle
+            : serial
+                ? SnowCanvasSerialNumberStyleMixedFill | SnowCanvasSerialNumberStyleMixedFillStyle
+                : SnowCanvasShapeStylePropertyFillColor | SnowCanvasShapeStylePropertyFillStyle;
+        const auto requireSolidEdit = [&](const QColor& color) {
+            require(edits == 1 && properties == fillProperties && editedColor == color &&
+                        editedStyle == SnowCanvasFillStyle::Solid,
+                    "a color change from No fill must commit color and Solid in one edit");
+            requireControlActive(palette, solid, "changing a color must activate Solid fill");
+        };
+
+        picker->setPopupLayerMode(adqt::widgets::AdColorPicker::PopupLayerMode::InWindow);
+        picker->setPopupVisible(true);
+        QCoreApplication::processEvents();
+        auto* popup = picker->popupContent();
+        require(popup != nullptr, "the fill picker should materialize its presets");
+        ColorSwatchButton* same = nullptr;
+        ColorSwatchButton* transparent = nullptr;
+        for (auto* button : popup->findChildren<adqt::widgets::AdButton*>()) {
+            if (auto* swatch = dynamic_cast<ColorSwatchButton*>(button)) {
+                if (swatch->swatchColor() == picker->value().solidColor)
+                    same = swatch;
+                if (swatch->swatchColor().alpha() == 0)
+                    transparent = swatch;
+            }
+        }
+        require(same && transparent, "the saved and transparent fill presets should be present");
+        same->click();
+        require(edits == 0, "choosing the stored color must leave No fill unchanged");
+        transparent->click();
+        requireSolidEdit(transparent->swatchColor());
+        picker->setPopupVisible(false);
+        clickStyleControl(palette, "No fill");
+        edits = 0;
         const QColor chosen(23, 67, 109, 128);
         picker->commitValue(adqt::widgets::AdColorValue::solid(chosen));
-        requireControlActive(palette, "No fill", "choosing a color retains Border mode");
+        requireSolidEdit(chosen);
         const QImage chosenSwatch = renderButton(*trigger);
-        for (const char* tooltip : {text     ? "Solid text background"
-                                    : serial ? "Solid sequence number background"
-                                             : "Solid fill",
-                                    text     ? "Crosshatched text background"
+        for (const char* tooltip : {text     ? "Crosshatched text background"
                                     : serial ? "Crosshatched sequence number background"
                                              : "Crosshatched fill",
                                     text     ? "Hatched text background"
                                     : serial ? "Hatched sequence number background"
                                              : "Hatched fill",
-                                    "No fill"}) {
+                                    solid}) {
             clickStyleControl(palette, tooltip);
             require(picker->value().solidColor == chosen,
                     "switching fill styles retains the chosen color");
             require(renderButton(*trigger) == chosenSwatch,
-                    "fill style changes preserve the color block in the trigger");
+                    "solid and hatched fills display the same unslashed color block");
         }
+        clickStyleControl(palette, "No fill");
+        require(picker->value().solidColor == chosen && renderButton(*trigger) != chosenSwatch,
+                "returning to No fill restores the slash and preserves the color");
+        edits = 0;
+        const QColor opaque(23, 67, 109);
+        picker->commitValue(adqt::widgets::AdColorValue::solid(opaque));
+        requireSolidEdit(opaque);
+        const QImage solidSwatch = renderButton(*trigger);
+        require(solidSwatch.pixelColor(solidSwatch.rect().center()) == opaque,
+                "an alpha-only change from No fill removes the slash");
     }
     const auto original = snow_shot::presentation::screenshotCanvasToolStyleDefaults();
     const auto restore = qScopeGuard([&] {
@@ -16200,6 +19373,13 @@ void fillStyleButtonsFollowFillColorPickerTrigger() {
     require(lineFill != nullptr, "line fill control should be present");
     require(crossLineFill != nullptr, "cross-line fill control should be present");
     require(solidFill != nullptr, "solid fill control should be present");
+    require(lineFill->iconRef().isValid() &&
+                lineFill->iconRef().descriptor()->name == "fill-hatched" &&
+                crossLineFill->iconRef().isValid() &&
+                crossLineFill->iconRef().descriptor()->name == "fill-crosshatched" &&
+                solidFill->iconRef().isValid() &&
+                solidFill->iconRef().descriptor()->name == "fill-solid",
+            "toolbar fill options should use their shared theme-aware glyphs");
 
     QLayout* toolbarLayout = fillPicker->parentWidget()->layout();
     require(toolbarLayout != nullptr, "fill color picker should have a toolbar layout");
@@ -16290,9 +19470,9 @@ void configurationDrivenStyleEditorsShareStructuralContracts() {
     }
     require(fontSelect->searchEnabled() && !filterSelect->searchEnabled() &&
                 fontSelect->toolTip().isEmpty() &&
-                filterSelect->toolTip() == QStringLiteral("Filter type") &&
+                filterSelect->toolTip() == QStringLiteral("Mosaic type") &&
                 fontSelect->model() != filterSelect->model() &&
-                filterSelect->model()->rowCount() == 7,
+                filterSelect->model()->rowCount() == 8,
             "select configuration should preserve search, tooltip, and model differences");
     const QSize selectReferenceSize = fontSelect->size();
     require(selectReferenceSize == filterSelect->size(),
@@ -17069,7 +20249,7 @@ void eraserResetRemainsAvailableWithoutSelection() {
             "selection toolbar must end with Delete without a trailing separator");
     for (const auto tool :
          {ScreenshotToolPalette::Tool::Eraser, ScreenshotToolPalette::Tool::RectangleEraser,
-          ScreenshotToolPalette::Tool::BrushEraser}) {
+          ScreenshotToolPalette::Tool::BrushEraser, ScreenshotToolPalette::Tool::SmartEraser}) {
         palette.setActiveTool(tool);
         palette.prepareForDisplay();
         auto* controls = palette.stylePanel()->findChild<QWidget*>(
@@ -17084,7 +20264,7 @@ void eraserResetRemainsAvailableWithoutSelection() {
         require(reset->accentRole() == adqt::widgets::AdButton::AccentRole::Danger,
                 "canvas reset should use the danger accent");
         require(reset->toolTip() == QStringLiteral("Reset (%1)")
-                                        .arg(snow_shot::shortcuts::formatShortcutListDisplayText(
+                                        .arg(snow_shot::presentation::formatShortcutListDisplayText(
                                             {QStringLiteral("Ctrl+Shift+Z")})) &&
                     reset->accessibleName() == QStringLiteral("Reset"),
                 "canvas reset should expose its default shortcut and accessible name");
@@ -17105,13 +20285,17 @@ void eraserResetRemainsAvailableWithoutSelection() {
             require(widget == nullptr || widget->isHidden(),
                     "canvas reset must be the far-right visible eraser control");
         }
+        const int previous = resetCount;
         reset->click();
+        require(resetCount == previous + 1,
+                "each reset click should emit exactly one canvas reset command");
     }
-    require(resetCount == 3, "each reset click should emit exactly one canvas reset command");
+    const int beforeShortcut = resetCount;
     palette.setActiveTool(ScreenshotToolPalette::Tool::Select);
     require(palette.canActivateDrawingShortcut(QStringLiteral("reset_canvas")) &&
                 palette.activateDrawingShortcut(QStringLiteral("reset_canvas")) &&
-                resetCount == 4 && palette.activeTool() == ScreenshotToolPalette::Tool::Select,
+                resetCount == beforeShortcut + 1 &&
+                palette.activeTool() == ScreenshotToolPalette::Tool::Select,
             "canvas reset shortcut must work without selecting an eraser or changing tools");
     const snow_shot::storage::DrawingShortcutSettings settings;
     const auto original = settings.shortcuts(QStringLiteral("reset_canvas"));
@@ -17127,7 +20311,7 @@ void eraserResetRemainsAvailableWithoutSelection() {
         QApplication::sendEvent(&palette, &languageChange);
         for (auto* reset : palette.findChildren<adqt::widgets::AdButton*>(
                  QStringLiteral("screenshotResetCanvasButton"))) {
-            const QString hint = snow_shot::shortcuts::formatShortcutListDisplayText(bindings);
+            const QString hint = snow_shot::presentation::formatShortcutListDisplayText(bindings);
             require(reset->toolTip() == (hint.isEmpty() ? QStringLiteral("Reset")
                                                         : QStringLiteral("Reset (%1)").arg(hint)),
                     "every materialized eraser reset tooltip must follow live shortcut changes");
@@ -17364,8 +20548,8 @@ void repeatedToolsAndDifferentialStyleSynchronizationAreNoOps() {
     const quint64 beforeSelected = palette.propertyGroupRefreshCountForTests();
     state.source = SnowCanvasStyleToolbarSource::SelectedRectangle;
     palette.setStyleToolbarState(state);
-    // Mode, width, stroke, fill, corner, arrow type, arrowheads, and brush mode.
-    constexpr quint64 allShapePropertyGroups = 8;
+    // Mode, width, stroke, fill, corner, arrow type, arrowheads, brush mode, and outline.
+    constexpr quint64 allShapePropertyGroups = 9;
     require(palette.propertyGroupRefreshCountForTests() == beforeSelected + allShapePropertyGroups,
             "a selected/default source transition should perform a full refresh");
     const quint64 beforeMixed = palette.propertyGroupRefreshCountForTests();
@@ -17732,6 +20916,7 @@ void screenshotProductStyleProfileIsComplete() {
         snow_shot::presentation::screenshotCanvasStyleDefaults();
     const QColor red(0xf5, 0x22, 0x2d, 255);
     const QColor redAccent(0xf4, 0x21, 0x2c, 255);
+    const QColor highlight(0xff, 0x78, 0x75, 255);
     const QColor fill(0xff, 0xcc, 0xc7, 255);
     const QColor transparent(0xff, 0xff, 0xff, 0);
     const auto exact = [](double left, double right) {
@@ -17768,10 +20953,10 @@ void screenshotProductStyleProfileIsComplete() {
         {&defaults.freeDraw, fill, red, 2.0, 1.0, SnowCanvasArrowType::Straight,
          SnowCanvasHighlightShape::Rectangle,
          "free-draw defaults should match the Snow Shot product profile"},
-        {&defaults.rectangleHighlight, red, redAccent, 0.0, 1.0, SnowCanvasArrowType::Straight,
-         SnowCanvasHighlightShape::Rectangle,
+        {&defaults.rectangleHighlight, highlight, redAccent, 0.0, 1.0,
+         SnowCanvasArrowType::Straight, SnowCanvasHighlightShape::Rectangle,
          "rectangle-highlight defaults should match the Snow Shot product profile"},
-        {&defaults.penHighlight, transparent, red, 30.0, 1.0, SnowCanvasArrowType::Straight,
+        {&defaults.penHighlight, transparent, highlight, 30.0, 1.0, SnowCanvasArrowType::Straight,
          SnowCanvasHighlightShape::Rectangle,
          "pen-highlight defaults should match the Snow Shot product profile"},
     };
@@ -17977,7 +21162,12 @@ void selectToolRemainsTheSoleOwnerOfItsSecondaryToolbar() {
             "a direct style-visibility request must not expose styles while Select is active");
 }
 
-void tableQrEntrySelectionPersistsAcrossPaletteInstances() {
+void explicitRecognitionLayoutPreservesTheSavedChoice() {
+    const snow_shot::storage::ScreenshotToolbarSettings settings;
+    const auto previous = settings.tableQrTool();
+    const auto restore = qScopeGuard([&] { static_cast<void>(settings.setTableQrTool(previous)); });
+    require(settings.setTableQrTool(QStringLiteral("table")),
+            "start with a different saved recognition mode");
     ScreenshotToolPalette::Options options;
     options.showSelectTool = false;
     options.showShapeTool = false;
@@ -17985,6 +21175,7 @@ void tableQrEntrySelectionPersistsAcrossPaletteInstances() {
     options.showQrTool = true;
     options.enableStyleToolbar = false;
 
+    hideDocumentForLegacyTableQrFixture(options);
     {
         ScreenshotToolPalette palette(options);
         auto* tableQrTrigger =
@@ -17996,14 +21187,24 @@ void tableQrEntrySelectionPersistsAcrossPaletteInstances() {
         qrOption->click();
     }
 
+    require(settings.tableQrTool() == QStringLiteral("qr"),
+            "choosing barcode recognition should update the saved mode");
+    auto& storage = snow_shot::storage::ApplicationStorage::instance();
+    require(storage.flushNow().success, "flush the saved recognition mode");
+    snow_shot::storage::ConfigurationStore reopened(
+        QDir(storage.configurationDirectory()).filePath(QStringLiteral("config.json")), true,
+        false);
+    require(reopened.value(QStringLiteral("screenshot_toolbar/table_qr_tool")).toString() ==
+                QStringLiteral("qr"),
+            "the selected recognition mode should survive reopening the configuration");
     ScreenshotToolPalette restored(options);
     auto* restoredTableQr =
         restored.findChild<adqt::widgets::AdButton*>(QStringLiteral("screenshotTableQrButton"));
-    require(restoredTableQr != nullptr &&
-                restoredTableQr->accessibleName() == QStringLiteral("Barcode recognition"),
-            "new toolbar instances should restore the persisted recognition entry");
-    require(snow_shot::storage::ApplicationStorage::instance().flushNow().success,
-            "toolbar entry preferences should flush to the configuration file");
+    require(
+        restoredTableQr != nullptr &&
+            restoredTableQr->accessibleName() == QStringLiteral("Table recognition") &&
+            settings.tableQrTool() == QStringLiteral("qr"),
+        "an explicit layout should show its configured entry without overwriting the saved mode");
 }
 
 void colorPickerChannelKeyboardInput() {
@@ -18132,6 +21333,9 @@ void drawingColorsPreserveAlphaAcrossEditsAndToolSwitches() {
         ScreenshotToolPalette::Options options;
         options.showTextTool = true;
         options.showSequenceNumberTool = true;
+        options.styleDefaults.rectangle.fillStyle = SnowCanvasFillStyle::Solid;
+        options.styleDefaults.text.fillStyle = SnowCanvasFillStyle::Line;
+        options.styleDefaults.serialNumber.fillStyle = SnowCanvasFillStyle::CrossLine;
         test.color(options.styleDefaults) = QColor(23, 67, 109, 0);
         ScreenshotToolPalette palette(options);
         palette.setActiveTool(test.tool);
@@ -18183,6 +21387,17 @@ void requireStrokeRenderingBesidePatterns(QWidget* row) {
         styleRow->findChildren<adqt::widgets::AdButton*>(QString(), Qt::FindDirectChildrenOnly);
     require(patterns.size() == 3, "rendering styles should share a row with three stroke patterns");
     const auto rendering = strokeRenderingButtons(row);
+    constexpr std::array patternsInOrder{"stroke-solid", "stroke-dashed", "stroke-dotted"};
+    constexpr std::array renderingInOrder{"stroke-architect", "stroke-artist", "stroke-cartoonist"};
+    for (qsizetype i = 0; i < patterns.size(); ++i) {
+        const auto index = static_cast<std::size_t>(i);
+        require(
+            patterns.at(i)->iconRef().isValid() &&
+                patterns.at(i)->iconRef().descriptor()->name == patternsInOrder[index] &&
+                rendering.at(i)->iconRef().isValid() &&
+                rendering.at(i)->iconRef().descriptor()->name == renderingInOrder[index],
+            "stroke patterns and rendering previews should use their shared theme-aware glyphs");
+    }
     const QRect firstRendering(rendering.first()->mapTo(styleRow, QPoint()),
                                rendering.first()->size());
     const QRect lastPattern = patterns.last()->geometry();
@@ -18430,7 +21645,8 @@ void strokeRenderingPreferencesRoundTripAndRejectUnknownValues() {
     require(persistScreenshotCanvasToolStyles(defaults) &&
                 screenshotCanvasToolStyleDefaults() == defaults,
             "rendering preferences should persist independently for shape, arrow, and line");
-    SnowCanvasWidget canvas;
+    SnowCanvasRuntime canvasRuntime;
+    SnowCanvasWidget canvas{canvasRuntime};
     applyScreenshotCanvasToolStyles(canvas, defaults);
     require(canvas.setCanvasTool(SnowCanvasTool::SerialNumber) &&
                 canvas.canvasStyleToolbarState().serialNumberStyle.strokeRenderingStyle ==
@@ -18519,6 +21735,8 @@ void strokeRenderingSelectionEditUsesHistoryAndRemembersOnlyItsProperty() {
         return content;
     };
     const QJsonValue before = document();
+    auto expectedPalette = palette.creationStyleDefaults();
+    expectedPalette.rectangle.strokeRenderingStyle = SnowCanvasStrokeRenderingStyle::Artist;
     strokeRenderingButtons(row).at(1)->click();
     auto expected = defaults;
     expected.rectangle.strokeRenderingStyle = SnowCanvasStrokeRenderingStyle::Artist;
@@ -18528,7 +21746,7 @@ void strokeRenderingSelectionEditUsesHistoryAndRemembersOnlyItsProperty() {
             canvas.canvasStyleToolbarState().shapeStyle.strokeRenderingStyle ==
                 SnowCanvasStrokeRenderingStyle::Artist &&
             canvas.canvasStyleToolbarState().shapeStyle.strokeWidth == 7 &&
-            palette.creationStyleDefaults() == expected &&
+            palette.creationStyleDefaults() == expectedPalette &&
             screenshotCanvasToolStyleDefaults() == expected,
         "selected rendering edit should preserve appearance and remember only the edited property");
     const bool undone = canvas.undo();
@@ -18817,7 +22035,8 @@ void arrowShaftEditorPersistsAcrossReopening() {
     ScreenshotToolPalette::Options options;
     options.styleDefaults = screenshotCanvasToolStyleDefaults();
     ScreenshotToolPalette palette(options);
-    SnowCanvasWidget canvas;
+    SnowCanvasRuntime canvasRuntime;
+    SnowCanvasWidget canvas{canvasRuntime};
     ScreenshotStyleBinding binding(palette, canvas, &palette);
     applyScreenshotCanvasToolStyles(canvas, options.styleDefaults);
     QObject::connect(&canvas, &SnowCanvasWidget::styleToolbarStateChanged, &palette,
@@ -18846,7 +22065,8 @@ void arrowShaftEditorPersistsAcrossReopening() {
 
     options.styleDefaults = screenshotCanvasToolStyleDefaults();
     ScreenshotToolPalette freshPalette(options);
-    SnowCanvasWidget freshCanvas;
+    SnowCanvasRuntime freshCanvasRuntime;
+    SnowCanvasWidget freshCanvas{freshCanvasRuntime};
     ScreenshotStyleBinding freshBinding(freshPalette, freshCanvas, &freshPalette);
     applyScreenshotCanvasToolStyles(freshCanvas, options.styleDefaults);
     require(freshCanvas.setCanvasTool(SnowCanvasTool::Arrow), "activate reopened arrow editor");
@@ -19110,29 +22330,44 @@ void customColorPresetSettingsPersistAndValidate(
     auto& configuration = applicationStorage.configuration();
     const QString strokeKey = QStringLiteral("screenshot/stroke_color_presets");
     const QString fillKey = QStringLiteral("screenshot/fill_color_presets");
+    const QString highlightKey = QStringLiteral("screenshot/highlight_color_presets");
     const auto defaultStroke = settings.strokeColors();
     const auto defaultFill = settings.fillColors();
+    const auto defaultHighlight = settings.highlightColors();
     require(defaultStroke.size() == 5 && defaultFill.size() == 5 &&
                 defaultStroke.first() == QColor(QStringLiteral("#f5222d")) &&
                 defaultFill.first() == QColor(255, 255, 255, 0),
             "color preset defaults must preserve the five existing drawing swatches");
+    require(defaultHighlight == QVector<QColor>{QColor(QStringLiteral("#ff7875")),
+                                                QColor(QStringLiteral("#d3f261")),
+                                                QColor(QStringLiteral("#69b1ff")),
+                                                QColor(QStringLiteral("#fff566")),
+                                                QColor(QStringLiteral("#b37feb"))},
+            "highlight presets must default to the five ordered opaque highlight colors");
     auto stroke = defaultStroke;
     auto fill = defaultFill;
+    auto highlight = defaultHighlight;
     stroke[1] = QColor(12, 34, 56, 78);
     fill[0] = QColor(90, 80, 70, 0);
     fill[2] = QColor(98, 76, 54, 123);
+    highlight[3] = QColor(12, 34, 56, 78);
     require(settings.setStrokeColors(stroke) && settings.setFillColors(fill) &&
-                settings.strokeColors() == stroke && settings.fillColors() == fill,
-            "custom stroke and fill presets must retain alpha and transparent RGB");
+                settings.setHighlightColors(highlight) && settings.strokeColors() == stroke &&
+                settings.fillColors() == fill && settings.highlightColors() == highlight,
+            "custom presets must retain alpha and transparent RGB independently");
     require(configuration.value(strokeKey).toArray().at(1) == QStringLiteral("#0C22384E") &&
-                configuration.value(fillKey).toArray().at(0) == QStringLiteral("#5A504600"),
+                configuration.value(fillKey).toArray().at(0) == QStringLiteral("#5A504600") &&
+                configuration.value(highlightKey).toArray().at(3) == QStringLiteral("#0C22384E"),
             "preset storage must serialize each color as an RGBA string");
     const auto revision = configuration.revision();
     auto invalidColors = stroke;
     invalidColors[2] = QColor();
     require(!settings.setStrokeColors(stroke.first(4)) &&
                 !settings.setFillColors(fill + QVector<QColor>{QColor(Qt::red)}) &&
-                !settings.setStrokeColors(invalidColors),
+                !settings.setStrokeColors(invalidColors) &&
+                !settings.setHighlightColors(highlight.first(4)) &&
+                !settings.setHighlightColors(highlight + QVector<QColor>{QColor(Qt::red)}) &&
+                !settings.setHighlightColors(invalidColors),
             "typed writes must reject incorrect slot counts and invalid colors");
     QJsonArray invalidEntries = configuration.value(strokeKey).toArray();
     invalidEntries[2] = QStringLiteral("#notcolor");
@@ -19142,23 +22377,34 @@ void customColorPresetSettingsPersistAndValidate(
                 !configuration.setValue(strokeKey, invalidType) &&
                 !configuration.setValue(fillKey, QJsonArray{}) &&
                 !configuration.setValue(fillKey, QStringLiteral("#FF0000FF")) &&
+                !configuration.setValue(highlightKey, invalidEntries) &&
+                !configuration.setValue(highlightKey, invalidType) &&
+                !configuration.setValue(highlightKey, QJsonArray{}) &&
+                !configuration.setValue(highlightKey, QStringLiteral("#FF0000FF")) &&
                 configuration.revision() == revision && settings.strokeColors() == stroke &&
-                settings.fillColors() == fill,
-            "invalid preset configuration writes must preserve both palettes without revisions");
+                settings.fillColors() == fill && settings.highlightColors() == highlight,
+            "invalid preset writes must preserve all palettes without revisions");
     QJsonArray normalizedStroke = configuration.value(strokeKey).toArray();
     normalizedStroke[1] = QStringLiteral("  #0c22384e  ");
     require(configuration.setValue(strokeKey, normalizedStroke) &&
                 configuration.value(strokeKey).toArray().at(1) == QStringLiteral("#0C22384E"),
             "valid RGBA arrays must normalize whitespace and case");
+    QJsonArray normalizedHighlight = configuration.value(highlightKey).toArray();
+    normalizedHighlight[3] = QStringLiteral("  #0c22384e  ");
+    require(configuration.setValue(highlightKey, normalizedHighlight) &&
+                configuration.value(highlightKey).toArray().at(3) == QStringLiteral("#0C22384E"),
+            "highlight presets must normalize RGBA whitespace and case");
     require(applicationStorage.flushNow().success, "custom color presets must flush to disk");
     applicationStorage.shutdown();
     require(applicationStorage.initialize(options).success && settings.strokeColors() == stroke &&
-                settings.fillColors() == fill,
-            "both palettes must survive an application storage restart");
+                settings.fillColors() == fill && settings.highlightColors() == highlight,
+            "all palettes must survive an application storage restart");
     require(applicationStorage.configuration().setValues(
                 {{strokeKey, storage::ConfigurationSchema::defaultValue(strokeKey)},
-                 {fillKey, storage::ConfigurationSchema::defaultValue(fillKey)}}) &&
-                settings.strokeColors() == defaultStroke && settings.fillColors() == defaultFill,
+                 {fillKey, storage::ConfigurationSchema::defaultValue(fillKey)},
+                 {highlightKey, storage::ConfigurationSchema::defaultValue(highlightKey)}}) &&
+                settings.strokeColors() == defaultStroke && settings.fillColors() == defaultFill &&
+                settings.highlightColors() == defaultHighlight,
             "reset must restore the original ordered palettes");
 }
 
@@ -19268,6 +22514,23 @@ void customColorPresetsRefreshCurrentAndLazyDrawingEditors() {
     require(angleCommands == 2 && changedAngle == expectedAngle,
             "reactivated angle presets must retain exactly one correctly bound command");
 
+    palette.setActiveTool(ScreenshotToolPalette::Tool::BrushFilter);
+    auto* mosaic = palette.findChild<adqt::widgets::AdSelect*>(
+        QStringLiteral("screenshotPenFilterTypeSelect"));
+    require(mosaic != nullptr, "brush mosaic exposes its type");
+    mosaic->setCurrentIndex(3);
+    require(palette.creationStyleDefaults().penFilter.solidFillColor == QColor(Qt::black),
+            "Solid fill starts with opaque black");
+    auto solidButtons = swatches(palette.stylePanel(), QStringLiteral("Solid fill color "));
+    requireColors(solidButtons, stroke);
+    stroke[2] = QColor(91, 2, 53, 107);
+    require(settings.setStrokeColors(stroke), "edit stroke presets with Solid fill active");
+    requireColors(solidButtons, stroke);
+    solidButtons.at(2)->click();
+    require(palette.creationStyleDefaults().rectangleFilter.solidFillColor == stroke[2] &&
+                palette.creationStyleDefaults().penFilter.solidFillColor == stroke[2],
+            "Solid fill swatches commit the current RGBA value across Mosaic modes");
+
     palette.setActiveTool(ScreenshotToolPalette::Tool::Text);
     auto textButtons = swatches(palette.stylePanel(), QStringLiteral("Text color "));
     requireColors(textButtons, stroke);
@@ -19327,6 +22590,121 @@ void customColorPresetsRefreshCurrentAndLazyDrawingEditors() {
                 style_presets::shapeFillColors() == defaultFill &&
                 style_presets::textFillColors() == defaultFill,
             "all shared drawing color providers must reflect the latest settings");
+
+    const QColor synced(12, 78, 116);
+    palette.setSharedCreationColor(synced);
+    const auto defaults = palette.creationStyleDefaults();
+    require(defaults.angle.stroke == synced && defaults.penFilter.solidFillColor == stroke[2] &&
+                defaults.rectangleFilter.solidFillColor == stroke[2],
+            "Solid fill retains its RGBA color independently of synced tool colors");
+}
+
+void customHighlightPresetsRefreshCurrentAndReusedEditors() {
+    using namespace snow_shot::presentation;
+    using Tool = ScreenshotToolPalette::Tool;
+    const snow_shot::storage::ScreenshotColorPresetSettings settings;
+    const auto defaultStroke = settings.strokeColors();
+    const auto defaultFill = settings.fillColors();
+    const auto defaultHighlight = settings.highlightColors();
+    const auto swatches = [](QWidget* host, const QString& prefix) {
+        require(host != nullptr, "highlight swatches require a materialized editor");
+        QVector<ColorSwatchButton*> buttons;
+        for (auto* button : host->findChildren<adqt::widgets::AdButton*>()) {
+            if (auto* swatch = dynamic_cast<ColorSwatchButton*>(button);
+                swatch != nullptr && swatch->toolTip().startsWith(prefix))
+                buttons.push_back(swatch);
+        }
+        return buttons;
+    };
+    const auto requireColors = [](const QVector<ColorSwatchButton*>& buttons,
+                                  const QVector<QColor>& colors) {
+        require(buttons.size() == colors.size(), "highlight controls expose five preset slots");
+        for (int index = 0; index < colors.size(); ++index)
+            require(buttons.at(index)->swatchColor() == colors.at(index),
+                    "highlight swatches display their own configured RGBA colors");
+    };
+    ScreenshotToolPalette palette(ScreenshotToolPalette::Options{});
+    palette.setActiveTool(Tool::RectangleHighlight);
+    palette.show();
+    QCoreApplication::processEvents();
+    auto buttons = swatches(palette.stylePanel(), QStringLiteral("Highlight color "));
+    requireColors(buttons, defaultHighlight);
+    auto* outline = colorPickerWithAccessibleName(palette, "Highlight outline width");
+    require(outline != nullptr, "rectangle highlights expose an outline editor");
+    outline->setPopupVisible(true);
+    QCoreApplication::processEvents();
+    auto outlineButtons =
+        swatches(outline->popupContent(), QStringLiteral("Highlight outline color "));
+    requireColors(outlineButtons, defaultStroke);
+    int commands = 0;
+    SnowCanvasShapeEdit lastEdit;
+    palette.setStyleEditHandler([&](const SnowCanvasStyleEdit& edit) {
+        ++commands;
+        if (const auto* shape = std::get_if<SnowCanvasShapeEdit>(&edit))
+            lastEdit = *shape;
+        palette.rememberStyleEdit(edit);
+        return true;
+    });
+    const auto originalStyles = palette.creationStyleDefaults();
+    auto stroke = defaultStroke;
+    auto fill = defaultFill;
+    auto highlight = defaultHighlight;
+    stroke[1] = QColor(11, 22, 33, 44);
+    fill[1] = QColor(55, 66, 77, 88);
+    require(settings.setStrokeColors(stroke) && settings.setFillColors(fill),
+            "stroke and fill presets can change independently of highlight presets");
+    requireColors(buttons, defaultHighlight);
+    requireColors(outlineButtons, stroke);
+    highlight[1] = QColor(99, 110, 121, 132);
+    require(settings.setHighlightColors(highlight), "highlight presets accept live changes");
+    requireColors(buttons, highlight);
+    requireColors(outlineButtons, stroke);
+    require(commands == 0 &&
+                palette.creationStyleDefaults().rectangleHighlight ==
+                    originalStyles.rectangleHighlight &&
+                palette.creationStyleDefaults().penHighlight == originalStyles.penHighlight,
+            "palette refresh preserves creation styles and rectangle outline presets");
+    outline->setPopupVisible(false);
+    int pass = 0;
+    for (Tool tool : {Tool::RectangleHighlight, Tool::BrushHighlight, Tool::RectangleHighlight,
+                      Tool::BrushHighlight}) {
+        palette.setActiveTool(tool);
+        const bool brush = tool == Tool::BrushHighlight;
+        buttons = swatches(palette.stylePanel(), brush ? QStringLiteral("Brush highlight color ")
+                                                       : QStringLiteral("Highlight color "));
+        requireColors(buttons, highlight);
+        const auto before = palette.creationStyleDefaults();
+        highlight[1] = QColor(45 + pass, 67, 89, 101);
+        require(settings.setHighlightColors(highlight), "reused highlight editors follow settings");
+        requireColors(buttons, highlight);
+        require(commands == pass &&
+                    palette.creationStyleDefaults().rectangleHighlight ==
+                        before.rectangleHighlight &&
+                    palette.creationStyleDefaults().penHighlight == before.penHighlight,
+                "live updates of reused editors must not emit style commands");
+        buttons.at(1)->click();
+        ++pass;
+        require(commands == pass &&
+                    lastEdit.kind == (brush ? SnowCanvasShapeKind::PenHighlight
+                                            : SnowCanvasShapeKind::RectangleHighlight) &&
+                    (brush ? lastEdit.style.stroke : lastEdit.style.fill) == highlight.at(1),
+                "a reused highlight swatch commits its refreshed alpha color exactly once");
+    }
+    ScreenshotToolPalette fresh(ScreenshotToolPalette::Options{});
+    fresh.setActiveTool(Tool::RectangleHighlight);
+    requireColors(swatches(fresh.stylePanel(), QStringLiteral("Highlight color ")), highlight);
+    const auto stylesBeforeReset = palette.creationStyleDefaults();
+    require(settings.setHighlightColors(defaultHighlight), "restore highlight presets");
+    requireColors(buttons, defaultHighlight);
+    require(commands == pass &&
+                palette.creationStyleDefaults().rectangleHighlight ==
+                    stylesBeforeReset.rectangleHighlight &&
+                palette.creationStyleDefaults().penHighlight == stylesBeforeReset.penHighlight &&
+                settings.strokeColors() == stroke && settings.fillColors() == fill &&
+                style_presets::highlightColors() == defaultHighlight,
+            "reset refreshes open highlight editors without changing styles or other palettes");
+    require(settings.setStrokeColors(defaultStroke) && settings.setFillColors(defaultFill),
+            "restore independent stroke and fill presets");
 }
 
 void colorPresetEditorsPreserveCommandsAcrossRebinding() {
@@ -19487,6 +22865,36 @@ void autoFilterLegacyStrengthMigration() {
             "restore saved filter settings");
 }
 
+void filterWidthTracksCreationDefaultsInEveryMode() {
+    using Tool = ScreenshotToolPalette::Tool;
+    ScreenshotToolPalette::Options options;
+    options.showFilterTool = true;
+    options.styleDefaults.penFilter.strokeWidth = 13;
+    ScreenshotToolPalette palette(options);
+    auto defaults = options.styleDefaults;
+    defaults.penFilter.strokeWidth = 54;
+    int edits = 0;
+    palette.setStyleEditHandler([&edits](const SnowCanvasStyleEdit&) {
+        ++edits;
+        return true;
+    });
+
+    require(palette.ensureStyleFamily(Tool::RectangleFilter), "prewarm the rectangle filter row");
+    palette.setCreationStyleDefaults(defaults);
+    for (const Tool tool : {Tool::RectangleFilter, Tool::AutoFilter, Tool::BrushFilter}) {
+        palette.setActiveTool(tool);
+        auto* summary = dynamic_cast<NumericValuePreviewButton*>(
+            palette.findChild<QWidget*>(QStringLiteral("screenshotPenFilterStrokeWidthSummary")));
+        require(summary && summary->value() == 54, "activation shows the latest brush width");
+        palette.resetStyleState();
+        require(summary->value() == 13, "reset restores the displayed brush width in every mode");
+        palette.setCreationStyleDefaults(defaults);
+        require(summary->value() == 54 && summary->isEnabled() == (tool == Tool::BrushFilter),
+                "refreshing defaults updates the brush width without changing its availability");
+    }
+    require(edits == 0, "refreshing filter defaults must not submit style edits");
+}
+
 void filterEditorsRestoreValuesAfterToolSwitch() {
     using Tool = ScreenshotToolPalette::Tool;
     for (const Tool tool : {Tool::RectangleFilter, Tool::BrushFilter, Tool::AutoFilter}) {
@@ -19567,13 +22975,13 @@ void filterTypeSelectKeepsSmartEraseAcrossFilterModeSwitches() {
     auto* autoType = palette.findChild<adqt::widgets::AdSelect*>(
         QStringLiteral("screenshotAutoFilterTypeSelect"));
     require(autoType != nullptr && autoType->model() != nullptr &&
-                autoType->model()->rowCount() == 6,
-            "Auto Filter exposes its six filter types without Smart Erase");
+                autoType->model()->rowCount() == 7,
+            "Auto mosaic exposes seven types without Smart erase");
 
     const auto requireSmartErase = [&palette](const QString& objectName) {
         auto* select = palette.findChild<adqt::widgets::AdSelect*>(objectName);
-        require(select != nullptr && select->model() != nullptr && select->model()->rowCount() == 7,
-                "leaving Auto Filter keeps all seven filter types");
+        require(select != nullptr && select->model() != nullptr && select->model()->rowCount() == 8,
+                "leaving Auto mosaic keeps all eight choices");
         const QModelIndex smartEraseRow = select->model()->index(2, 0);
         require(smartEraseRow.data(adqt::widgets::AdSelect::DefaultValueRole).toInt() ==
                     static_cast<int>(SnowCanvasFilterType::SmartErase),
@@ -19599,7 +23007,7 @@ void filterTypeSelectKeepsSmartEraseAcrossFilterModeSwitches() {
     autoType = palette.findChild<adqt::widgets::AdSelect*>(
         QStringLiteral("screenshotAutoFilterTypeSelect"));
     require(autoType != nullptr && autoType->model() != nullptr &&
-                autoType->model()->rowCount() == 6,
+                autoType->model()->rowCount() == 7,
             "returning to Auto Filter restores its Smart-Erase-free type model");
     palette.setActiveTool(Tool::RectangleFilter);
     requireSmartErase(QStringLiteral("screenshotFilterTypeSelect"));
@@ -19610,7 +23018,8 @@ void autoFilterControlsShareStylesAndKeepCategoryUnselected() {
     ScreenshotToolPalette::Options options;
     options.showFilterTool = true;
     ScreenshotToolPalette palette(options);
-    SnowCanvasWidget canvas;
+    SnowCanvasRuntime canvasRuntime;
+    SnowCanvasWidget canvas{canvasRuntime};
     QObject::connect(&palette, &ScreenshotToolPalette::autoFilterRequested, &canvas,
                      [&]() { canvas.setCanvasTool(SnowCanvasTool::AutoFilter); });
     observePaletteStyleEdit<SnowCanvasFilterEdit>(
@@ -19649,6 +23058,14 @@ void autoFilterControlsShareStylesAndKeepCategoryUnselected() {
     category->setCurrentValue(QStringLiteral("text"));
     require(categoryActions == 1 && !category->currentValue().isValid(),
             "category activation returns to unselected placeholder");
+    require(type->model()->index(2, 0).data().toString() == QStringLiteral("Solid fill"),
+            "Auto offers Solid fill immediately below Gaussian blur");
+    type->setCurrentIndex(2);
+    auto* color = palette.findChild<adqt::widgets::AdColorPicker*>(
+        QStringLiteral("screenshotAutoFilterColorPicker"));
+    require(color && !color->parentWidget()->isHidden() && strength->parentWidget()->isHidden() &&
+                category->isEnabled() && canvas.canvasStyleToolbarState().filterStyle.solidFill,
+            "Auto keeps region actions enabled with Solid fill");
     type->setCurrentValue(1);
     strength->setValue(37);
     require(canvas.canvasStyleToolbarState().filterStyle.type ==
@@ -19915,6 +23332,22 @@ void moveToolExposesCaptureCursorAndRecaptureOptions() {
     require(addRegion->toolTip() == QStringLiteral("Add screenshot region") &&
                 subtractRegion->toolTip() == QStringLiteral("Subtract screenshot region"),
             "region button labels");
+    const snow_shot::storage::ScreenshotShortcutSettings shortcuts;
+    const auto addShortcut = QStringLiteral("add_screenshot_region");
+    const auto subtractShortcut = QStringLiteral("subtract_screenshot_region");
+    require(shortcuts.setShortcuts(addShortcut, {QStringLiteral("F6")}) &&
+                shortcuts.setShortcuts(subtractShortcut, {QStringLiteral("F7")}) &&
+                addRegion->toolTip() == shortcutTooltip(QStringLiteral("Add screenshot region"),
+                                                        {QStringLiteral("F6")}) &&
+                subtractRegion->toolTip() ==
+                    shortcutTooltip(QStringLiteral("Subtract screenshot region"),
+                                    {QStringLiteral("F7")}),
+            "region button tooltips must reflect configured shortcuts immediately");
+    require(shortcuts.setShortcuts(addShortcut, {}) &&
+                shortcuts.setShortcuts(subtractShortcut, {}) &&
+                addRegion->toolTip() == QStringLiteral("Add screenshot region") &&
+                subtractRegion->toolTip() == QStringLiteral("Subtract screenshot region"),
+            "clearing shortcuts must restore the region button labels");
     int cursorChanges = 0;
     int recaptures = 0;
     int hideChanges = 0;
@@ -19928,7 +23361,7 @@ void moveToolExposesCaptureCursorAndRecaptureOptions() {
                          ++hideChanges;
                          selectionToolbarHidden = hidden;
                      });
-    const bool savedDefault = snow_shot::storage::ScreenshotSettings().showCursor();
+    const auto savedDefault = snow_shot::storage::ScreenshotSettings().cursorScenarios();
     palette.setCursorAvailable(false);
     cursor->click();
     require(!cursor->isEnabled() && cursorChanges == 0 &&
@@ -19937,7 +23370,7 @@ void moveToolExposesCaptureCursorAndRecaptureOptions() {
             "unavailable cursor data must disable its action with an explanation");
     palette.setCursorAvailable(true);
     cursor->click();
-    require(snow_shot::storage::ScreenshotSettings().showCursor() == savedDefault,
+    require(snow_shot::storage::ScreenshotSettings().cursorScenarios() == savedDefault,
             "session visibility actions must preserve the saved default");
     require(cursorChanges == 1 && palette.cursorVisible(),
             "Show Cursor clicks must update session state and emit one visibility command");
@@ -20045,7 +23478,7 @@ void moveToolExposesCaptureCursorAndRecaptureOptions() {
         (referenceRegionSize.width() - referenceRegionIconSize.width()) / 2.0;
     require(qAbs(moveSideInset - shapeSideInset * moveToShapeRatio) <= 0.5,
             "Move radio keeps the Shape button's proportional padding on both sides of its icon");
-    for (const qreal scale : {1.0, 0.75, 1.25, 1.5, 2.0, 1.0}) {
+    for (const qreal scale : {1.0, 0.75, 0.8, 0.9, 1.25, 1.5, 2.0, 1.0}) {
         requireMatchingButtonState();
         palette.setPhysicalScale(scale);
         scrollingPalette.setPhysicalScale(scale);
@@ -20226,7 +23659,7 @@ void regionSwitcherRetranslatesAndRenders() {
             require(hint && hint->text() ==
                                 QCoreApplication::translate("ScreenshotRegionTypeControl",
                                                             "%1 to switch region type")
-                                    .arg(snow_shot::shortcuts::formatShortcutListDisplayText(
+                                    .arg(snow_shot::presentation::formatShortcutListDisplayText(
                                         snow_shot::storage::ScreenshotShortcutSettings().shortcuts(
                                             QStringLiteral("next_selection_type")))),
                     "region hint must show the configured next shortcut in every language");
@@ -20253,7 +23686,7 @@ void regionSwitcherRetranslatesAndRenders() {
             originalHint->setText(
                 QCoreApplication::translate("ScreenshotRegionTypeControl",
                                             "%1 to switch region type")
-                    .arg(snow_shot::shortcuts::formatShortcutListDisplayText(
+                    .arg(snow_shot::presentation::formatShortcutListDisplayText(
                         snow_shot::storage::ScreenshotShortcutSettings().shortcuts(
                             QStringLiteral("next_selection_type")))));
             const QSize originalBase = original.QWidget::sizeHint();
@@ -20302,6 +23735,7 @@ void regionSwitcherRetranslatesAndRenders() {
 } // namespace
 
 void runScreenshotStyleBindingTests();
+void runSyncToolColorTests();
 void runScreenshotTextAlignmentTests();
 void runAngleStyleBindingTests();
 void runBracketStyleBindingTests();
@@ -20331,6 +23765,8 @@ void layoutCompactionToolbar() {
         palette.findChild<QWidget*>(QStringLiteral("screenshotSelectionBackgroundOpacityEditor")));
     require(opacity && !opacity->isEnabled() && opacity->valueText() == QStringLiteral("0%"),
             "opacity editor defaults to zero and waits for a selection");
+    require(!hasWheelAdjustmentCursor(editor) && !hasWheelAdjustmentCursor(opacity),
+            "disabled spacing and opacity editors must not advertise wheel adjustment");
     require(opacity->x() > editor->x() && separator->x() > opacity->x() &&
                 opacity->width() == editor->width(),
             "opacity editor must match spacing and appear immediately after it");
@@ -20357,15 +23793,21 @@ void layoutCompactionToolbar() {
                             QPointF(-1, -1), Qt::NoModifier);
     QCoreApplication::sendEvent(opacity, &opacityMove);
     require(opacityPreview, "opacity hover movement without Enter activates the effects preview");
+    const QPoint previousCursor = QCursor::pos();
+    const auto restoreCursor = qScopeGuard([&] { QCursor::setPos(previousCursor); });
+    QCursor::setPos(opacity->mapToGlobal(QPoint(-40, -40)));
     QEvent opacityLeave(QEvent::HoverLeave);
     QCoreApplication::sendEvent(opacity, &opacityLeave);
-    require(!opacityPreview, "hover leave dismisses the opacity effects preview");
+    waitForNumericPopup();
+    require(!opacityPreview, "leaving the trigger and popup dismisses the opacity effects preview");
     QCoreApplication::sendEvent(opacity, &opacityMove);
     opacity->setEnabled(false);
     require(!opacityPreview, "disabling the hovered opacity editor dismisses its preview");
+    require(!hasWheelAdjustmentCursor(opacity), "disabling opacity must remove its wheel cursor");
     QCoreApplication::sendEvent(opacity, &opacityMove);
     require(!opacityPreview, "a disabled opacity editor ignores hover movement");
     opacity->setEnabled(true);
+    require(hasWheelAdjustmentCursor(opacity), "enabling opacity must restore its wheel cursor");
     QEnterEvent opacityEnter(QPointF(5, 5), QPointF(5, 5),
                              QPointF(opacity->mapToGlobal(QPoint(5, 5))));
     QCoreApplication::sendEvent(opacity, &opacityEnter);
@@ -20539,7 +23981,49 @@ void layoutCompactionToolbar() {
 
 void runScreenshotQuickTextAnnotationToolbarTests();
 
-int main(int argc, char** argv) {
+void documentRecognitionToolbarContract() {
+    namespace layout = snow_shot::presentation::toolbar_layout;
+    using Kind = snow_shot::storage::ScreenshotToolbarLayoutKind;
+    const auto defaults = layout::defaultPositions(Kind::ActionTools);
+    const auto group =
+        layout::stackPresentation(defaults.first(), [](const QString&) { return true; });
+    require(group.popoverItemIds.mid(0, 3) == QStringList{QStringLiteral("table-recognition"),
+                                                          QStringLiteral("document-recognition"),
+                                                          QStringLiteral("barcode-recognition")},
+            "document default order");
+    auto legacy = snow_shot::storage::ScreenshotToolbarLayout{defaults, {}};
+    legacy.positions[0].removeAll(QStringLiteral("document-recognition"));
+    const auto migrated = layout::normalizedLayout(legacy, Kind::ActionTools);
+    require(migrated.positions == defaults, "previous default migrates without other changes");
+    ScreenshotToolPalette::Options options;
+    options.showTableTool = true;
+    options.showQrTool = true;
+    ScreenshotToolPalette palette(options);
+    palette.setRecognitionProgress({.documentAvailable = true});
+    palette.setActiveTool(ScreenshotToolPalette::Tool::Document);
+    palette.show();
+    QApplication::processEvents();
+    const auto* select = palette.findChild<adqt::widgets::AdSelect*>(
+        QStringLiteral("screenshotRecognitionModelSelect"));
+    const auto* original = palette.findChild<adqt::widgets::AdButton*>(
+        QStringLiteral("screenshotShowOriginalImageButton"));
+    const auto* open = palette.findChild<adqt::widgets::AdButton*>(
+        QStringLiteral("screenshotOpenDocumentFileButton"));
+    require(select && original && open, "document subtoolbar materialized");
+    require(select->options().size() == 1 &&
+                select->options()[0].label == QStringLiteral("Document Recognition Model") &&
+                select->options()[0].group == QStringLiteral("Dedicated Models") &&
+                select->currentValue().toString() == screenshotDedicatedRecognitionModelId(),
+            "one selected dedicated model");
+    require(original->geometry().left() < select->geometry().left() &&
+                select->geometry().left() < open->geometry().left(),
+            "document subtoolbar order");
+    auto* tableOpen = palette.findChild<adqt::widgets::AdButton*>(
+        QStringLiteral("screenshotOpenSpreadsheetFileButton"));
+    require(!tableOpen || tableOpen->isHidden(), "spreadsheet action hidden in document mode");
+}
+
+int main(int argc, char** argv) try {
     QApplication application(argc, argv);
     QTemporaryDir storageDirectory;
     require(storageDirectory.isValid(), "failed to create toolbar test storage directory");
@@ -20588,11 +24072,20 @@ int main(int argc, char** argv) {
         runScreenshotQuickTextAnnotationToolbarTests();
         return 0;
     }
+    if (application.arguments().contains(QStringLiteral("--annotation-option-cycle-only"))) {
+        annotationShortcutCyclesPrimaryOptions();
+        return 0;
+    }
     if (application.arguments().contains(QStringLiteral("--custom-color-presets-only"))) {
         customColorPresetSettingsPersistAndValidate(
             {executableDirectory, storageDirectory.path(), 60000});
         customColorPresetsRefreshCurrentAndLazyDrawingEditors();
+        customHighlightPresetsRefreshCurrentAndReusedEditors();
         colorPresetEditorsPreserveCommandsAcrossRebinding();
+        return 0;
+    }
+    if (application.arguments().contains(QStringLiteral("--sync-tool-colors-only"))) {
+        runSyncToolColorTests();
         return 0;
     }
     if (application.arguments().contains(QStringLiteral("--pressure-brush-only"))) {
@@ -20605,11 +24098,25 @@ int main(int argc, char** argv) {
         eraserResetRemainsAvailableWithoutSelection();
         eraserStyleToolbarHeightMatchesOtherTools();
         eraserToolsExposeRememberedModesAndIndependentWidth();
-        recordingEraserActivationReturnsToSelect();
+        smartEraserKeepsMosaicIndependent();
+        smartEraserIconAndLabelFollowTheToolbar();
+        recordingEraserActivationReturnsToExportSettings();
         return 0;
     }
     if (application.arguments().contains(QStringLiteral("--watermark-persistence-only"))) {
         runWatermarkPersistenceTests();
+        return 0;
+    }
+    if (application.arguments().contains(QStringLiteral("--numeric-hover-sliders-only"))) {
+        numericSlidersCoverToolbarControls();
+        numericPopoverMatchesToolbarColorPickerHover();
+        fontSlidersShowOversizedValuesAtMaximum();
+        numericSettingsSlidersPreviewAndCommit();
+        selectionBackgroundBlurSliderPreviewsAndCommits();
+        numericSliderAppliesMixedStyleOnce();
+        numericSliderPreservesAnActiveTextDraft();
+        numericSliderPreviewsWatermarkWithoutSaving();
+        angleNumericSliderOwnsItsWheelInput();
         return 0;
     }
     if (application.arguments().contains(QStringLiteral("--style-commit-only"))) {
@@ -20676,6 +24183,8 @@ int main(int argc, char** argv) {
         return 0;
     }
     if (application.arguments().contains(QStringLiteral("--auto-filter-only"))) {
+        modeSwitchesKeepStyleEditorsInPlace();
+        filterWidthTracksCreationDefaultsInEveryMode();
         configurationDrivenStyleEditorsShareStructuralContracts();
         filterEditorsRestoreValuesAfterToolSwitch();
         autoFilterLegacyStrengthMigration();
@@ -20714,17 +24223,20 @@ int main(int argc, char** argv) {
         canvasToolBindingsRespectCapabilitiesAndLifetime();
         screenshotShortcutsShareButtonCommandsAndAvailability();
         clickingActiveToolbarToolReturnsToSelect();
+        repeatedToolsReturnToTheirToolbarDefault();
         repeatingDrawingShortcutsReturnsToSelect();
-        repeatingActionShortcutsReturnsToSelect();
+        repeatingActionShortcutsReturnsToDefault();
         groupedToolShortcutsToggleOnlyTheRequestedTool();
         return 0;
     }
     if (application.arguments().contains(QStringLiteral("--popup-recovery-only"))) {
         tableBusyStatePreservesSiblingGroupPopovers();
         tableBusyStatePreservesSiblingGroupPopovers(true);
+        endingCaptureDiscardsAnActiveNumericPopupPreview();
         return 0;
     }
     if (application.arguments().contains(QStringLiteral("--popover-lifecycle-only"))) {
+        mainToolbarGroupPopoversFollowToolbarSize();
         toolbarGroupCommandsCanReplaceTheirOwningPopover();
         mainToolbarGroupPopoversRecreateTheirOptions();
         QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
@@ -20763,10 +24275,19 @@ int main(int argc, char** argv) {
         selectionAlignmentActionsFollowSelectionUnitCount();
         return 0;
     }
+    if (application.arguments().contains(QStringLiteral("--recording-format-width-only"))) {
+        recordingExportFormatFitsTranslatedTextAtEachScale();
+        return 0;
+    }
     if (application.arguments().contains(QStringLiteral("--recording-controls-only"))) {
+        recordingExportFormatFitsTranslatedTextAtEachScale();
+        recordingExportOptionsKeepTheirSizeWhenToolbarShrinks();
+        recordingExportOptionsCloseAfterPointerEditing();
         recordingSessionStatusMakesInvalidCombinationsUnrepresentable();
         recordingCursorOptionsAreIndependentAndLazy();
         recordingKeyboardOptionsAreIndependentAndLazy();
+        recordingFollowMouseOptionsAreIndependentAndLazy();
+        recordingWebcamShapeOptionsBindState();
         recordingPostProcessingOptionsBindState();
         recordingEffectSettingsModal();
         recordingControlsRemainLaidOutAcrossStateChanges();
@@ -20831,6 +24352,8 @@ int main(int argc, char** argv) {
         return 0;
     }
     if (application.arguments().contains(QStringLiteral("--color-control-styles-only"))) {
+        outlineTriggersPreviewToolColors();
+        textOutlinePreviewTracksSelection();
         colorPresetEditorsPreserveCommandsAcrossRebinding();
         drawingColorsPreserveAlphaAcrossEditsAndToolSwitches();
         translucentColorSwatchesShowCheckerboardUnderlay();
@@ -20914,6 +24437,10 @@ int main(int argc, char** argv) {
         recognitionModelSelectorGroupsOptionsAndRetainsIndependentSelections();
         return 0;
     }
+    if (application.arguments().contains(QStringLiteral("--document-only"))) {
+        documentRecognitionToolbarContract();
+        return 0;
+    }
     if (application.arguments().contains(QStringLiteral("--recognition-model-only"))) {
         recognitionModelSelectorGroupsOptionsAndRetainsIndependentSelections();
         recognitionModelSelectorPreservesPopupStateAndScalesAndRetranslates();
@@ -20949,6 +24476,7 @@ int main(int argc, char** argv) {
     }
     if (application.arguments().contains(QStringLiteral("--spotlight-shape-only"))) {
         screenshotProductStyleProfileIsComplete();
+        shapeCornerRadiusWheelUsesTheReceiverPosition();
         spotlightCornerRadiusEditorReusesShapeBehavior();
         spotlightShapeSelectorMatchesShapeAndRebindsEdits();
         spotlightShapePreferencesRoundTripAndAcceptLegacySettings();
@@ -20958,6 +24486,13 @@ int main(int argc, char** argv) {
     }
     if (application.arguments().contains(QStringLiteral("--watermark-template-only"))) {
         watermarkTemplateLibraryAndEditorApplySnapshotsDeterministically();
+        return 0;
+    }
+    if (application.arguments().contains(QStringLiteral("--watermark-editing-only"))) {
+        watermarkTextPopoverCommitsOneUndoStepPerSession();
+        watermarkToolExposesSharedStyleControls();
+        watermarkControlsFollowCommittedStateAndUndo();
+        watermarkEditsCommitCompleteConfigsAndClampWheel();
         return 0;
     }
     if (application.arguments().contains(QStringLiteral("--draw-template-only"))) {
@@ -20982,8 +24517,8 @@ int main(int argc, char** argv) {
         return 0;
     }
     if (application.arguments().contains(QStringLiteral("--first-group-button-only"))) {
-        toolbarGroupsKeepFirstButtonWhenEnabled();
-        actionGroupsKeepFirstButtonWhenEnabled();
+        drawingGroupButtonsFollowActiveToolWhenEnabled();
+        actionGroupButtonsFollowActiveToolWhenEnabled();
         commandGroupsKeepFirstButtonWhenEnabled();
         return 0;
     }
@@ -21023,18 +24558,23 @@ int main(int argc, char** argv) {
         return 0;
     }
     if (application.arguments().contains(QStringLiteral("--scrolling-only"))) {
-        scrollingSettingsUseCenteredFormAndPersistOnAccept();
+        scrollingCaptureInterfaceCheckboxFollowsToolbarLayout();
         scrollingSelectionButtonsDragAndLockAxis();
         scrollingIntervalContentsScaleProportionally();
+        scrollingIntervalReversesAutoScroll();
         scrollingScreenshotExposesAxisRecognitionModes();
         scrollingScreenshotKeepsDrawingToolsAvailable();
         return 0;
     }
     colorPresetEditorsPreserveCommandsAcrossRebinding();
     recordingSessionStatusMakesInvalidCombinationsUnrepresentable();
+    recordingExportOptionsKeepTheirSizeWhenToolbarShrinks();
     recordingPostProcessingOptionsBindState();
     recordingControlsRemainLaidOutAcrossStateChanges();
     translucentColorSwatchesShowCheckerboardUnderlay();
+    outlineTriggersPreviewToolColors();
+    textOutlinePreviewTracksSelection();
+    recordingExportFormatFitsTranslatedTextAtEachScale();
     recordingExportSettingsAndDrawingAvailabilityFollowSessionState();
     dynamicToolbarLabelsUseEveryTranslationCatalog();
     numericStrokeWidthPreviewUsesLineWithinPreviewBounds();
@@ -21057,7 +24597,8 @@ int main(int argc, char** argv) {
     scrollingScreenshotKeepsDrawingToolsAvailable();
     recognitionToolsKeepDrawingToolsAvailable();
     scrollingSelectionButtonsDragAndLockAxis();
-    scrollingSettingsUseCenteredFormAndPersistOnAccept();
+    scrollingCaptureInterfaceCheckboxFollowsToolbarLayout();
+    scrollingIntervalReversesAutoScroll();
     scrollingScreenshotExposesAxisRecognitionModes();
     screenshotResultActionColorsSurviveLayoutRefreshes();
     screenshotResultActionsFollowCustomLayout();
@@ -21067,8 +24608,8 @@ int main(int argc, char** argv) {
     groupedDrawingOptionsShowShortcutTooltips();
     groupedActionOptionsShowShortcutTooltips();
     screenshotActionTooltipsFollowStorageChangesWithoutRetranslation();
-    toolbarGroupsKeepFirstButtonWhenEnabled();
-    actionGroupsKeepFirstButtonWhenEnabled();
+    drawingGroupButtonsFollowActiveToolWhenEnabled();
+    actionGroupButtonsFollowActiveToolWhenEnabled();
     commandGroupsKeepFirstButtonWhenEnabled();
     configurableToolbarLayoutSupportsArbitraryPopoverGroups();
     selectToolAndBothSeparatorsFollowCustomLayout();
@@ -21077,9 +24618,10 @@ int main(int argc, char** argv) {
     ocrControlReflectsLoadingState();
     ocrToolReplacesSelectionActionToolbarContents();
     clickingActiveToolbarToolReturnsToSelect();
+    repeatedToolsReturnToTheirToolbarDefault();
     screenshotShortcutsShareButtonCommandsAndAvailability();
     repeatingDrawingShortcutsReturnsToSelect();
-    repeatingActionShortcutsReturnsToSelect();
+    repeatingActionShortcutsReturnsToDefault();
     groupedToolShortcutsToggleOnlyTheRequestedTool();
     tableToolExposesStructureActionsAndOwnHistoryState();
     toolbarGroupCommandsCanReplaceTheirOwningPopover();
@@ -21103,10 +24645,13 @@ int main(int argc, char** argv) {
     highlightVariantsUseConfiguredPopoverGroup();
     drawingToolbarGroupsUseToolbarPopoverMetrics();
     spotlightControlsMatchMaskConfigurationBehavior();
-    highlightStyleToolbarWidthTracksActiveMode();
+    modeSwitchesKeepStyleEditorsInPlace();
     eraserStyleToolbarHeightMatchesOtherTools();
     eraserToolsExposeRememberedModesAndIndependentWidth();
-    recordingEraserActivationReturnsToSelect();
+    smartEraserKeepsMosaicIndependent();
+    smartEraserIconAndLabelFollowTheToolbar();
+    recordingEraserActivationReturnsToExportSettings();
+    filterWidthTracksCreationDefaultsInEveryMode();
     filterEditorsRestoreValuesAfterToolSwitch();
     filterTypeSelectKeepsSmartEraseAcrossFilterModeSwitches();
     filterToolExposesTypeAndIntensityControls();
@@ -21119,6 +24664,7 @@ int main(int argc, char** argv) {
     watermarkAndTextToolsUseStandardSpacing();
     watermarkControlsFollowCommittedStateAndUndo();
     watermarkEditsCommitCompleteConfigsAndClampWheel();
+    watermarkTextPopoverCommitsOneUndoStepPerSession();
     watermarkTemplateLibraryAndEditorApplySnapshotsDeterministically();
     watermarkControlsFollowPhysicalScale();
     drawTemplateSelectSavesFiltersInsertsAndDeletes();
@@ -21130,6 +24676,7 @@ int main(int argc, char** argv) {
     shapeSelectorIsTheLeftmostStyleGroup();
     spotlightShapeSelectorMatchesShapeAndRebindsEdits();
     spotlightShapePreferencesRoundTripAndAcceptLegacySettings();
+    shapeCornerRadiusWheelUsesTheReceiverPosition();
     spotlightCornerRadiusEditorReusesShapeBehavior();
     shapeSelectorIsExclusiveToTheShapeTool();
     arrowStyleUsesScreenshotCreationColorOverride();
@@ -21179,7 +24726,7 @@ int main(int argc, char** argv) {
     textStylePopupLifecyclesAreBalanced();
     arrowheadOptionsRetranslateInPlace();
     arrowAndLineUseConfiguredPopoverGroup();
-    tableQrEntrySelectionPersistsAcrossPaletteInstances();
+    explicitRecognitionLayoutPreservesTheSavedChoice();
     drawingColorsPreserveAlphaAcrossEditsAndToolSwitches();
     canvasToolStylesPersistIndependentlyWithoutGlobalStyles();
     sequenceNumberStrokeRenderingControlsRespectBadgeTypes();
@@ -21191,4 +24738,7 @@ int main(int argc, char** argv) {
     styledDrawTemplatesPersistNormalizeAndRemainInsertable();
     arrowShaftEditorPersistsAcrossReopening();
     return 0;
+} catch (const std::exception& error) {
+    std::cerr << error.what() << '\n';
+    return EXIT_FAILURE;
 }

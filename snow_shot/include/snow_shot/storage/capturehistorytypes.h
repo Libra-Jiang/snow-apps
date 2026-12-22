@@ -1,12 +1,14 @@
 #ifndef SNOW_SHOT_STORAGE_CAPTUREHISTORYTYPES_H
 #define SNOW_SHOT_STORAGE_CAPTUREHISTORYTYPES_H
 
+#include "snow_shot/storage/capturehistorymode.h"
 #include "snow_shot/storage/storageresult.h"
 #include "snow_shot/image/screenshotlayoutcompaction.h"
 #include "snow_shot/storage/preparedpngimage.h"
 
 #include <QByteArray>
 #include "snow_shot/image/screenshotselectionbordertype.h"
+#include "snow_shot/image/screenshotselectioneffect.h"
 
 #include <QColor>
 #include <QDateTime>
@@ -20,13 +22,14 @@
 #include <optional>
 
 namespace snow_shot::storage {
-enum class CaptureHistoryContentKind { ScreenshotSession, Image };
+enum class CaptureHistoryContentKind { ScreenshotSession, Image, ResultOnly };
 enum class CaptureHistorySource {
     CopiedToClipboard,
     SavedToFile,
     PinnedToScreen,
     CurrentMonitor,
     FocusedWindow,
+    OpenedInImageEditing,
 };
 
 struct PersistedSelection {
@@ -42,6 +45,13 @@ struct PersistedSelection {
     ScreenshotSelectionBorderType borderType = ScreenshotSelectionBorderType::Shadow;
     int borderWidth = 0;
     QColor borderColor = QColor(Qt::white);
+    int backgroundBlurPercent = 0;
+    QPoint shadowOffset = {};
+    QPoint borderOffset = {};
+
+    [[nodiscard]] QPoint effectOffset() const {
+        return borderType == ScreenshotSelectionBorderType::Border ? borderOffset : shadowOffset;
+    }
 
     [[nodiscard]] int effectWidth() const {
         return borderType == ScreenshotSelectionBorderType::Border ? borderWidth : shadowWidth;
@@ -50,16 +60,7 @@ struct PersistedSelection {
         return borderType == ScreenshotSelectionBorderType::Border ? borderColor : shadowColor;
     }
 
-    friend bool operator==(const PersistedSelection& first, const PersistedSelection& second) {
-        return first.rectangle == second.rectangle && first.cornerRadius == second.cornerRadius &&
-               first.shadowWidth == second.shadowWidth && first.shadowColor == second.shadowColor &&
-               first.lockAspectRatio == second.lockAspectRatio &&
-               first.lockDragAspectRatio == second.lockDragAspectRatio &&
-               first.region == second.region && first.layoutCompaction == second.layoutCompaction &&
-               first.backgroundOpacityPercent == second.backgroundOpacityPercent &&
-               first.borderType == second.borderType && first.borderWidth == second.borderWidth &&
-               first.borderColor == second.borderColor;
-    }
+    bool operator==(const PersistedSelection&) const = default;
 };
 
 struct CaptureHistoryDisplayDraft {
@@ -223,7 +224,7 @@ struct CaptureHistoryPayload {
     QVector<QImage> cursorPatches;
 };
 
-struct CaptureHistoryPolicy {
+struct HistoryRetentionLimits {
     static constexpr int MinimumRetentionDays = 1;
     static constexpr int MaximumRetentionDays = 365;
     static constexpr int MinimumEntries = 1;
@@ -231,7 +232,6 @@ struct CaptureHistoryPolicy {
     static constexpr int MinimumDiskMiB = 128;
     static constexpr int MaximumDiskMiB = 10240;
 
-    bool enabled = true;
     int retentionDays = 7;
     int maxEntries = 100;
     int maxDiskMiB = 1024;
@@ -243,11 +243,12 @@ struct CaptureHistoryPolicy {
                maxDiskMiB >= MinimumDiskMiB && maxDiskMiB <= MaximumDiskMiB;
     }
 
-    friend bool operator==(const CaptureHistoryPolicy& first, const CaptureHistoryPolicy& second) {
-        return first.enabled == second.enabled && first.retentionDays == second.retentionDays &&
-               first.maxEntries == second.maxEntries && first.maxDiskMiB == second.maxDiskMiB &&
-               first.keepPermanently == second.keepPermanently;
-    }
+    friend bool operator==(const HistoryRetentionLimits&, const HistoryRetentionLimits&) = default;
+};
+
+struct CaptureHistoryPolicy : HistoryRetentionLimits {
+    CaptureHistoryMode mode = CaptureHistoryMode::Full;
+    friend bool operator==(const CaptureHistoryPolicy&, const CaptureHistoryPolicy&) = default;
 };
 
 struct CaptureHistoryUsage {

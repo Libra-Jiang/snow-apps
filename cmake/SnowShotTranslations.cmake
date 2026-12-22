@@ -10,7 +10,7 @@ file(GLOB_RECURSE TS_FILES CONFIGURE_DEPENDS "${_snow_shot_catalog_dir}/*.ts")
 list(SORT TS_FILES)
 set(_snow_shot_merged_ts)
 set(_snow_shot_update_ts)
-foreach(_locale IN ITEMS en_US zh_CN zh_TW)
+foreach(_locale IN ITEMS en_US zh_CN zh_TW ru)
     list(APPEND _snow_shot_merged_ts "${_snow_shot_merged_dir}/snow_shot_${_locale}.ts")
     list(APPEND _snow_shot_update_ts "${_snow_shot_update_dir}/snow_shot_${_locale}.ts")
 endforeach()
@@ -37,12 +37,13 @@ if(SNOW_APPS_BUILD_SNOW_SHOT_MINI)
     set(_snow_shot_mini_merged_dir "${CMAKE_CURRENT_BINARY_DIR}/i18n/mini-merged")
     set(_snow_shot_mini_qm_dir "${CMAKE_CURRENT_BINARY_DIR}/i18n/mini")
     set(_snow_shot_mini_merged_ts)
-    foreach(_locale IN ITEMS en_US zh_CN zh_TW)
+    foreach(_locale IN ITEMS en_US zh_CN zh_TW ru)
         list(APPEND _snow_shot_mini_merged_ts
             "${_snow_shot_mini_merged_dir}/snow_shot_${_locale}.ts")
     endforeach()
     set(_snow_shot_mini_catalog_arguments --exclude-module translation)
-    foreach(_context IN ITEMS SnowShotApiClient CustomAiModelsSettingsWidget
+    foreach(_context IN ITEMS AccountPageWidget AccountSessionService
+            snow_shot::app::AccountSessionService SnowShotApiClient CustomAiModelsSettingsWidget
             TextTranslationSettingsWidget ScreenshotQrController
             ScreenshotImageConversionController ScreenshotImageConversionView
             ScreenshotTableEditor ScreenshotRecognitionFileExport)
@@ -95,6 +96,7 @@ function(snow_shot_add_translations target)
     )
     qt_add_lupdate(
         SOURCE_TARGETS
+            snow_draw_qt
             snow_shot_canvas_status_readout
             snow_shot_login_item
             snow_shot_administrator
@@ -121,10 +123,12 @@ function(snow_shot_add_translations target)
             snow_shot_updates
         # Include companion-preview sources defined after this translation target.
         # Preserve macOS-only messages when extracting on Windows as well.
-        SOURCES "${CMAKE_CURRENT_SOURCE_DIR}/include/snow_shot/presentation/screenshotoriginalimagepreviewwindow.h"
+        SOURCES "${CMAKE_CURRENT_SOURCE_DIR}/include/snow_shot/presentation/recordinginputs.h"
+                "${CMAKE_CURRENT_SOURCE_DIR}/include/snow_shot/presentation/screenshotoriginalimagepreviewwindow.h"
                 "${CMAKE_CURRENT_SOURCE_DIR}/src/presentation/ocr/screenshotoriginalimagepreviewwindow.cpp"
                 "${CMAKE_CURRENT_SOURCE_DIR}/src/platform/macos/loginitembackend.mm"
                 "${CMAKE_CURRENT_SOURCE_DIR}/src/update/macosupdateservice.cpp"
+                "${CMAKE_CURRENT_SOURCE_DIR}/src/update/sparkleupdatedriver.mm"
                 "${CMAKE_CURRENT_SOURCE_DIR}/src/update/updateservice.cpp"
                 "${CMAKE_CURRENT_SOURCE_DIR}/src/platform/windows/nativeprint.cpp"
                 "${CMAKE_CURRENT_SOURCE_DIR}/src/platform/macos/nativeprint.mm"

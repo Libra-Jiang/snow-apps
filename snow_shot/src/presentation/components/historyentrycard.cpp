@@ -6,10 +6,10 @@
 #include "widgets/button.h"
 #include "widgets/checkbox.h"
 #include "widgets/detail/button_rendering.h"
-
 #include <QBoxLayout>
 #include <QEvent>
 #include <QLabel>
+#include <QMouseEvent>
 #include <QPainter>
 
 #include <algorithm>
@@ -21,8 +21,9 @@ constexpr int kHorizontalPadding = 18;
 constexpr int kVerticalPadding = 16;
 } // namespace
 
-HistoryEntryCard::HistoryEntryCard(QWidget* parent) : QFrame(parent) {
+HistoryEntryCard::HistoryEntryCard(QWidget* parent) : HistoryEntryDragFrame(parent) {
     setFrameShape(QFrame::NoFrame);
+    setCursor(Qt::PointingHandCursor);
     setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Minimum);
     m_layout = new QBoxLayout(QBoxLayout::LeftToRight, this);
     m_layout->setContentsMargins(kHorizontalPadding, kVerticalPadding, kHorizontalPadding,
@@ -30,7 +31,8 @@ HistoryEntryCard::HistoryEntryCard(QWidget* parent) : QFrame(parent) {
     m_layout->setSpacing(18);
 
     m_details = new QWidget(this);
-    m_details->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
+    // Keep the preview column aligned across pages with different action labels.
+    m_details->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
     auto* detailsLayout = new QVBoxLayout(m_details);
     detailsLayout->setContentsMargins(0, 0, 0, 0);
     detailsLayout->setSpacing(9);
@@ -47,6 +49,8 @@ HistoryEntryCard::HistoryEntryCard(QWidget* parent) : QFrame(parent) {
     detailsLayout->addWidget(m_summaryLabel);
     m_metadataLabel = new QLabel(m_details);
     detailsLayout->addWidget(m_metadataLabel);
+    for (auto* label : {m_sourceLabel, m_summaryLabel, m_metadataLabel})
+        label->setAttribute(Qt::WA_TransparentForMouseEvents);
     detailsLayout->addStretch(1);
 
     m_actions = new QHBoxLayout;
@@ -95,6 +99,16 @@ void HistoryEntryCard::setPreviewWidget(QWidget* preview) {
     updateResponsiveLayout();
 }
 
+void HistoryEntryCard::mousePressEvent(QMouseEvent* event) {
+    QWidget* hit = childAt(event->position().toPoint());
+    if (event->button() == Qt::LeftButton && (!hit || hit == m_details)) {
+        beginImageDrag(*event, [this] { m_selectionCheckbox->click(); });
+        event->accept();
+        return;
+    }
+    QFrame::mousePressEvent(event);
+}
+
 void HistoryEntryCard::applyTheme(const styles::ThemeColorScheme& scheme) {
     m_scheme = scheme;
     QPalette primary = m_selectionCheckbox->palette();
@@ -128,10 +142,13 @@ void HistoryEntryCard::updateBackgroundStyle() {
 }
 
 bool HistoryEntryCard::eventFilter(QObject* watched, QEvent* event) {
+    // Let the details widget propagate the release to the card before resolving the click.
+    if (watched == m_details && event->type() == QEvent::MouseButtonRelease)
+        return false;
     if (watched == parentWidget() && event->type() == QEvent::Resize) {
         updateResponsiveLayout();
     }
-    return QFrame::eventFilter(watched, event);
+    return HistoryEntryDragFrame::eventFilter(watched, event);
 }
 
 void HistoryEntryCard::resizeEvent(QResizeEvent* event) {
@@ -153,23 +170,19 @@ void HistoryEntryCard::updateResponsiveLayout() {
 
 void HistoryEntryCard::paintEvent(QPaintEvent* event) {
     Q_UNUSED(event)
-    const qreal borderWidth = std::max<qreal>(1.0, m_scheme.metricAlias.lineWidth);
-    const QRectF shapeRect =
-        adqt::widgets::detail::joinedButtonBorderRect(rect(), borderWidth, false, false);
-    if (shapeRect.isEmpty()) {
-        return;
-    }
-    const qreal radius = m_scheme.metricAlias.borderRadius;
-    const QPainterPath shapePath =
-        adqt::widgets::detail::roundedButtonPath(shapeRect, radius, radius, radius, radius);
     QPainter painter(this);
     painter.setRenderHint(QPainter::Antialiasing, true);
-    painter.fillPath(shapePath,
+    const auto border = adqt::widgets::detail::roundedWidgetBorder(
+        rect(), std::max<qreal>(1.0, m_scheme.metricAlias.lineWidth),
+        m_scheme.metricAlias.borderRadius, painter.deviceTransform());
+    if (border.path.isEmpty())
+        return;
+    painter.fillPath(border.path,
                      styles::mainWindowBackgroundColor(this, m_scheme.map.colorBgContainer));
     painter.setPen(adqt::widgets::detail::makeButtonBorderPen(m_scheme.map.colorBorderSecondary,
-                                                              borderWidth, Qt::SolidLine));
+                                                              border.width, Qt::SolidLine));
     painter.setBrush(Qt::NoBrush);
-    painter.drawPath(shapePath);
+    painter.drawPath(border.path);
 }
 
 } // namespace snow_shot::presentation::components

@@ -2,7 +2,6 @@
 #define SNOW_SHOT_PRESENTATION_SCREENSHOTSELECTIONSETTINGSSTORE_H
 
 #include "snow_shot/presentation/screenshotselectionparams.h"
-#include "snow_shot/presentation/screenshotintelligentselectionmodel.h"
 #include "snow_shot/presentation/screenshotselectionaspectratio.h"
 
 #include <QVector>
@@ -16,6 +15,8 @@ class ScreenshotSelectionSettingsStore final {
     [[nodiscard]] int cornerRadius() const;
     [[nodiscard]] int shadowWidth() const;
     [[nodiscard]] QColor shadowColor() const;
+    [[nodiscard]] QPoint shadowOffset() const;
+    [[nodiscard]] QPoint borderOffset() const;
     [[nodiscard]] ScreenshotSelectionBorderType borderType() const;
     [[nodiscard]] int borderWidth() const;
     [[nodiscard]] QColor borderColor() const;
@@ -27,9 +28,6 @@ class ScreenshotSelectionSettingsStore final {
     void setAspectRatioPreference(ScreenshotSelectionAspectRatioPreset preset, bool locked);
     void setAspectRatioLocked(bool locked);
 
-    [[nodiscard]] ScreenshotIntelligentSelectionTarget selectionTarget() const;
-    void setSelectionTarget(ScreenshotIntelligentSelectionTarget target);
-
     [[nodiscard]] QVector<ScreenshotSelectionPreset> presets() const;
     void setPresets(const QVector<ScreenshotSelectionPreset>& presets);
 
@@ -38,6 +36,8 @@ class ScreenshotSelectionSettingsStore final {
 
     [[nodiscard]] int backgroundOpacityPercent() const;
     void setBackgroundOpacityPercent(int percent);
+    [[nodiscard]] int backgroundBlurPercent() const;
+    void setBackgroundBlurPercent(int percent);
 
     void clear();
 };

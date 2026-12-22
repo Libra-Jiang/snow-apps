@@ -1,13 +1,14 @@
 #include "snow_shot/presentation/screenshotcursorimagesource.h"
 #include "snow_shot/presentation/screenshotoverlaycanvaspresenter.h"
 
+#include "snow_shot/platform/screenshotnative.h"
 #include "snow_shot/presentation/screenshotcanvastoolstyles.h"
 #include "snow_shot/presentation/screenshotcanvasrenderer.h"
-#include "snow_draw_engine_qt/snow_canvas_widget.h"
+#include "snow_draw_qt/snow_canvas_widget.h"
 #include "snow_shot/presentation/screenshotdisplaysession.h"
 #include "snow_shot/presentation/screenshotgeometry.h"
 #include "snow_shot/presentation/screenshotoverlaywindow.h"
-#include "snow_draw_engine_qt/snow_canvas_cursor.h"
+#include "snow_draw_qt/snow_canvas_cursor.h"
 #include "snow_shot/presentation/components/icons/snowshoticons.h"
 #include "icon_renderer.h"
 
@@ -37,8 +38,13 @@ void ScreenshotOverlayCanvasPresenter::clearOverlayCanvas(ScreenshotOverlayWindo
     }
 
     overlay->resetScreenshotRendering();
+    if (m_selectionGridGuideOwner == overlay) {
+        m_selectionGridGuideOwner.clear();
+    }
     overlay->canvas()->cancelActiveTextEditing();
-    overlay->canvas()->clearRenderState();
+    // Leaving scrolling mode can restore the previous interaction and background flags.
+    overlay->canvas()->setInteractionEnabled(false);
+    overlay->setCanvasClearBackgroundEnabled(false);
     overlay->canvas()->clearCursorForLayer(SnowCanvasCursorLayer::Host);
 }
 
@@ -234,9 +240,18 @@ void showCapturedImageOverlayNow(ScreenshotOverlayWindow& overlay, bool framePac
     if (!showOverlayWindow(overlay, framePaced, generation)) {
         return;
     }
+    const QPointer<ScreenshotOverlayWindow> currentOverlay(&overlay);
     raiseOverlayWindow(overlay);
+#ifdef Q_OS_MACOS
+    // The initial image and selection have been painted. Submit the Cocoa
+    // transaction now so WindowServer can present the overlay this turn.
+    if (!framePaced && currentOverlay && currentOverlay->isPresentationCurrent(generation) &&
+        currentOverlay->isVisible()) {
+        snow_shot::platform::flushScreenshotPresentationTransactions(*currentOverlay);
+    }
+#endif
     // Cursor ownership follows the live pointer, independently of keyboard ownership.
-    commitInitialSelectionCursorOn(&overlay, generation);
+    commitInitialSelectionCursorOn(currentOverlay.data(), generation);
 }
 
 void showCapturedImageOverlayDeferred(ScreenshotOverlayWindow* overlay, bool framePaced,
@@ -341,6 +356,9 @@ void updateOverlayStateForDisplaySession(const ScreenshotDisplaySession& display
     const bool hasSelection = selection.isValid() && !selection.isEmpty();
     const ScreenshotHalfOpenRect selectionRect =
         hasSelection ? ScreenshotHalfOpenRect::fromRectF(selection) : ScreenshotHalfOpenRect();
+    const auto visibleRect = selectionState.showsEffectsPreview()
+                                 ? ScreenshotHalfOpenRect::fromRectF(selectionState.previewBounds())
+                                 : selectionRect;
     const auto renderSpec =
         screenshotSelectionRenderSpec(displaySession, selectionRect.toAlignedQRect());
     const qreal pixelScale = renderSpec.isValid() ? renderSpec.scale : 1.0;
@@ -351,21 +369,31 @@ void updateOverlayStateForDisplaySession(const ScreenshotDisplaySession& display
             return;
         }
         static_cast<void>(canvas->setDistanceCreationPixelScale(QSizeF(pixelScale, pixelScale)));
-        const ScreenshotHalfOpenRect displayRect =
-            ScreenshotHalfOpenRect::fromRectF(ScreenshotGeometryMapper::displayCanvasRect(display));
-        const bool selectionIntersectsDisplay =
-            hasSelection && selectionRect.intersects(displayRect);
-        overlay->setScreenshotMaskVisible(true);
-        if (selectionIntersectsDisplay) {
+        const QRectF displayRect = ScreenshotGeometryMapper::displayCanvasRect(display);
+        overlay->setScreenshotMaskVisible(!displaySession.minimalMode);
+        if (hasSelection &&
+            visibleRect.intersects(ScreenshotHalfOpenRect::fromRectF(displayRect))) {
             overlay->setScreenshotSelectionState(selectionState);
-        } else {
-            ScreenshotSelectionVisualState draftOnly;
-            draftOnly.draftPath = selectionState.draftPath;
-            draftOnly.draftVertices = selectionState.draftVertices;
-            draftOnly.subtracting = selectionState.subtracting;
-            draftOnly.dangerColor = selectionState.dangerColor;
-            overlay->setScreenshotSelectionState(draftOnly);
+            return;
         }
+        if (hasSelection && selectionState.isCaptureViewport() && selectionState.borderVisible) {
+            // The outer border can reach another display without extending the center guides.
+            const qreal margin = ScreenshotSelectionVisualState::captureBorderWidth /
+                                 ScreenshotGeometryMapper::canvasToLogicalScale(display);
+            if (displayRect.adjusted(-margin, -margin, margin, margin).intersects(selection)) {
+                auto border = selectionState;
+                border.presentation =
+                    ScreenshotSelectionVisualState::Presentation::CaptureBorderOnly;
+                overlay->setScreenshotSelectionState(border);
+                return;
+            }
+        }
+        ScreenshotSelectionVisualState draftOnly;
+        draftOnly.draftPath = selectionState.draftPath;
+        draftOnly.draftVertices = selectionState.draftVertices;
+        draftOnly.subtracting = selectionState.subtracting;
+        draftOnly.dangerColor = selectionState.dangerColor;
+        overlay->setScreenshotSelectionState(draftOnly);
     });
     if (updateCursors) {
         updateOverlayCursorsForDisplaySession(
@@ -452,24 +480,22 @@ void ScreenshotOverlayCanvasPresenter::updateGuideLines(
             return;
         }
         SnowCanvasSnapGuideTargets targets;
+        const auto guide = overlay->selectionGuideCenter();
         const bool ownsMonitorGuide = monitorGuideVisible && overlay == nextOwner;
-        if (selectionGuideVisible || ownsMonitorGuide) {
+        if (guide || ownsMonitorGuide) {
             const QTransform canvasToView = canvas->canvasToViewTransform();
             if (!canvasToView.isInvertible()) {
                 canvas->setCanvasSnapGuideTargets({});
                 return;
             }
             const QRectF viewport(canvas->rect());
-            if (selectionGuideVisible) {
-                const QRectF selection = overlay->screenshotSelection();
-                if (selection.isValid() && !selection.isEmpty()) {
-                    const QPointF center = canvasToView.map(selection.center());
-                    if (center.x() >= viewport.left() && center.x() < viewport.right()) {
-                        targets.verticalXs.append(selection.center().x());
-                    }
-                    if (center.y() >= viewport.top() && center.y() < viewport.bottom()) {
-                        targets.horizontalYs.append(selection.center().y());
-                    }
+            if (guide) {
+                const QPointF center = canvasToView.map(*guide);
+                if (center.x() >= viewport.left() && center.x() < viewport.right()) {
+                    targets.verticalXs.append(guide->x());
+                }
+                if (center.y() >= viewport.top() && center.y() < viewport.bottom()) {
+                    targets.horizontalYs.append(guide->y());
                 }
             }
             if (ownsMonitorGuide) {
@@ -506,6 +532,7 @@ void ScreenshotOverlayCanvasPresenter::updateGuideLinesAtGlobalPosition(
 
 void ScreenshotOverlayCanvasPresenter::clearGuideLines(
     const ScreenshotDisplaySession& displaySession) const {
+    updateSelectionGridGuide(nullptr, {}, Qt::transparent);
     const QPointer<ScreenshotOverlayWindow> previousOwner = m_guideLineOwner;
     m_guideLineOwner = nullptr;
     if (previousOwner != nullptr) {
@@ -519,6 +546,18 @@ void ScreenshotOverlayCanvasPresenter::clearGuideLines(
             overlay->canvas()->setCanvasSnapGuideTargets({});
         }
     });
+}
+
+void ScreenshotOverlayCanvasPresenter::updateSelectionGridGuide(ScreenshotOverlayWindow* owner,
+                                                                const QRectF& bounds,
+                                                                const QColor& color) const {
+    if (m_selectionGridGuideOwner && m_selectionGridGuideOwner != owner) {
+        m_selectionGridGuideOwner->setSelectionGridGuide({}, Qt::transparent);
+    }
+    m_selectionGridGuideOwner = owner;
+    if (owner != nullptr) {
+        owner->setSelectionGridGuide(bounds, color);
+    }
 }
 
 void ScreenshotOverlayCanvasPresenter::setOverlayCursor(
@@ -572,7 +611,7 @@ void ScreenshotOverlayCanvasPresenter::setOverlayEffectCursor(
         handle == ScreenshotSelectionEffectHandle::Width
             ? adqt::icons::makeCursor(
                   snow_shot::presentation::icons::custom::cursor::SelectionShadowCursor(),
-                  QSize(32, 32), QPoint(3, 3), dpr)
+                  QSize(32, 32), QPoint(14, 10), dpr)
             : snowCanvasCornerRadiusCursor(dpr);
     canvas->setCursorForLayer(SnowCanvasCursorLayer::Host, cursor);
 }
@@ -617,14 +656,16 @@ void ScreenshotOverlayCanvasPresenter::refreshCanvasCreationStyles(
 }
 
 bool ScreenshotOverlayCanvasPresenter::resetEditingState(
-    const ScreenshotDisplaySession& displaySession) const {
+    const ScreenshotDisplaySession& displaySession, bool preserveTool) const {
     bool reset = true;
-    displaySession.forEachOverlay([&reset](qsizetype, ScreenshotOverlayWindow* overlay) {
-        SnowCanvasWidget* canvas = overlay->canvas();
-        if (canvas != nullptr && !canvas->resetEditingState()) {
-            reset = false;
-        }
-    });
+    displaySession.forEachOverlay(
+        [&reset, preserveTool](qsizetype, ScreenshotOverlayWindow* overlay) {
+            SnowCanvasWidget* canvas = overlay->canvas();
+            if (canvas != nullptr && !(preserveTool ? canvas->resetEditingStatePreservingTool()
+                                                    : canvas->resetEditingState())) {
+                reset = false;
+            }
+        });
     return reset;
 }
 

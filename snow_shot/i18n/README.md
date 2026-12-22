@@ -1,7 +1,7 @@
 # Snow Shot translations
 
 Edit the Qt Linguist `.ts` catalogs in the feature directories. Each feature has
-`en_US`, `zh_CN`, and `zh_TW` catalogs. English is the source language and its
+`en_US`, `zh_CN`, `zh_TW`, and `ru` catalogs. English is the source language and its
 translations are identity strings, except for the native language name and
 language-specific plural forms.
 
@@ -22,15 +22,16 @@ menus, settings, tooltips, accessibility text, and status messages:
 
 | 简体中文 | English | 繁體中文 |
 | --- | --- | --- |
+| 图像 | Image | 影像 |
 | 截图 | Screenshot | 截圖 |
 | 滚动截图 | Scrolling screenshot | 捲動截圖 |
 | 固定到屏幕 | Pin to screen | 固定到螢幕 |
 | 固定到屏幕管理 | Pin to screen management | 固定到螢幕管理 |
-| 图片编辑 | Image editing | 圖片編輯 |
-| 图片拼接 | Image stitching | 圖片拼接 |
-| 图片分割 | Image splitting | 圖片分割 |
+| 图像编辑 | Image editing | 影像編輯 |
+| 图像拼接 | Image stitching | 影像拼接 |
+| 图像分割 | Image splitting | 影像分割 |
 | 文本识别 | Text recognition | 文字辨識 |
-| 原图翻译 | Original image translation | 原圖翻譯 |
+| 默认在原图上显示翻译结果 | Show translation on the original image by default | 預設在原圖上顯示翻譯結果 |
 | 屏幕录制 | Screen recording | 螢幕錄製 |
 | 系统音频 | System audio | 系統音訊 |
 | 全局快捷键 | Global shortcuts | 全域快速鍵 |
@@ -68,7 +69,7 @@ result back to the feature catalogs. Qt retains responsibility for extraction,
 translation reuse, plural handling, and obsolete-message removal. If extraction
 reports an unassigned context, add it to `modules.json` and rerun the target.
 
-Fill all unfinished translations in all three languages, preserving `%1`, `%n`,
+Fill all unfinished translations in all four languages, preserving `%1`, `%n`,
 and other Qt placeholders. Qt Linguist can open each feature catalog directly.
 Then validate and compile:
 

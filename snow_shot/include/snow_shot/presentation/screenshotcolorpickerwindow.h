@@ -2,6 +2,7 @@
 #define SNOW_SHOT_PRESENTATION_SCREENSHOTCOLORPICKERWINDOW_H
 
 #include "snow_shot/presentation/screenshotselectiondisplayunit.h"
+#include "snow_shot/presentation/screenshotcursorpatch.h"
 
 #include <optional>
 #include <QColor>
@@ -21,13 +22,14 @@ class ScreenshotColorPickerWindow final : public QWidget {
     void prepareNativeSurface();
     void resetForNewCapture();
     void setCaptureImage(const QImage& image, const QRect& physicalRect,
-                         const QImage& cursorPatch = {}, const QRect& cursorPixelRect = {});
+                         const ScreenshotCursorPatch& cursor = {});
     [[nodiscard]] bool updateColorSample(const QPoint& physicalPoint);
     void
     updatePicker(const QPoint& physicalPoint, const QPointF& overlayLocalPosition, bool visible,
                  std::optional<ScreenshotCoordinateDisplayValues> displayValues = std::nullopt);
+    void setDisplayValues(ScreenshotCoordinateDisplayValues values);
     void hidePicker();
-    void setCenterGuideLineColor(const QColor& color);
+    void setCenterGuideLineColor(const QColor& color, bool adaptive = true);
     void cycleColorFormat();
     void toggleCoordinateMode();
     QString currentColorText() const;
@@ -67,16 +69,19 @@ class ScreenshotColorPickerWindow final : public QWidget {
 
     [[nodiscard]] bool updatePreview(const QPoint& physicalPoint);
     [[nodiscard]] bool updatePosition(const QPointF& overlayLocalPosition);
+    [[nodiscard]] QPointF displayPosition() const;
+    [[nodiscard]] QColor effectiveCenterGuideLineColor() const;
     QString formatColor(const QColor& color) const;
+    const QImage& panelImage();
     QRectF panelRect() const;
     QRectF previewRect() const;
     QRectF positionTextRect() const;
     QRectF colorTextRect() const;
 
     QImage m_captureImage;
-    QImage m_cursorPatch;
-    QRect m_cursorPixelRect;
+    ScreenshotCursorPatch m_cursorPatch;
     QRect m_physicalRect;
+    QImage m_panelImage;
     QImage m_previewImage;
     QPoint m_currentPhysicalPoint;
     ScreenshotCoordinateDisplayValues m_displayValues;
@@ -87,6 +92,7 @@ class ScreenshotColorPickerWindow final : public QWidget {
     QColor m_centerGuideLineColor = QColor(0, 0, 0, 0);
     ColorFormat m_colorFormat = ColorFormat::Hex;
     bool m_relativeCoordinates = false;
+    bool m_adaptiveGuideColors = true;
     bool m_hasCurrentColor = false;
     bool m_previewDirty = true;
     qreal m_preparedSurfaceDevicePixelRatio = 0.0;

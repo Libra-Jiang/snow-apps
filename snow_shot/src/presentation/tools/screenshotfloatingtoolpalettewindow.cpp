@@ -1,6 +1,7 @@
 #include "snow_shot/presentation/screenshotfloatingtoolpalettewindow.h"
 
 #include "screenshotfloatingtoolpalettenative.h"
+#include "snow_shot/platform/windowpresentation.h"
 #include "snow_shot/presentation/screenshotgeometry.h"
 #include "snow_shot/presentation/screenshottoolpalettehost.h"
 #include "snow_shot/storage/applicationstorage.h"
@@ -53,13 +54,15 @@ constexpr QSize kToolbarWindowPresetSize(1242, 142);
 } // namespace
 
 ScreenshotFloatingToolPaletteWindow::ScreenshotFloatingToolPaletteWindow(
-    const ScreenshotToolPalette::Options& options, QWidget* parent)
+    const ScreenshotToolPalette::Options& options, QWidget* parent,
+    [[maybe_unused]] bool attachToMacOwner)
     : QWidget(parent, native::windowFlags()) {
 #ifdef Q_OS_MACOS
-    snow_shot::platform::configureControlledWindowDragging(this);
+    snow_shot::platform::configureControlledWindowGeometry(this);
     // Qt's transient parent alone cannot keep equal-level Cocoa tools above
     // their owner. Track native child ownership across show/hide and recreation.
-    adqt::widgets::detail::syncMacTopLevelPopupOwnership(this);
+    if (attachToMacOwner)
+        adqt::widgets::detail::syncMacTopLevelPopupOwnership(this);
 #endif
     SNOW_SHOT_TOOLBAR_PERF_SCOPE("window.base_ctor");
     applyWindowAttributes();
@@ -205,7 +208,6 @@ void ScreenshotFloatingToolPaletteWindow::setTransientOwnerWindow(QWidget* owner
     m_transientOwnerWindow = owner;
     if (ScreenshotToolPalette* toolPalette = palette()) {
         toolPalette->setWatermarkTemplateModalOwnerWindow(owner);
-        toolPalette->setScrollingSettingsOwnerWindow(owner);
     }
 
     if (owner != nullptr) {
@@ -297,19 +299,24 @@ void ScreenshotFloatingToolPaletteWindow::prepareForDisplay() {
     }
 }
 
-void ScreenshotFloatingToolPaletteWindow::releaseNativeSurface() {
+void ScreenshotFloatingToolPaletteWindow::prepareForSurfaceRelease() {
     endKeyboardFocusInteraction();
     cancelDrag();
     hide();
-
-    if (internalWinId() == 0 && !testAttribute(Qt::WA_WState_Created)) {
-        return;
-    }
-
     resetPhysicalSizeInvariant();
-    // Keep the palette QObject graph and all signal wiring reusable while
-    // releasing the native window, child native surfaces, and backing store.
-    destroy(true, true);
+}
+
+void ScreenshotFloatingToolPaletteWindow::releasePresentationBuffers() {
+    prepareForSurfaceRelease();
+    if (!snow_shot::platform::tryReleaseHiddenWindowBuffers(
+            *this, snow_shot::platform::WindowFrameSource::QtBackingStore))
+        destroy(true, true);
+}
+
+void ScreenshotFloatingToolPaletteWindow::releaseNativeSurface() {
+    prepareForSurfaceRelease();
+    if (internalWinId() || testAttribute(Qt::WA_WState_Created))
+        destroy(true, true);
 }
 
 void ScreenshotFloatingToolPaletteWindow::restoreNativeSurface() {
@@ -566,7 +573,7 @@ bool ScreenshotFloatingToolPaletteWindow::eventFilter(QObject* watched, QEvent* 
     }
 
     if (event != nullptr && event->type() == QEvent::Wheel &&
-        handleToolbarWheel(static_cast<QWheelEvent*>(event))) {
+        handleToolbarWheel(static_cast<QWheelEvent*>(event), qobject_cast<QWidget*>(watched))) {
         return true;
     }
 
@@ -622,7 +629,7 @@ void ScreenshotFloatingToolPaletteWindow::paintEvent(QPaintEvent* event) {
 }
 
 void ScreenshotFloatingToolPaletteWindow::wheelEvent(QWheelEvent* event) {
-    if (handleToolbarWheel(event)) {
+    if (handleToolbarWheel(event, this)) {
         return;
     }
 
@@ -1134,8 +1141,9 @@ void ScreenshotFloatingToolPaletteWindow::finishPaletteDrag(bool emitFinished) {
     }
 }
 
-bool ScreenshotFloatingToolPaletteWindow::handleToolbarWheel(QWheelEvent* event) {
-    return m_paletteHost != nullptr && m_paletteHost->handleToolbarWheel(event);
+bool ScreenshotFloatingToolPaletteWindow::handleToolbarWheel(QWheelEvent* event,
+                                                             const QWidget* receiver) {
+    return m_paletteHost != nullptr && m_paletteHost->handleToolbarWheel(event, receiver);
 }
 
 void ScreenshotFloatingToolPaletteWindow::applyWindowAttributes() {

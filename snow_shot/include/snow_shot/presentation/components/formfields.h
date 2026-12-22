@@ -5,12 +5,10 @@
 #include "snow_shot/presentation/translatabletext.h"
 #include "snow_shot/presentation/styles/themecolorscheme.h"
 #include "widgets/color_picker.h"
-#include "widgets/combo_box.h"
 #include "widgets/form.h"
 #include "widgets/input_number.h"
 #include "widgets/input_password_edit.h"
 #include "widgets/input_text_edit.h"
-#include "widgets/multi_select.h"
 #include "widgets/radio_button_group.h"
 #include "widgets/select.h"
 #include "widgets/slider.h"
@@ -40,6 +38,7 @@ struct Metadata {
     settings::TranslatableText suffix = {};
     // Optional inline help action for settings-row descriptions.
     settings::TranslatableText descriptionAction = {};
+    bool dangerAfterFirstSentence = false;
 };
 
 struct Options {
@@ -50,7 +49,7 @@ struct Options {
     int controlWidth = 230;
     bool popupInModal = false;
     bool searchEnabled = true;
-    // AdComboBox shares its native search/edit state; editable governs that state.
+    // Combo boxes accept free text only when editable.
     bool editable = false;
     bool allowClear = false;
     bool readOnly = false;
@@ -104,7 +103,7 @@ class FormField final : public QObject {
     void setDescriptionOverride(const QString& description, bool error = false);
     void setChoices(const QVector<Choice>& choices);
     void setFeedback(const QStringList& errors = {}, const QStringList& warnings = {},
-                     bool busy = false);
+                     bool busy = false, const QString& action = {});
     void setFieldEnabled(bool enabled);
     void setFieldVisible(bool visible);
     [[nodiscard]] QLabel* feedbackLabel() const;
@@ -121,6 +120,7 @@ class FormField final : public QObject {
     void valueEdited(const QVariant& value);
     void valueCommitted(const QVariant& value);
     void descriptionActionRequested();
+    void feedbackActionRequested();
 
   protected:
     bool eventFilter(QObject* watched, QEvent* event) override;
@@ -129,6 +129,9 @@ class FormField final : public QObject {
     struct Impl;
     std::unique_ptr<Impl> m_impl;
 };
+
+[[nodiscard]] QString unregisterActionText();
+[[nodiscard]] QString unregisterFailureText();
 
 template <typename Editor> struct Handle {
     FormField* field = nullptr;
@@ -154,12 +157,12 @@ Handle<adqt::widgets::AdPasswordEdit> password(const Metadata& metadata,
 Handle<adqt::widgets::AdTextEdit> textArea(const Metadata& metadata, const Options& options = {});
 Handle<adqt::widgets::AdSelect>
 select(const Metadata& metadata, const QVector<Choice>& choices = {}, const Options& options = {});
-Handle<adqt::widgets::AdComboBox> comboBox(const Metadata& metadata,
-                                           const QVector<Choice>& choices = {},
-                                           const Options& options = {});
-Handle<adqt::widgets::AdMultiSelect> multiSelect(const Metadata& metadata,
-                                                 const QVector<Choice>& choices = {},
-                                                 const Options& options = {});
+Handle<adqt::widgets::AdSelect> comboBox(const Metadata& metadata,
+                                         const QVector<Choice>& choices = {},
+                                         const Options& options = {});
+Handle<adqt::widgets::AdSelect> multiSelect(const Metadata& metadata,
+                                            const QVector<Choice>& choices = {},
+                                            const Options& options = {});
 Handle<adqt::widgets::AdSwitch> switchField(const Metadata& metadata, const Options& options = {});
 Handle<adqt::widgets::AdInputNumber> number(const Metadata& metadata,
                                             const NumberOptions& numberOptions = {},

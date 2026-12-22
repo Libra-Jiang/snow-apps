@@ -1,15 +1,18 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #include "snow_shot/presentation/collagedocument.h"
 
+#include "collageautomaticlayout_p.h"
 #include "collageresourcebudget_p.h"
+#include "collagefreelayout_p.h"
 #include "collagetransformedrows_p.h"
-#include "snow_draw_engine_qt/snow_canvas_image.h"
+#include "snow_draw_qt/snow_canvas_image.h"
 #include "snowimageqtcodec.h"
 
 #include <QColorSpace>
 #include <QCoreApplication>
 #include <QHash>
 #include <QPainter>
+#include <QScopedValueRollback>
 
 #include <algorithm>
 #include <atomic>
@@ -19,6 +22,7 @@
 #include <limits>
 #include <mutex>
 #include <new>
+#include <utility>
 #include <vector>
 
 namespace snow_shot::presentation {
@@ -54,11 +58,6 @@ void report(QString* destination, const QString& error) {
         *destination = error;
 }
 
-struct CapturedImageLifetime final {
-    std::shared_ptr<image_stitching_detail::ResourceReservation> reservation;
-    QImage image;
-};
-
 struct SourceLifetime final {
     std::shared_ptr<image_stitching_detail::ResourceReservation> source;
     std::shared_ptr<image_stitching_detail::ResourceReservation> preview;
@@ -83,57 +82,17 @@ std::shared_ptr<SourceLifetime> sourceLifetime(const QImage& image, const QImage
 
 bool settingsValid(const ImageStitchingSettings& settings) {
     return settings.border >= 0 && settings.spacing >= 0 && settings.background.isValid() &&
-           settings.rows >= 1 && settings.columns >= 1 &&
-           (settings.direction == ImageStitchingDirection::Vertical ||
-            settings.direction == ImageStitchingDirection::Horizontal ||
-            settings.direction == ImageStitchingDirection::Custom) &&
+           (!settings.custom.count || *settings.custom.count >= 1) &&
+           (settings.custom.style == ImageStitchingLayoutStyle::Grid ||
+            settings.custom.style == ImageStitchingLayoutStyle::Masonry) &&
+           (settings.custom.direction == ImageStitchingLayoutDirection::Vertical ||
+            settings.custom.direction == ImageStitchingLayoutDirection::Horizontal) &&
+           (settings.layoutType == ImageStitchingLayoutType::Vertical ||
+            settings.layoutType == ImageStitchingLayoutType::Horizontal ||
+            settings.layoutType == ImageStitchingLayoutType::Free ||
+            settings.layoutType == ImageStitchingLayoutType::Custom) &&
            (settings.sizing == ImageStitchingSizing::Original ||
             settings.sizing == ImageStitchingSizing::Uniform);
-}
-
-qint64 columnsForImages(qsizetype imageCount, int rows) {
-    return imageCount / rows + (imageCount % rows != 0 ? 1 : 0);
-}
-
-QStringList normalizeCustomGrid(ImageStitchingSettings& settings, qsizetype imageCount) {
-    QStringList fields;
-    if (settings.direction != ImageStitchingDirection::Custom)
-        return fields;
-    if (!settings.customGridInitialized) {
-        const auto columns = std::max<qint64>(
-            1, static_cast<qint64>(std::ceil(std::sqrt(static_cast<double>(imageCount)))));
-        settings.columns =
-            static_cast<int>(std::min<qint64>(columns, std::numeric_limits<int>::max()));
-        settings.rows = static_cast<int>(std::clamp<qint64>(
-            columnsForImages(imageCount, settings.columns), 1, std::numeric_limits<int>::max()));
-        settings.customGridInitialized = true;
-        fields = {QStringLiteral("rows"), QStringLiteral("columns"),
-                  QStringLiteral("custom_grid_initialized")};
-    }
-    const auto columns = std::min<qint64>(columnsForImages(imageCount, settings.rows),
-                                          std::numeric_limits<int>::max());
-    if (columns > settings.columns) {
-        settings.columns = static_cast<int>(columns);
-        if (!fields.contains(QStringLiteral("columns")))
-            fields.append(QStringLiteral("columns"));
-    }
-    return fields;
-}
-
-QImage boundedPreview(const QImage& original, const QImage& supplied = {}) {
-    QImage preview = supplied.isNull() ? original : supplied;
-    if (preview.isNull())
-        return {};
-    if (preview.width() > previewExtent || preview.height() > previewExtent)
-        preview = snowCanvasScaleImage(preview, QSize(previewExtent, previewExtent),
-                                       Qt::KeepAspectRatio, Qt::SmoothTransformation);
-    if (!preview.isNull() && preview.colorSpace().isValid() &&
-        preview.colorSpace() != QColorSpace(QColorSpace::SRgb))
-        preview = snowCanvasColorConvertedImage(preview, QColorSpace(QColorSpace::SRgb),
-                                                QImage::Format_ARGB32_Premultiplied);
-    if (!preview.isNull() && preview.devicePixelRatio() != 1)
-        preview.setDevicePixelRatio(1);
-    return preview;
 }
 
 QTransform canonicalTransform(const QTransform& transform) {
@@ -145,86 +104,7 @@ QTransform canonicalTransform(const QTransform& transform) {
             0};
 }
 
-bool outputBytes(QSize size, qint64* bytes) {
-    if (size.isEmpty() || size.width() > std::numeric_limits<int>::max() / 4)
-        return false;
-    const qint64 pixels = qint64(size.width()) * size.height();
-    if (pixels > image_stitching_detail::maximumRasterBytes / 4)
-        return false;
-    *bytes = pixels * 4;
-    return true;
-}
-
-ImageStitchingLayout calculateCustomGridLayout(const QVector<ImageStitchingItem>& items,
-                                               const ImageStitchingSettings& settings,
-                                               QSize reference) {
-    ImageStitchingLayout result;
-    QVector<QSize> sizes;
-    sizes.reserve(items.size());
-    QSize cell = reference;
-    for (const auto& item : items) {
-        const QSize size = transformedSize(item);
-        if (size.isEmpty()) {
-            result.error = preparationError();
-            return result;
-        }
-        sizes.append(size);
-        if (settings.sizing == ImageStitchingSizing::Original) {
-            cell.setWidth(std::max(cell.width(), size.width()));
-            cell.setHeight(std::max(cell.height(), size.height()));
-        }
-    }
-    const qint64 columns =
-        std::max<qint64>(settings.columns, columnsForImages(items.size(), settings.rows));
-    if (columns > std::numeric_limits<int>::max()) {
-        result.error = resourceError();
-        return result;
-    }
-    const qint64 width =
-        columns * cell.width() + (columns - 1) * settings.spacing + qint64(settings.border) * 2;
-    const qint64 height = qint64(settings.rows) * cell.height() +
-                          qint64(settings.rows - 1) * settings.spacing +
-                          qint64(settings.border) * 2;
-    if (width > std::numeric_limits<int>::max() || height > std::numeric_limits<int>::max()) {
-        result.error = resourceError();
-        return result;
-    }
-    result.size = QSize(static_cast<int>(width), static_cast<int>(height));
-    qint64 bytes = 0;
-    if (!outputBytes(result.size, &bytes)) {
-        result.error = resourceError();
-        result.size = {};
-        return result;
-    }
-    result.rects.reserve(items.size());
-    for (qsizetype index = 0; index < sizes.size(); ++index) {
-        QSize size = sizes[index];
-        if (settings.sizing == ImageStitchingSizing::Uniform) {
-            if (qint64(size.width()) * cell.height() >= qint64(size.height()) * cell.width()) {
-                const qint64 numerator = qint64(size.height()) * cell.width();
-                size = QSize(cell.width(), static_cast<int>(std::max<qint64>(
-                                               1, (numerator + size.width() / 2) / size.width())));
-            } else {
-                const qint64 numerator = qint64(size.width()) * cell.height();
-                size = QSize(static_cast<int>(std::max<qint64>(1, (numerator + size.height() / 2) /
-                                                                      size.height())),
-                             cell.height());
-            }
-        }
-        const qint64 x = settings.border +
-                         (index % columns) * (qint64(cell.width()) + settings.spacing) +
-                         (cell.width() - size.width()) / 2;
-        const qint64 y = settings.border +
-                         (index / columns) * (qint64(cell.height()) + settings.spacing) +
-                         (cell.height() - size.height()) / 2;
-        result.rects.append(QRect(QPoint(static_cast<int>(x), static_cast<int>(y)), size));
-        result.clipRects.append(
-            QRect(QPoint(static_cast<int>(x) - (cell.width() - size.width()) / 2,
-                         static_cast<int>(y) - (cell.height() - size.height()) / 2),
-                  cell));
-    }
-    return result;
-}
+using image_stitching_detail::outputBytes;
 
 bool imageIsOpaque(const QImage& image, const std::function<bool()>& cancelled) {
     if (!image.hasAlphaChannel())
@@ -288,6 +168,7 @@ struct PreparedRows final {
     QVector<PreparedItem> items;
     ImageStitchingLayout layout;
     QColor background;
+    bool layered = false;
     std::function<bool()> cancelled;
     QVector<QImage> inputImages;
     QVector<StorageRange> storageRanges;
@@ -371,9 +252,12 @@ struct PreparedRows final {
             if (rect.top() + rect.height() > first)
                 active.append(index);
         }
-        std::sort(active.begin(), active.end(), [this](qsizetype a, qsizetype b) {
-            return items[a].rect.left() < items[b].rect.left();
-        });
+        if (layered)
+            std::sort(active.begin(), active.end());
+        else
+            std::sort(active.begin(), active.end(), [this](qsizetype a, qsizetype b) {
+                return items[a].rect.left() < items[b].rect.left();
+            });
         const auto next = std::upper_bound(edges.begin(), edges.end(), first);
         activeFirst = first;
         activeEnd = next != edges.end() && end <= *next ? *next : end;
@@ -423,6 +307,10 @@ struct PreparedRows final {
             if (cancellationRequested())
                 return false;
             uchar* pixels = destination + qsizetype(row) * stride;
+            if (layered) {
+                fill(pixels, region.width());
+                continue;
+            }
             int filled = region.left();
             for (const auto index : active) {
                 const auto& item = items[index];
@@ -448,7 +336,8 @@ struct PreparedRows final {
             const int begin = intersection.top();
             const int end = intersection.top() + intersection.height();
             const qsizetype itemStride = qsizetype(item.rows.size.width()) * 4;
-            if ((alpha == 0 || item.opaque) &&
+            const bool directCopy = item.opaque || (!layered && alpha == 0);
+            if (directCopy &&
                 (intersection.width() == item.rows.size.width() || item.rows.readRegion)) {
                 const qsizetype offset = qsizetype(begin - first) * stride +
                                          qsizetype(intersection.left() - region.left()) * 4;
@@ -469,7 +358,7 @@ struct PreparedRows final {
                 croppedRead ? qsizetype(intersection.width()) * 4 : itemStride;
             const int batch = static_cast<int>(
                 std::max<qsizetype>(1, std::min<qsizetype>(64, rowScratchBytes / scratchStride)));
-            for (int start = begin; start < end; start += batch) {
+            for (int start = begin; start < end;) {
                 if (cancellationRequested())
                     return false;
                 const int rows = std::min(batch, end - start);
@@ -499,7 +388,7 @@ struct PreparedRows final {
                                            4);
                     uchar* target = destination + qsizetype(start - first + row) * stride +
                                     qsizetype(intersection.left() - region.left()) * 4;
-                    if (alpha == 0 || item.opaque) {
+                    if (directCopy) {
                         std::memcpy(target, source, size_t(intersection.width()) * 4);
                         continue;
                     }
@@ -510,13 +399,13 @@ struct PreparedRows final {
                         } else if (sourceAlpha != 0) {
                             // Keep all products until the final division, including background
                             // alpha, so translucent colors remain straight-alpha RGBA.
-                            const unsigned backgroundWeight = unsigned(alpha) * (255 - sourceAlpha);
+                            const unsigned backgroundWeight =
+                                unsigned(target[3]) * (255 - sourceAlpha);
                             const unsigned coverage = sourceAlpha * 255 + backgroundWeight;
-                            const unsigned values[3] = {red, green, blue};
                             for (int channel = 0; channel < 3; ++channel) {
                                 const unsigned numerator =
                                     unsigned(source[channel]) * sourceAlpha * 255 +
-                                    values[channel] * backgroundWeight;
+                                    unsigned(target[channel]) * backgroundWeight;
                                 target[channel] =
                                     static_cast<uchar>((numerator + coverage / 2) / coverage);
                             }
@@ -526,6 +415,7 @@ struct PreparedRows final {
                         target += 4;
                     }
                 }
+                start += rows;
             }
         }
         return !cancellationRequested();
@@ -541,7 +431,7 @@ bool operator==(const ImageStitchingPdfSettings& first, const ImageStitchingPdfS
            first.templateType == second.templateType &&
            equalNumber(first.imageSpacingMm, second.imageSpacingMm) &&
            first.paperSize == second.paperSize && first.orientation == second.orientation &&
-           first.exportMode == second.exportMode &&
+           first.exportMode == second.exportMode && first.imageQuality == second.imageQuality &&
            equalNumber(first.customWidthMm, second.customWidthMm) &&
            equalNumber(first.customHeightMm, second.customHeightMm) &&
            equalNumber(first.marginTopMm, second.marginTopMm) &&
@@ -778,6 +668,10 @@ validateImageStitchingPdfSettings(const ImageStitchingPdfSettings& settings) {
         errors.insert(
             QStringLiteral("export_mode"),
             QCoreApplication::translate("ImageStitchingDocument", "Select an export mode"));
+    if (settings.imageQuality < 0 || settings.imageQuality > 100)
+        errors.insert(QStringLiteral("image_quality"),
+                      QCoreApplication::translate("ImageStitchingDocument",
+                                                  "Enter an image quality from 0% to 100%"));
     if (settings.paperSize == ImageStitchingPdfPaperSize::ImageSize && !templateBased)
         return errors;
     if (settings.paperSize == ImageStitchingPdfPaperSize::Custom) {
@@ -921,6 +815,30 @@ calculateImageStitchingPdfComposedPage(const QVector<ImageStitchingItem>& items,
     return page;
 }
 
+QString imageStitchingLayoutTypeKey(ImageStitchingLayoutType layoutType) {
+    switch (layoutType) {
+    case ImageStitchingLayoutType::Horizontal:
+        return QStringLiteral("horizontal");
+    case ImageStitchingLayoutType::Free:
+        return QStringLiteral("free");
+    case ImageStitchingLayoutType::Custom:
+        return QStringLiteral("custom");
+    case ImageStitchingLayoutType::Vertical:
+        return QStringLiteral("vertical");
+    }
+    return {};
+}
+
+ImageStitchingLayoutType imageStitchingLayoutTypeFromKey(QStringView key) {
+    if (key == u"horizontal")
+        return ImageStitchingLayoutType::Horizontal;
+    if (key == u"free")
+        return ImageStitchingLayoutType::Free;
+    if (key == u"custom")
+        return ImageStitchingLayoutType::Custom;
+    return ImageStitchingLayoutType::Vertical;
+}
+
 QSize transformedSize(const ImageStitchingItem& item) {
     if (item.image.isNull())
         return {};
@@ -932,89 +850,25 @@ QSize transformedSize(const ImageStitchingItem& item) {
     return {qRound(bounds.width()), qRound(bounds.height())};
 }
 
-QImage transformedPreview(const ImageStitchingItem& item) {
-    return snowCanvasTransformImage(boundedPreview(item.image, item.preview), item.transform,
-                                    Qt::FastTransformation);
+QImage prepareImageStitchingPreview(const QImage& original, const QImage& supplied) {
+    QImage preview = supplied.isNull() ? original : supplied;
+    if (preview.isNull())
+        return {};
+    if (preview.width() > previewExtent || preview.height() > previewExtent)
+        preview = snowCanvasScaleImage(preview, QSize(previewExtent, previewExtent),
+                                       Qt::KeepAspectRatio, Qt::SmoothTransformation);
+    if (!preview.isNull() && preview.colorSpace().isValid() &&
+        preview.colorSpace() != QColorSpace(QColorSpace::SRgb))
+        preview = snowCanvasColorConvertedImage(preview, QColorSpace(QColorSpace::SRgb),
+                                                QImage::Format_ARGB32_Premultiplied);
+    if (!preview.isNull() && preview.devicePixelRatio() != 1)
+        preview.setDevicePixelRatio(1);
+    return preview;
 }
 
-static ImageStitchingLayout
-calculateAutomaticImageStitchingLayout(const QVector<ImageStitchingItem>& items,
-                                       const ImageStitchingSettings& settings) {
-    ImageStitchingLayout result;
-    if (items.isEmpty())
-        return result;
-    if (!settingsValid(settings)) {
-        result.error = QCoreApplication::translate(
-            "ImageStitchingDocument", "The image stitching layout settings are invalid");
-        return result;
-    }
-    const bool vertical = settings.direction == ImageStitchingDirection::Vertical;
-    const QSize reference = transformedSize(items.front());
-    if (reference.isEmpty()) {
-        result.error = preparationError();
-        return result;
-    }
-    if (settings.direction == ImageStitchingDirection::Custom)
-        return calculateCustomGridLayout(items, settings, reference);
-    QVector<QSize> sizes;
-    sizes.reserve(items.size());
-    qint64 axis = 0;
-    int cross = 0;
-    for (const auto& item : items) {
-        QSize size = transformedSize(item);
-        if (size.isEmpty()) {
-            result.error = preparationError();
-            return result;
-        }
-        if (settings.sizing == ImageStitchingSizing::Uniform) {
-            const qint64 numerator = vertical ? qint64(size.height()) * reference.width()
-                                              : qint64(size.width()) * reference.height();
-            const int divisor = vertical ? size.width() : size.height();
-            const qint64 scaled = std::max<qint64>(1, (numerator + divisor / 2) / divisor);
-            if (scaled > std::numeric_limits<int>::max()) {
-                result.error = resourceError();
-                return result;
-            }
-            size = vertical ? QSize(reference.width(), static_cast<int>(scaled))
-                            : QSize(static_cast<int>(scaled), reference.height());
-        }
-        sizes.append(size);
-        axis += vertical ? size.height() : size.width();
-        if (sizes.size() > 1)
-            axis += settings.spacing;
-        cross = std::max(cross, vertical ? size.width() : size.height());
-        if (axis > std::numeric_limits<int>::max()) {
-            result.error = resourceError();
-            return result;
-        }
-    }
-    axis += qint64(settings.border) * 2;
-    const qint64 fullCross = qint64(cross) + qint64(settings.border) * 2;
-    if (axis > std::numeric_limits<int>::max() || fullCross > std::numeric_limits<int>::max()) {
-        result.error = resourceError();
-        return result;
-    }
-    result.size = vertical ? QSize(static_cast<int>(fullCross), static_cast<int>(axis))
-                           : QSize(static_cast<int>(axis), static_cast<int>(fullCross));
-    qint64 bytes = 0;
-    if (!outputBytes(result.size, &bytes)) {
-        result.error = resourceError();
-        result.size = {};
-        return result;
-    }
-    qint64 offset = settings.border;
-    result.rects.reserve(sizes.size());
-    for (const QSize& size : sizes) {
-        const int centered =
-            settings.border + (cross - (vertical ? size.width() : size.height())) / 2;
-        result.rects.append(vertical ? QRect(QPoint(centered, static_cast<int>(offset)), size)
-                                     : QRect(QPoint(static_cast<int>(offset), centered), size));
-        result.clipRects.append(
-            vertical ? QRect(settings.border, static_cast<int>(offset), cross, size.height())
-                     : QRect(static_cast<int>(offset), settings.border, size.width(), cross));
-        offset += (vertical ? size.height() : size.width()) + settings.spacing;
-    }
-    return result;
+QImage transformedPreview(const ImageStitchingItem& item) {
+    return snowCanvasTransformImage(prepareImageStitchingPreview(item.image, item.preview),
+                                    item.transform, Qt::FastTransformation);
 }
 
 QRect resolveImageStitchingStaticImageRect(const ImageStitchingItem& item,
@@ -1045,9 +899,35 @@ QRect resolveImageStitchingStaticImageRect(const ImageStitchingItem& item,
 
 ImageStitchingLayout calculateImageStitchingLayout(const QVector<ImageStitchingItem>& items,
                                                    const ImageStitchingSettings& settings) {
-    auto result = calculateAutomaticImageStitchingLayout(items, settings);
-    if (!result.isValid())
+    ImageStitchingLayout result;
+    if (items.isEmpty())
         return result;
+    if (!settingsValid(settings)) {
+        result.error = QCoreApplication::translate(
+            "ImageStitchingDocument", "The image stitching layout settings are invalid");
+        return result;
+    }
+    if (settings.layoutType == ImageStitchingLayoutType::Free) {
+        result = image_stitching_detail::calculateFreeLayout(items, settings);
+        if (!result.isValid())
+            result.error = resourceError();
+        return result;
+    }
+    QVector<QSize> sizes;
+    sizes.reserve(items.size());
+    for (const auto& item : items) {
+        const auto size = transformedSize(item);
+        if (size.isEmpty()) {
+            result.error = preparationError();
+            return result;
+        }
+        sizes.append(size);
+    }
+    result = image_stitching_detail::calculateAutomaticLayout(sizes, settings);
+    if (!result.isValid()) {
+        result.error = resourceError();
+        return result;
+    }
     result.imageRects.reserve(items.size());
     for (qsizetype index = 0; index < items.size(); ++index) {
         const auto image = resolveImageStitchingStaticImageRect(items[index], result.rects[index],
@@ -1076,6 +956,65 @@ struct ImageStitchingDocument::Impl final {
     qint64 previewBytes = 0;
     mutable bool layoutDirty = true;
     mutable ImageStitchingLayout cachedLayout;
+
+    bool importing = false;
+    bool awaitingFirstBatch = false;
+
+    bool initializeCustomCount(ImageStitchingSettings& target) {
+        if (target.custom.count || outputType != ImageStitchingOutputType::StaticImage)
+            return false;
+        // Once Custom has been opened, finish initialization even if the user
+        // switches to another layout while the first batch is loading.
+        if (target.layoutType == ImageStitchingLayoutType::Custom)
+            awaitingFirstBatch = true;
+        if (!awaitingFirstBatch || importing || items.isEmpty())
+            return false;
+        awaitingFirstBatch = false;
+        target.custom.count =
+            static_cast<int>(std::ceil(std::sqrt(static_cast<double>(items.size()))));
+        return true;
+    }
+
+    bool freeInitialized = false;
+    std::optional<image_stitching_detail::FreeLayoutCursor> freeCursor;
+
+    bool freeMode() const {
+        return outputType == ImageStitchingOutputType::StaticImage &&
+               settings.layoutType == ImageStitchingLayoutType::Free;
+    }
+    void enterFreeLayout() {
+        if (!freeInitialized && freeMode()) {
+            freeInitialized = true;
+            initializeFreePlacements();
+            layoutDirty = true;
+        }
+    }
+
+    void initializeFreePlacements() {
+        freeCursor.emplace();
+        if (items.isEmpty())
+            return;
+        const int reference = transformedSize(items.constFirst()).height();
+        for (auto& item : items)
+            item.freePlacement = freeCursor->resolve(item, settings, reference).placement;
+    }
+
+    image_stitching_detail::FreeLayoutCursor freeCursorForAppend() const {
+        if (freeCursor)
+            return *freeCursor;
+        image_stitching_detail::FreeLayoutCursor cursor;
+        if (!items.isEmpty()) {
+            const int reference = transformedSize(items.front()).height();
+            for (const auto& item : items)
+                cursor.resolve(item, settings, reference);
+        }
+        return cursor;
+    }
+
+    void invalidateGeometry() {
+        layoutDirty = true;
+        freeCursor.reset();
+    }
 
     void rebuildIndices() {
         indices.clear();
@@ -1132,6 +1071,10 @@ int ImageStitchingDocument::indexOf(quint64 id) const {
     return m_impl->indices.value(id, -1);
 }
 
+qint64 ImageStitchingDocument::previewBytes() const {
+    return m_impl->previewBytes;
+}
+
 quint64 ImageStitchingDocument::contentRevision() const {
     return m_impl->contentRevision;
 }
@@ -1144,19 +1087,26 @@ void ImageStitchingDocument::setSettings(const ImageStitchingSettings& settings)
     if (!settingsValid(settings))
         return;
     auto normalized = settings;
-    const QStringList adjustedFields = normalizeCustomGrid(normalized, m_impl->items.size());
+    const bool initialized = m_impl->initializeCustomCount(normalized);
     if (normalized == m_impl->settings)
         return;
-    auto geometry = normalized;
-    geometry.background = m_impl->settings.background;
-    if (geometry != m_impl->settings)
-        for (auto& item : m_impl->items)
-            item.staticPlacement = {};
+    // Color changes do not affect geometry or invalidate the cached placement.
+    m_impl->settings.background = normalized.background;
+    if (normalized == m_impl->settings) {
+        emit changed();
+        return;
+    }
+    for (auto& item : m_impl->items)
+        item.staticPlacement = {};
+    if (m_impl->freeInitialized)
+        image_stitching_detail::adjustFreeSpacing(m_impl->items,
+                                                  normalized.spacing - m_impl->settings.spacing);
     m_impl->settings = normalized;
-    m_impl->layoutDirty = true;
+    m_impl->invalidateGeometry();
+    m_impl->enterFreeLayout();
     emit changed();
-    if (!adjustedFields.isEmpty())
-        emit customGridAdjusted(adjustedFields);
+    if (initialized)
+        emit customCountInitialized();
 }
 
 ImageStitchingOutputType ImageStitchingDocument::outputType() const {
@@ -1169,7 +1119,13 @@ void ImageStitchingDocument::setOutputType(ImageStitchingOutputType type) {
         type == m_impl->outputType)
         return;
     m_impl->outputType = type;
+    const bool initialized = m_impl->initializeCustomCount(m_impl->settings);
+    if (initialized)
+        m_impl->invalidateGeometry();
+    m_impl->enterFreeLayout();
     emit changed();
+    if (initialized)
+        emit customCountInitialized();
 }
 
 ImageStitchingPdfSettings ImageStitchingDocument::pdfSettings() const {
@@ -1205,15 +1161,51 @@ QString ImageStitchingDocument::lastError() const {
     return m_impl->error;
 }
 
+bool ImageStitchingDocument::importInProgress() const {
+    return m_impl->importing;
+}
+
+void ImageStitchingDocument::beginImportBatch() {
+    m_impl->importing = true;
+}
+
+void ImageStitchingDocument::endImportBatch(bool cancelled) {
+    if (!std::exchange(m_impl->importing, false) || cancelled)
+        return;
+    if (m_impl->initializeCustomCount(m_impl->settings)) {
+        m_impl->invalidateGeometry();
+        emit changed();
+        emit customCountInitialized();
+    }
+}
+
 quint64 ImageStitchingDocument::append(QImage image, QString label, QImage preview) {
     if (image.isNull()) {
         m_impl->error = preparationError();
         return 0;
     }
-    preview = boundedPreview(image, preview);
+    preview = prepareImageStitchingPreview(image, preview);
     if (preview.isNull()) {
         m_impl->error = preparationError();
         return 0;
+    }
+    ImageStitchingItem item{
+        m_impl->nextId, 1, std::move(image), std::move(preview), {}, std::move(label), {}, {}};
+    std::optional<image_stitching_detail::FreeLayoutCursor> nextFreeCursor;
+    if (m_impl->freeInitialized) {
+        nextFreeCursor = m_impl->freeCursorForAppend();
+        const int reference =
+            transformedSize(m_impl->items.isEmpty() ? item : m_impl->items.constFirst()).height();
+        item.freePlacement = nextFreeCursor->tryAppend(item, m_impl->settings, reference);
+        if (!item.freePlacement) {
+            if (m_impl->freeMode()) {
+                m_impl->error = resourceError();
+                return 0;
+            }
+            // Another output can still accept the image even if the saved Free layout is full.
+            item.freePlacement =
+                nextFreeCursor->resolve(item, m_impl->settings, reference).placement;
+        }
     }
     try {
         if (m_impl->items.size() == m_impl->items.capacity()) {
@@ -1227,33 +1219,27 @@ quint64 ImageStitchingDocument::append(QImage image, QString label, QImage previ
         m_impl->error = preparationError();
         return 0;
     }
-    auto owner = sourceLifetime(image, preview, &m_impl->error);
+    auto owner = sourceLifetime(item.image, item.preview, &m_impl->error);
     if (!owner)
         return 0;
-    if (!m_impl->admit(m_impl->sourceBytes + image.sizeInBytes(),
-                       m_impl->previewBytes + preview.sizeInBytes()))
+    if (!m_impl->admit(m_impl->sourceBytes + item.image.sizeInBytes(),
+                       m_impl->previewBytes + item.preview.sizeInBytes()))
         return 0;
     const quint64 id = m_impl->nextId++;
-    auto metadata = owner->metadata;
-    m_impl->items.append({id,
-                          1,
-                          std::move(image),
-                          std::move(preview),
-                          {},
-                          std::move(label),
-                          std::move(owner),
-                          std::move(metadata),
-                          {}});
+    item.metadata = owner->metadata;
+    item.resourceOwner = std::move(owner);
+    m_impl->items.append(std::move(item));
+    m_impl->freeCursor = nextFreeCursor;
     m_impl->indices.insert(id, static_cast<int>(m_impl->items.size() - 1));
     ++m_impl->contentRevision;
-    const QStringList adjustedFields = normalizeCustomGrid(m_impl->settings, m_impl->items.size());
+    const bool initialized = m_impl->initializeCustomCount(m_impl->settings);
     const bool selectFirst = m_impl->selected == 0;
     if (selectFirst)
         m_impl->selected = id;
     m_impl->layoutDirty = true;
     emit changed();
-    if (!adjustedFields.isEmpty())
-        emit customGridAdjusted(adjustedFields);
+    if (initialized)
+        emit customCountInitialized();
     if (selectFirst)
         emit selectionChanged();
     return id;
@@ -1265,7 +1251,7 @@ bool ImageStitchingDocument::replace(quint64 id, QImage image, QString label, QI
         m_impl->error = preparationError();
         return false;
     }
-    preview = boundedPreview(image, preview);
+    preview = prepareImageStitchingPreview(image, preview);
     if (preview.isNull()) {
         m_impl->error = preparationError();
         return false;
@@ -1281,6 +1267,8 @@ bool ImageStitchingDocument::replace(quint64 id, QImage image, QString label, QI
     item.image = std::move(image);
     item.preview = std::move(preview);
     item.label = std::move(label);
+    if (item.freePlacement)
+        item.freePlacement->pixelsPerPixel.reset();
     item.metadata = owner->metadata;
     item.resourceOwner = std::move(owner);
     item.transform = {};
@@ -1288,7 +1276,7 @@ bool ImageStitchingDocument::replace(quint64 id, QImage image, QString label, QI
     item.staticPlacement = {};
     ++item.revision;
     ++m_impl->contentRevision;
-    m_impl->layoutDirty = true;
+    m_impl->invalidateGeometry();
     emit changed();
     return true;
 }
@@ -1309,7 +1297,7 @@ bool ImageStitchingDocument::remove(quint64 id) {
         m_impl->selected = m_impl->items.isEmpty()
                                ? 0
                                : m_impl->items[std::min(index, int(m_impl->items.size()) - 1)].id;
-    m_impl->layoutDirty = true;
+    m_impl->invalidateGeometry();
     emit changed();
     if (selectionRemoved)
         emit selectionChanged();
@@ -1324,13 +1312,13 @@ void ImageStitchingDocument::clear() {
     ++m_impl->contentRevision;
     m_impl->selected = 0;
     static_cast<void>(m_impl->admit(0, 0));
-    m_impl->layoutDirty = true;
+    m_impl->invalidateGeometry();
     emit changed();
     emit selectionChanged();
 }
 
 bool ImageStitchingDocument::reverseItems() {
-    if (m_impl->items.size() < 2)
+    if (m_impl->items.size() < 2 || m_impl->freeMode())
         return false;
     std::reverse(m_impl->items.begin(), m_impl->items.end());
     const qsizetype middle = m_impl->items.size() / 2;
@@ -1338,7 +1326,7 @@ bool ImageStitchingDocument::reverseItems() {
     m_impl->resetPlacements(middle + m_impl->items.size() % 2, m_impl->items.size());
     m_impl->rebuildIndices();
     ++m_impl->contentRevision;
-    m_impl->layoutDirty = true;
+    m_impl->invalidateGeometry();
     emit changed();
     return true;
 }
@@ -1356,7 +1344,7 @@ bool ImageStitchingDocument::swapItems(quint64 first, quint64 second) {
     m_impl->indices.insert(first, b);
     m_impl->indices.insert(second, a);
     ++m_impl->contentRevision;
-    m_impl->layoutDirty = true;
+    m_impl->invalidateGeometry();
     emit changed();
     return true;
 }
@@ -1371,7 +1359,7 @@ bool ImageStitchingDocument::moveItem(quint64 id, int finalIndex) {
                             std::max(sourceIndex, finalIndex) + 1);
     m_impl->rebuildIndices();
     ++m_impl->contentRevision;
-    m_impl->layoutDirty = true;
+    m_impl->invalidateGeometry();
     emit changed();
     return true;
 }
@@ -1387,7 +1375,7 @@ bool ImageStitchingDocument::rotate(quint64 id, bool clockwise) {
     item.transform = canonicalTransform(item.transform * operation);
     ++item.revision;
     ++m_impl->contentRevision;
-    m_impl->layoutDirty = true;
+    m_impl->invalidateGeometry();
     emit changed();
     return true;
 }
@@ -1402,7 +1390,7 @@ bool ImageStitchingDocument::flip(quint64 id, bool horizontal) {
         item.transform * QTransform(horizontal ? -1 : 1, 0, 0, horizontal ? 1 : -1, 0, 0));
     ++item.revision;
     ++m_impl->contentRevision;
-    m_impl->layoutDirty = true;
+    m_impl->invalidateGeometry();
     emit changed();
     return true;
 }
@@ -1413,18 +1401,26 @@ bool ImageStitchingDocument::resetTransform(quint64 id) {
         return false;
     auto& item = m_impl->items[index];
     const bool orientationChanged = !item.transform.isIdentity();
-    const bool placementChanged = item.pdfPlacement != ImageStitchingPdfPlacement{};
-    const bool staticChanged = item.staticPlacement != ImageStitchingStaticPlacement{};
-    if (!orientationChanged && !placementChanged && !staticChanged)
+    const bool freeMode = m_impl->freeMode();
+    const bool placementChanged = !freeMode && item.pdfPlacement != ImageStitchingPdfPlacement{};
+    const bool staticChanged = !freeMode && item.staticPlacement != ImageStitchingStaticPlacement{};
+    const bool freeScaleChanged =
+        freeMode && item.freePlacement && item.freePlacement->pixelsPerPixel;
+    if (!orientationChanged && !placementChanged && !staticChanged && !freeScaleChanged)
         return true;
     item.transform = {};
-    item.pdfPlacement = {};
-    item.staticPlacement = {};
-    m_impl->layoutDirty = true;
+    if (freeScaleChanged)
+        item.freePlacement->pixelsPerPixel.reset();
+    if (placementChanged)
+        item.pdfPlacement = {};
+    if (staticChanged)
+        item.staticPlacement = {};
+    m_impl->invalidateGeometry();
     if (orientationChanged) {
         ++item.revision;
         ++m_impl->contentRevision;
-        m_impl->layoutDirty = true;
+        emit changed();
+    } else if (freeScaleChanged) {
         emit changed();
     } else {
         if (placementChanged)
@@ -1432,6 +1428,26 @@ bool ImageStitchingDocument::resetTransform(quint64 id) {
         if (staticChanged)
             emit staticPlacementChanged(id);
     }
+    return true;
+}
+
+bool ImageStitchingDocument::setFreePlacement(quint64 id,
+                                              const ImageStitchingFreePlacement& placement) {
+    const int index = indexOf(id);
+    if (index < 0 || !m_impl->freeMode() || m_impl->items[index].freePlacement == placement)
+        return false;
+    {
+        QScopedValueRollback<std::optional<ImageStitchingFreePlacement>> change(
+            m_impl->items[index].freePlacement, placement);
+        auto candidate = calculateImageStitchingLayout(m_impl->items, m_impl->settings);
+        if (!candidate.isValid())
+            return false;
+        m_impl->cachedLayout = std::move(candidate);
+        change.commit();
+    }
+    m_impl->freeCursor.reset();
+    m_impl->layoutDirty = false;
+    emit changed();
     return true;
 }
 
@@ -1573,6 +1589,7 @@ ScreenshotImageRowSource prepareImageStitchingRows(const QVector<ImageStitchingI
             return {};
         prepared->layout = layout;
         prepared->background = settings.background;
+        prepared->layered = settings.layoutType == ImageStitchingLayoutType::Free;
         prepared->cancelled = std::move(cancelled);
         prepared->items.reserve(items.size());
         prepared->sourceOwners.reserve(items.size());
@@ -1608,7 +1625,7 @@ ScreenshotImageRowSource prepareImageStitchingRows(const QVector<ImageStitchingI
                     return {};
                 }
             }
-            const bool opaque = settings.background.alpha() != 0 &&
+            const bool opaque = (prepared->layered || settings.background.alpha() != 0) &&
                                 cachedImageIsOpaque(item, pixels, prepared->cancelled);
             if (prepared->cancellationRequested()) {
                 report(error, cancellationError());
@@ -1754,6 +1771,32 @@ qint64 imageStitchingImageImportBytes(QSize size, QString* error) {
     return bytes * 2;
 }
 
+QImage retainImageStitchingRaster(QSize size, qint64 bytes, const std::function<QImage()>& render,
+                                  QString* error) {
+    try {
+        if (size.isEmpty() || bytes <= 0 || !render) {
+            report(error, preparationError());
+            return {};
+        }
+        const auto reservation = image_stitching_detail::reserve(bytes, error);
+        if (!reservation)
+            return {};
+        const QImage image = render();
+        if (image.isNull() || image.size() != size || image.sizeInBytes() > bytes) {
+            report(error, preparationError());
+            return {};
+        }
+        static_cast<void>(reservation->resize(image.sizeInBytes()));
+        const auto result = snowCanvasRetainImage(image, reservation);
+        if (result.isNull())
+            report(error, preparationError());
+        return result;
+    } catch (const std::bad_alloc&) {
+        report(error, preparationError());
+        return {};
+    }
+}
+
 QImage captureImageStitchingImage(QSize size, const std::function<QImage()>& capture,
                                   QString* error) {
     const qint64 bytes = imageStitchingImageImportBytes(size, error) / 2;
@@ -1763,44 +1806,18 @@ QImage captureImageStitchingImage(QSize size, const std::function<QImage()>& cap
         report(error, preparationError());
         return {};
     }
-    try {
-        auto working = image_stitching_detail::reserveWorking(bytes, error);
-        if (!working)
-            return {};
-        auto lifetime = std::make_unique<CapturedImageLifetime>();
-        lifetime->reservation = image_stitching_detail::reserve(bytes, error);
-        if (!lifetime->reservation)
-            return {};
-        lifetime->image = capture();
-        const QImage image = lifetime->image;
-        if (image.isNull() || image.size() != size || image.sizeInBytes() > bytes) {
-            report(error, preparationError());
-            return {};
-        }
-        static_cast<void>(lifetime->reservation->resize(image.sizeInBytes()));
-        // A const view keeps admission attached to QImage's implicitly shared pixel lifetime.
-        // Metadata changes below do not duplicate the raster; writers detach as usual.
-        QImage result(
-            image.constBits(), image.width(), image.height(), image.bytesPerLine(), image.format(),
-            [](void* context) { delete static_cast<CapturedImageLifetime*>(context); },
-            lifetime.get());
-        if (result.isNull()) {
-            report(error, preparationError());
-            return {};
-        }
-        [[maybe_unused]] const auto* imageOwner = lifetime.release();
-        result.setColorSpace(image.colorSpace());
-        result.setDevicePixelRatio(image.devicePixelRatio());
-        result.setDotsPerMeterX(image.dotsPerMeterX());
-        result.setDotsPerMeterY(image.dotsPerMeterY());
-        result.setOffset(image.offset());
-        result.setColorTable(image.colorTable());
-        for (const auto& key : image.textKeys())
-            result.setText(key, image.text(key));
-        return result;
-    } catch (const std::bad_alloc&) {
-        report(error, preparationError());
+    const auto working = image_stitching_detail::reserveWorking(bytes, error);
+    return working ? retainImageStitchingRaster(size, bytes, capture, error) : QImage{};
+}
+
+QImage renderImageStitchingResult(const QVector<ImageStitchingItem>& items,
+                                  const ImageStitchingSettings& settings,
+                                  std::function<bool()> cancelled) {
+    const auto rows = prepareImageStitchingRows(items, settings, std::move(cancelled));
+    qint64 bytes = 0;
+    if (!rows.isValid() || !outputBytes(rows.size, &bytes))
         return {};
-    }
+    return retainImageStitchingRaster(
+        rows.size, bytes, [&] { return materializeImageStitchingRows(rows, bytes); }, nullptr);
 }
 } // namespace snow_shot::presentation

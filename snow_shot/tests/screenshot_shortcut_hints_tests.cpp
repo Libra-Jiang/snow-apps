@@ -1,9 +1,11 @@
+#include "shortcut_layout_test_support.h"
 #include "snow_shot/presentation/screenshotshortcuthints.h"
 
 #include <QCoreApplication>
 #include <QKeySequence>
 #include <QStringList>
 
+#include <algorithm>
 #include <initializer_list>
 
 namespace {
@@ -65,8 +67,9 @@ void enterHintsUseApplicationLabels() {
     for (const auto* alias : {"Return", "Enter", "Num+Return", "Num+Enter"}) {
         const snow_shot::shortcuts::ShortcutBindingMap configured{
             {QStringLiteral("next_selection_type"), {QString::fromLatin1(alias)}}};
-        const auto row = screenshotConfiguredShortcutHintRow(
-            configured, QStringLiteral("next_selection_type"), "Switch region type");
+        const auto row =
+            screenshotConfiguredShortcutHintRow(configured, QStringLiteral("next_selection_type"),
+                                                QStringLiteral("Switch region type"));
         require(row.shortcut == QStringLiteral("Enter"),
                 "configured application hints must show both Enter keys uniformly");
     }
@@ -98,11 +101,20 @@ void toolMatrixMatchesRequestedVisibility() {
             "rectangle-highlighter hint matrix changed");
     require(hintLines(ScreenshotActiveTool::RectangleFilter) == transformHints,
             "rectangle-filter hint matrix changed");
+    require(hintLines(ScreenshotActiveTool::SmartEraser) == transformHints,
+            "Smart erase uses the same rectangle gestures as Mosaic");
 
-    QStringList penTransformHints = withDefaultCursorHints(
-        {shortcutLine(QStringLiteral("Draw straight line"), {QStringLiteral("Shift")})});
+    const QString drawStraightLine =
+        shortcutLine(QStringLiteral("Draw straight line"), {QStringLiteral("Shift")});
+    QStringList penTransformHints = withDefaultCursorHints({drawStraightLine});
     penTransformHints.append(transformHints.mid(4));
-    require(hintLines(ScreenshotActiveTool::Brush) == penTransformHints,
+    const QString endpointSnapping =
+        modifierLine(QStringLiteral("Endpoint snapping"), Qt::ControlModifier);
+    const QStringList brushCreationHints =
+        withDefaultCursorHints({drawStraightLine, endpointSnapping});
+    QStringList brushTransformHints = brushCreationHints;
+    brushTransformHints.append(transformHints.mid(4));
+    require(hintLines(ScreenshotActiveTool::Brush) == brushTransformHints,
             "free-draw hint matrix changed");
     require(hintLines(ScreenshotActiveTool::BrushFilter) == penTransformHints,
             "pen-filter hint matrix changed");
@@ -119,7 +131,9 @@ void toolMatrixMatchesRequestedVisibility() {
     });
     require(hintLines(ScreenshotActiveTool::Text) == textTransformHints,
             "text hint matrix changed");
-    require(hintLines(ScreenshotActiveTool::SequenceNumber) == textTransformHints,
+    QStringList sequenceHints = textTransformHints;
+    sequenceHints.insert(4, modifierLine(QStringLiteral("Bind arrow"), Qt::ShiftModifier));
+    require(hintLines(ScreenshotActiveTool::SequenceNumber) == sequenceHints,
             "serial-number hint matrix changed");
 
     require(
@@ -159,12 +173,10 @@ void toolMatrixMatchesRequestedVisibility() {
             }),
         "rectangle-filter quick-selection suppression changed");
     require(hintLines(ScreenshotActiveTool::Brush, {SnowCanvasTool::FreeDraw}) ==
-                withDefaultCursorHints({shortcutLine(QStringLiteral("Draw straight line"),
-                                                     {QStringLiteral("Shift")})}),
+                brushCreationHints,
             "free-draw quick-selection suppression changed");
     require(hintLines(ScreenshotActiveTool::BrushFilter, {SnowCanvasTool::PenFilter}) ==
-                withDefaultCursorHints({shortcutLine(QStringLiteral("Draw straight line"),
-                                                     {QStringLiteral("Shift")})}),
+                withDefaultCursorHints({drawStraightLine}),
             "pen-filter quick-selection suppression changed");
     require(hintLines(ScreenshotActiveTool::BrushHighlight, {SnowCanvasTool::PenHighlight}) ==
                 withDefaultCursorHints({}),
@@ -172,21 +184,23 @@ void toolMatrixMatchesRequestedVisibility() {
     require(hintLines(ScreenshotActiveTool::Text, {SnowCanvasTool::Text}) ==
                 withDefaultCursorHints({}),
             "text hints should be suppressed when quick selection is disabled");
-    require(hintLines(ScreenshotActiveTool::SequenceNumber, {SnowCanvasTool::SerialNumber}) ==
-                withDefaultCursorHints({}),
-            "serial-number hints should be suppressed when quick selection is disabled");
+    require(
+        hintLines(ScreenshotActiveTool::SequenceNumber, {SnowCanvasTool::SerialNumber}) ==
+            withDefaultCursorHints({modifierLine(QStringLiteral("Bind arrow"), Qt::ShiftModifier)}),
+        "serial-number creation hint remains when quick selection is disabled");
 
     require(
         hintLines(ScreenshotActiveTool::RectangleEraser) ==
                 QStringList{
                     modifierLine(QStringLiteral("Maintain aspect ratio"), Qt::ShiftModifier),
-                    QStringLiteral("Draw from center: Alt")} &&
+                    modifierLine(QStringLiteral("Draw from center"), Qt::AltModifier)} &&
             hintLines(ScreenshotActiveTool::BrushEraser) ==
                 QStringList{modifierLine(QStringLiteral("Draw straight line"), Qt::ShiftModifier)},
         "immutable erasers show only their creation modifiers");
     require(hintLines(ScreenshotActiveTool::Eraser).isEmpty() &&
                 hintLines(ScreenshotActiveTool::Ocr).isEmpty() &&
                 hintLines(ScreenshotActiveTool::TextTranslation).isEmpty() &&
+                hintLines(ScreenshotActiveTool::Document).isEmpty() &&
                 hintLines(ScreenshotActiveTool::Table).isEmpty() &&
                 hintLines(ScreenshotActiveTool::Qr).isEmpty() &&
                 hintLines(ScreenshotActiveTool::Spotlight).isEmpty() &&
@@ -338,6 +352,25 @@ void defaultHistoryShortcutUsesSeparateChips() {
                 historyRow.shortcutChips == QStringList{shortcutDisplay({QStringLiteral(",")}),
                                                         shortcutDisplay({QStringLiteral(".")})},
             "default history keys must render as separate comma and period chips");
+}
+
+void unavailableHistoryShortcutsAreNotHinted() {
+    const auto unavailable = snow_shot::shortcuts::unavailableForeignShortcut();
+    const auto mode = ScreenshotShortcutHintMode::Selection;
+    snow_shot::shortcuts::ShortcutBindingMap configured{
+        {QStringLiteral("previous_screenshot_history"), {unavailable}},
+        {QStringLiteral("next_screenshot_history"), {QStringLiteral("F3")}}};
+    const auto rows = screenshotShortcutHintRows(mode, configured);
+    const auto& history = rows.constLast();
+    require(history.label == QStringLiteral("Switch screenshot history") &&
+                history.shortcut == shortcutDisplay({QStringLiteral("F3")}) &&
+                history.shortcutChips == QStringList{history.shortcut},
+            "an unavailable history direction must not leave an empty shortcut chip");
+    configured[QStringLiteral("next_screenshot_history")] = {unavailable};
+    const auto hidden = screenshotShortcutHintRows(mode, configured);
+    require(std::none_of(hidden.cbegin(), hidden.cend(),
+                         [&](const auto& row) { return row.label == history.label; }),
+            "history must be hidden when neither direction has an active binding");
 }
 
 void unassignedConfiguredShortcutIsNotHinted() {
@@ -635,6 +668,14 @@ void hintAreaHidesForSelectionOverlapOrCursorHover() {
 
 int main(int argc, char** argv) {
     QCoreApplication app(argc, argv);
+    snow_shot::shortcuts::ShortcutDisplayServiceTestAccess::switchLayouts(
+        Qt::Key_W, QStringLiteral("Z"), [](const QString& legend) {
+            const snow_shot::shortcuts::ShortcutBindingMap configured{
+                {QStringLiteral("move_cursor_up"), {QStringLiteral("W")}}};
+            const auto row = screenshotConfiguredShortcutHintRow(
+                configured, QStringLiteral("move_cursor_up"), QStringLiteral("Move cursor up"));
+            require(row.shortcut == legend, "hints follow the current legend at physical W");
+        });
     enterHintsUseApplicationLabels();
     toolMatrixMatchesRequestedVisibility();
     configuredShortcutRowsUseActualValues();
@@ -642,6 +683,7 @@ int main(int argc, char** argv) {
     printShortcutIsNotHinted();
     previousSelectionShortcutsAreNotHinted();
     defaultHistoryShortcutUsesSeparateChips();
+    unavailableHistoryShortcutsAreNotHinted();
     unassignedConfiguredShortcutIsNotHinted();
     unconfiguredRowsFallBackToSchemaDefaults();
     scrollingHintsUseMouseWheelLabels();

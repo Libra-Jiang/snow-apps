@@ -1,4 +1,4 @@
-#include "snow_draw_engine_qt/snow_canvas_image.h"
+#include "snow_draw_qt/snow_canvas_image.h"
 #include "snow_shot/platform/applicationqos.h"
 #include "snow_shot/presentation/screenshotclipboardcontent.h"
 #include "snow_shot/app/supportedpinfiles.h"
@@ -56,6 +56,7 @@
 #endif
 
 #include <snow/image/format.h>
+#include <snow/memory/pixel_buffer.h>
 
 namespace {
 constexpr int kMaximumRichTextWidth = 1024;
@@ -68,17 +69,28 @@ constexpr int kFormattedTextFontPixelSize = 16;
 constexpr qreal kFormattedTextPadding = 16.0;
 
 using AllocationCheck = ScreenshotClipboardContentReader::AllocationCheck;
+using TextRenderOptions = ScreenshotClipboardContentReader::TextRenderOptions;
 
 using snow_shot::app::PinDocumentFormat;
 using snow_shot::storage::PinnedTextFormat;
+
+QStringList clipboardFileIconMimeTypes([[maybe_unused]] const QMimeData& mimeData) {
+#ifdef Q_OS_MACOS
+    return snow_shot::platform::macos::clipboardFileIconMimeTypes(mimeData);
+#else
+    return {};
+#endif
+}
+
+constexpr QLatin1StringView kQtImageMimeType("application/x-qt-image");
 
 bool isTextFile(const QString& suffix) {
     return snow_shot::app::pinDocumentFileFormat(suffix).has_value();
 }
 
 qint64 snapshotBytes(const ScreenshotClipboardContentSnapshot& snapshot) {
-    qint64 bytes =
-        snapshot.detachedImage.sizeInBytes() + (snapshot.html.size() + snapshot.text.size()) * 2;
+    qint64 bytes = snapshot.detachedImage.sizeInBytes() + snapshot.nativeTiff.size() +
+                   (snapshot.html.size() + snapshot.text.size()) * 2;
     for (const auto& encoded : snapshot.encodedImages)
         bytes += encoded.bytes.size();
     if (snapshot.nativeDib)
@@ -302,10 +314,10 @@ std::optional<ScreenshotClipboardContent> imageContent(QImage image, bool imageI
 
 std::optional<ScreenshotClipboardContent>
 renderTextDocument(std::shared_ptr<QTextDocument> document, QString plainText,
-                   qreal devicePixelRatio, const QColor& baseColor,
-                   const ScreenshotClipboardContentReader::CancellationCheck& cancelled,
-                   const AllocationCheck& allocate = {}, qint64 retained = 0,
-                   const std::optional<snow_shot::storage::PinnedTextStyle>& style = {}) {
+                   qreal devicePixelRatio, const TextRenderOptions& options, qint64 retained,
+                   const std::optional<snow_shot::storage::PinnedTextStyle>& style,
+                   QSize* naturalSize = nullptr) {
+    const auto& cancelled = options.cancelled;
     if (document == nullptr || !std::isfinite(devicePixelRatio) || devicePixelRatio <= 0.0) {
         return std::nullopt;
     }
@@ -330,8 +342,8 @@ renderTextDocument(std::shared_ptr<QTextDocument> document, QString plainText,
     document->setTextWidth(std::ceil(std::clamp(idealWidth, 1.0, maximumWidth)));
 
     const QSizeF documentSize = document->documentLayout()->documentSize();
-    if (!documentSize.isValid() || documentSize.isEmpty() || !std::isfinite(documentSize.width()) ||
-        !std::isfinite(documentSize.height())) {
+    if (cancellationRequested(cancelled) || !documentSize.isValid() || documentSize.isEmpty() ||
+        !std::isfinite(documentSize.width()) || !std::isfinite(documentSize.height())) {
         return std::nullopt;
     }
     // The setting is a wrapping preference. Fixed-width tables, images and nonbreaking
@@ -353,25 +365,37 @@ renderTextDocument(std::shared_ptr<QTextDocument> document, QString plainText,
         return std::nullopt;
     }
 
+    if (naturalSize)
+        *naturalSize = physicalSize;
+    const QSize targetSize = options.thumbnailSize.value_or(QSize{});
+    const QSize rasterSize =
+        targetSize.isEmpty()
+            ? physicalSize
+            : physicalSize.scaled(targetSize.boundedTo(physicalSize), Qt::KeepAspectRatio);
     const auto* restricted = static_cast<const RestrictedTextDocument*>(document.get());
     if (restricted->allocationFailed() ||
-        !admitImage(physicalSize, retained + restricted->resourceBytes(), allocate))
+        !admitImage(rasterSize, retained + restricted->resourceBytes(), options.allocate) ||
+        cancellationRequested(cancelled))
         return std::nullopt;
-    QImage image = snowCanvasAllocateImage(physicalSize, QImage::Format_ARGB32_Premultiplied);
+    QImage image = snowCanvasAllocateImage(rasterSize, QImage::Format_ARGB32_Premultiplied);
     if (image.isNull()) {
         return std::nullopt;
     }
-    image.setDevicePixelRatio(devicePixelRatio);
+    image.setDevicePixelRatio(targetSize.isEmpty() ? devicePixelRatio : 1.0);
     image.fill(style ? style->backgroundColor
-                     : (baseColor.isValid() ? baseColor : QColor(Qt::white)));
+                     : (options.baseColor.isValid() ? options.baseColor : QColor(Qt::white)));
     if (cancellationRequested(cancelled)) {
         return std::nullopt;
     }
     QPainter painter(&image);
+    if (!targetSize.isEmpty())
+        painter.scale(rasterSize.width() / width, rasterSize.height() / height);
     painter.setRenderHint(QPainter::Antialiasing, true);
     painter.setRenderHint(QPainter::TextAntialiasing, true);
     document->drawContents(&painter, QRectF(0.0, 0.0, width, height));
     painter.end();
+    if (cancellationRequested(cancelled))
+        return std::nullopt;
 
     ScreenshotClipboardContent result;
     result.kind = ScreenshotClipboardContentKind::FormattedText;
@@ -389,15 +413,16 @@ renderTextDocument(std::shared_ptr<QTextDocument> document, QString plainText,
 }
 
 std::shared_ptr<QTextDocument>
-makeDocument(const QString& source, bool html, QString* plainText,
-             const AllocationCheck& allocate = {}, qint64 retained = 0,
-             const std::optional<snow_shot::storage::PinnedTextStyle>& style = {},
+makeDocument(const QString& source, bool html, QString* plainText, const TextRenderOptions& options,
+             qint64 retained, const std::optional<snow_shot::storage::PinnedTextStyle>& style,
              PinnedTextFormat textFormat = PinnedTextFormat::PlainText) {
-    if (plainText == nullptr) {
+    if (plainText == nullptr || cancellationRequested(options.cancelled)) {
         return {};
     }
 
-    if (allocate && (source.size() > 1024 * 1024 || !allocate(retained + source.size() * 32)))
+    const auto& allocate = options.allocate;
+    if (allocate && (source.size() > 1024 * 1024 || !allocate(retained + source.size() * 32) ||
+                     cancellationRequested(options.cancelled)))
         return {};
     auto document = makeRestrictedDocument(allocate, retained + source.size() * 32);
     // Pinned content needs a readable default independent of the small application UI font.
@@ -431,6 +456,8 @@ makeDocument(const QString& source, bool html, QString* plainText,
             snow_shot::presentation::setScreenshotDocumentStyle(*document, documentStyle, true);
         snow_shot::presentation::setScreenshotDocumentSource(*document, source, !html,
                                                              documentStyle, true);
+        if (cancellationRequested(options.cancelled))
+            return {};
         if (html)
             preserveHtmlCanvasBackground(document.get());
     } else {
@@ -444,6 +471,8 @@ makeDocument(const QString& source, bool html, QString* plainText,
         // later document consumer renders the same foreground as the pinned raster.
         QList<QPair<int, int>> inheritedRanges;
         for (QTextBlock block = document->begin(); block.isValid(); block = block.next()) {
+            if (cancellationRequested(options.cancelled))
+                return {};
             for (auto iterator = block.begin(); !iterator.atEnd(); ++iterator) {
                 const auto fragment = iterator.fragment();
                 if (fragment.isValid() &&
@@ -456,6 +485,8 @@ makeDocument(const QString& source, bool html, QString* plainText,
         QTextCharFormat format;
         format.setForeground(style->textColor);
         for (const auto& [position, length] : inheritedRanges) {
+            if (cancellationRequested(options.cancelled))
+                return {};
             cursor.setPosition(position);
             cursor.setPosition(position + length, QTextCursor::KeepAnchor);
             cursor.mergeCharFormat(format);
@@ -568,24 +599,50 @@ readFileContent(const ScreenshotClipboardLocalImage& localImage, qreal devicePix
     }
 
     const QFileInfo before(localImage.absolutePath);
+    const qint64 fileBytes = before.size();
     const auto maximumEncodedBytes =
         firstFrameOnly ? snow_shot::image::maximumImageImportBytes : kMaximumEncodedImageBytes;
     if (!before.exists() || !before.isFile() || !before.isReadable() ||
-        before.size() != localImage.size ||
-        before.lastModified().toUTC() != localImage.lastModifiedUtc || before.size() <= 0 ||
-        before.size() > (textFile ? 1024 * 1024 : maximumEncodedBytes)) {
+        fileBytes != localImage.size ||
+        before.lastModified().toUTC() != localImage.lastModifiedUtc || fileBytes <= 0 ||
+        fileBytes >= std::numeric_limits<qsizetype>::max() ||
+        fileBytes > (textFile ? 1024 * 1024 : maximumEncodedBytes)) {
         return std::nullopt;
     }
-    if (allocate && !allocate(retained + before.size() + 1))
+    if (allocate && !allocate(retained + fileBytes + 1))
         return std::nullopt;
     QFile file(before.absoluteFilePath());
     if (!file.open(QIODevice::ReadOnly)) {
         return std::nullopt;
     }
-    const QByteArray encoded = file.read(before.size() + 1);
+    snow::memory::PixelBuffer snapshot;
+    QByteArray encoded;
+    if (firstFrameOnly && fileBytes >= qint64(snow::memory::kMappedPixelBufferMinimum)) {
+        // Keep an immutable copy across all decoder passes, and return its pages when the
+        // first frame is ready. First-frame results never retain the encoded file.
+        snapshot = snow::memory::allocatePixelBuffer(static_cast<size_t>(fileBytes));
+        if (!snapshot)
+            return std::nullopt;
+        auto* data = reinterpret_cast<char*>(snapshot.get());
+        constexpr qint64 chunkBytes = 1024 * 1024;
+        for (qint64 offset = 0; offset < fileBytes;) {
+            if (cancellationRequested(cancelled))
+                return std::nullopt;
+            const qint64 count = file.read(data + offset, qMin(fileBytes - offset, chunkBytes));
+            if (count <= 0)
+                return std::nullopt;
+            offset += count;
+        }
+        char extra;
+        if (file.read(&extra, 1) != 0)
+            return std::nullopt;
+        encoded = QByteArray::fromRawData(data, static_cast<qsizetype>(fileBytes));
+    } else {
+        encoded = file.read(fileBytes + 1);
+    }
     file.close();
     const QFileInfo after(localImage.absolutePath);
-    if (encoded.isEmpty() || encoded.size() != before.size() || after.size() != localImage.size ||
+    if (encoded.isEmpty() || encoded.size() != fileBytes || after.size() != localImage.size ||
         after.lastModified().toUTC() != localImage.lastModifiedUtc ||
         cancellationRequested(cancelled)) {
         return std::nullopt;
@@ -640,6 +697,11 @@ readFileContent(const ScreenshotClipboardLocalImage& localImage, qreal devicePix
             imageContent(snow_shot::image_codec::decodeFirstFrame(encoded, codecFormat), true);
         return cancellationRequested(cancelled) ? std::nullopt : std::move(result);
     }
+    const auto retainCompactFile = [&encoded](std::optional<ScreenshotClipboardContent> content) {
+        if (content && !content->animationSource && encoded.size() <= content->image.sizeInBytes())
+            content->originalContent.localFileBytes = std::move(encoded);
+        return content;
+    };
     auto animation = snow_shot::image_codec::decodeAnimationSource(encoded, &animationError,
                                                                    cancelled, animationAdmission);
     if (animation) {
@@ -648,11 +710,12 @@ readFileContent(const ScreenshotClipboardLocalImage& localImage, qreal devicePix
             content->preparedDisplayImage = animation->firstDisplayFrame;
             content->animationSource = std::move(animation);
         }
-        return content;
+        return retainCompactFile(std::move(content));
     }
     if (!animationError.isEmpty() || cancellationRequested(cancelled))
         return std::nullopt;
-    return imageContent(snow_shot::image_codec::decode(encoded, codecFormat, nullptr));
+    return retainCompactFile(
+        imageContent(snow_shot::image_codec::decode(encoded, codecFormat, nullptr)));
 }
 
 } // namespace
@@ -688,6 +751,7 @@ snow_shot::presentation::detail::snapshotClipboardMimeData(
             return std::nullopt;
     }
 
+    const auto fileIconTypes = clipboardFileIconMimeTypes(*mimeData);
     for (const EncodedImageFormat& candidate : kEncodedImageFormats) {
         const QLatin1String mimeType(candidate.mimeType);
         // Reuse the exact encoded formats copied under the native clipboard lock.
@@ -697,7 +761,7 @@ snow_shot::presentation::detail::snapshotClipboardMimeData(
                             return encoded.mimeType == mimeType;
                         }))
             continue;
-        if (!mimeData->hasFormat(mimeType)) {
+        if (fileIconTypes.contains(mimeType) || !mimeData->hasFormat(mimeType)) {
             continue;
         }
         // QMimeData may invoke an external lazy provider and offers no byte-size
@@ -713,7 +777,7 @@ snow_shot::presentation::detail::snapshotClipboardMimeData(
         }
     }
 
-    if (includeDetachedImage) {
+    if (includeDetachedImage && !fileIconTypes.contains(kQtImageMimeType)) {
         if (allocate && mimeData->hasImage() &&
             !allocate(snapshotBytes(snapshot) + kMaximumClipboardImageBytes))
             return std::nullopt;
@@ -982,8 +1046,10 @@ QImage decodeNativeDib(const ScreenshotClipboardNativeDib& native) {
     const DibChannelMetadata green = makeDibChannelMetadata(greenMask);
     const DibChannelMetadata blue = makeDibChannelMetadata(blueMask);
     const DibChannelMetadata alpha = makeDibChannelMetadata(alphaMask);
-    const bool standardOpaque = alphaMask == 0 && redMask == 0x00ff0000u &&
-                                greenMask == 0x0000ff00u && blueMask == 0x000000ffu;
+    const bool standardRgb =
+        redMask == 0x00ff0000u && greenMask == 0x0000ff00u && blueMask == 0x000000ffu;
+    const bool standardOpaque = standardRgb && alphaMask == 0;
+    const bool standardAlpha = standardRgb && alphaMask == 0xff000000u;
 #if defined(Q_OS_WIN) || defined(_WIN32)
     const bool useSimd = standardOpaque && screenshotClipboardDibSimdAvailable();
 #else
@@ -1009,6 +1075,11 @@ QImage decodeNativeDib(const ScreenshotClipboardNativeDib& native) {
                 screenshotClipboardDibDecodeBgrx(source, destination, image.width());
                 continue;
             }
+            if (standardAlpha) {
+                for (int x = 0; x < image.width(); ++x)
+                    destination[x] = qPremultiply(screenshotClipboardDibReadPixel(source + x * 4));
+                continue;
+            }
             for (int x = 0; x < image.width(); ++x) {
                 const std::uint32_t value = screenshotClipboardDibReadPixel(source + x * 4);
                 const unsigned char a = alphaMask == 0 ? 255 : dibChannel(value, alpha, 255);
@@ -1018,7 +1089,7 @@ QImage decodeNativeDib(const ScreenshotClipboardNativeDib& native) {
             }
         }
     };
-    if (standardOpaque)
+    if (standardOpaque || standardAlpha)
         SNOW_SHOT_PIN_PERF_COUNTER("clipboard.dib.fast_path", 1);
     else
         SNOW_SHOT_PIN_PERF_COUNTER("clipboard.dib.generic_path", 1);
@@ -1083,12 +1154,21 @@ QStringList ScreenshotClipboardContentReader::localFilePaths(const QMimeData* mi
     return paths;
 }
 
+bool ScreenshotClipboardContentReader::hasSupportedInlineImage(const QMimeData* mimeData) {
+    if (!mimeData)
+        return false;
+    const auto fileIconTypes = clipboardFileIconMimeTypes(*mimeData);
+    return (!fileIconTypes.contains(kQtImageMimeType) && mimeData->hasImage()) ||
+           std::any_of(std::begin(kEncodedImageFormats), std::end(kEncodedImageFormats),
+                       [mimeData, &fileIconTypes](const EncodedImageFormat& format) {
+                           const QLatin1String mimeType(format.mimeType);
+                           return !fileIconTypes.contains(mimeType) &&
+                                  mimeData->hasFormat(mimeType);
+                       });
+}
+
 QStringList ScreenshotClipboardContentReader::filePathsForImport(const QMimeData* mimeData) {
-    if (mimeData && (mimeData->hasImage() ||
-                     std::any_of(std::begin(kEncodedImageFormats), std::end(kEncodedImageFormats),
-                                 [mimeData](const EncodedImageFormat& format) {
-                                     return mimeData->hasFormat(QLatin1String(format.mimeType));
-                                 })))
+    if (!mimeData || !mimeData->hasUrls() || hasSupportedInlineImage(mimeData))
         return {};
     return localFilePaths(mimeData);
 }
@@ -1159,8 +1239,11 @@ snapshotClipboardOnce(QClipboard* clipboard, qreal devicePixelRatio, AllocationC
     // snapshot() checks the revision so replacement cannot invalidate this fact.
     const bool bitmapIsDerivedFromPng =
         snow_shot::platform::macos::imageClipboardBitmapIsDerivedFromPng();
+    const bool onlyNativePng =
+        !bitmapIsDerivedFromPng && snow_shot::platform::macos::imageClipboardHasOnlyPng();
 #else
     constexpr bool bitmapIsDerivedFromPng = false;
+    constexpr bool onlyNativePng = false;
 #endif
     const QColor baseColor = QGuiApplication::palette().color(QPalette::Base);
     bool rejected = false;
@@ -1169,12 +1252,28 @@ snapshotClipboardOnce(QClipboard* clipboard, qreal devicePixelRatio, AllocationC
         return !rejected;
     })
                                              : AllocationCheck{};
+#ifdef Q_OS_MACOS
+    if (!bitmapIsDerivedFromPng && !onlyNativePng && std::isfinite(devicePixelRatio) &&
+        devicePixelRatio > 0.0) {
+        auto tiff = snow_shot::platform::macos::copyTiffOnlyClipboardItem(kMaximumEncodedImageBytes,
+                                                                          checked);
+        if (rejected)
+            return std::nullopt;
+        if (!tiff.isEmpty()) {
+            ScreenshotClipboardContentSnapshot snapshot;
+            snapshot.devicePixelRatio = devicePixelRatio;
+            snapshot.baseColor = baseColor;
+            snapshot.nativeTiff = std::move(tiff);
+            return snapshot;
+        }
+    }
+#endif
 #if defined(Q_OS_WIN) || defined(_WIN32)
+    bool deferPngFallback = false;
     std::optional<ScreenshotClipboardContentSnapshot> nativeSnapshot;
-    if (QGuiApplication::platformName() == QStringLiteral("windows"))
-        nativeSnapshot.emplace();
-    if (nativeSnapshot && OpenClipboard(nullptr)) {
+    if (QGuiApplication::platformName() == QStringLiteral("windows") && OpenClipboard(nullptr)) {
         const auto close = qScopeGuard([] { CloseClipboard(); });
+        nativeSnapshot.emplace();
         const std::pair<const wchar_t*, const char*> formats[] = {
             {L"PNG", "image/png"},         {L"GIF", "image/gif"},
             {L"WebP", "image/webp"},       {L"image/gif", "image/gif"},
@@ -1191,6 +1290,12 @@ snapshotClipboardOnce(QClipboard* clipboard, qreal devicePixelRatio, AllocationC
             if (!bytes.isEmpty())
                 nativeSnapshot->encodedImages.push_back({std::move(bytes), mime});
         }
+        // Qt's Windows image converter would decode this same PNG as imageData()
+        // when the clipboard does not advertise an independent bitmap.
+        deferPngFallback =
+            !nativeSnapshot->encodedImages.isEmpty() &&
+            nativeSnapshot->encodedImages.constFirst().mimeType == QStringLiteral("image/png") &&
+            !IsClipboardFormatAvailable(CF_DIBV5) && !IsClipboardFormatAvailable(CF_DIB);
         if (auto native = captureNativeDib(checked, snapshotBytes(*nativeSnapshot)); native) {
             SNOW_SHOT_PIN_PERF_MILESTONE("clipboard.native_dib_copied");
             nativeSnapshot->nativeDib = std::move(*native);
@@ -1240,16 +1345,24 @@ snapshotClipboardOnce(QClipboard* clipboard, qreal devicePixelRatio, AllocationC
         snapshot->baseColor = baseColor;
     }
     const bool capturedCanonicalPng =
-        bitmapIsDerivedFromPng && snapshot &&
+        (bitmapIsDerivedFromPng || onlyNativePng) && snapshot &&
         std::any_of(snapshot->encodedImages.cbegin(), snapshot->encodedImages.cend(),
                     [](const ScreenshotClipboardEncodedImage& encoded) {
                         return encoded.mimeType == QStringLiteral("image/png");
                     });
-    if (snapshot.has_value() && !snapshot->nativeDib.has_value() && !capturedCanonicalPng) {
+    if (capturedCanonicalPng)
+        snapshot->nativePngFallback = onlyNativePng;
+#if defined(Q_OS_WIN) || defined(_WIN32)
+    if (snapshot && deferPngFallback && !clipboard->ownsClipboard())
+        snapshot->nativePngFallback = true;
+#endif
+    if (snapshot.has_value() && !snapshot->nativeDib.has_value() && !capturedCanonicalPng &&
+        !snapshot->nativePngFallback) {
         // Providers that expose only QMimeData::imageData() remain supported.
         SNOW_SHOT_PIN_PERF_COUNTER("clipboard.native_dib_fallback", 1);
         const auto* mime = clipboard->mimeData();
-        if (mime && (!imagesOnly || mime->hasImage() || !snapshot->encodedImages.isEmpty())) {
+        if (mime && (!imagesOnly || mime->hasImage() || !snapshot->encodedImages.isEmpty()) &&
+            !clipboardFileIconMimeTypes(*mime).contains(kQtImageMimeType)) {
             if (checked && !checked(snapshotBytes(*snapshot) + kMaximumClipboardImageBytes))
                 return std::nullopt;
             const auto value = mime->imageData();
@@ -1299,6 +1412,17 @@ ScreenshotClipboardContentReader::snapshotImage(QClipboard* clipboard, qreal dev
 }
 
 std::optional<ScreenshotClipboardContentSnapshot>
+ScreenshotClipboardContentReader::snapshotImageMimeData(const QMimeData* mimeData,
+                                                        qreal devicePixelRatio,
+                                                        AllocationCheck allocate) {
+    auto snapshot = snow_shot::presentation::detail::snapshotClipboardMimeData(
+        mimeData, devicePixelRatio, {}, true, allocate, {}, true);
+    if (snapshot && allocate && !allocate(snapshotBytes(*snapshot)))
+        return std::nullopt;
+    return snapshot;
+}
+
+std::optional<ScreenshotClipboardContentSnapshot>
 ScreenshotClipboardContentReader::snapshotMimeData(const QMimeData* mimeData,
                                                    qreal devicePixelRatio, const QColor& baseColor,
                                                    AllocationCheck allocate) {
@@ -1308,7 +1432,8 @@ ScreenshotClipboardContentReader::snapshotMimeData(const QMimeData* mimeData,
 
 std::optional<ScreenshotClipboardContent>
 ScreenshotClipboardContentReader::decode(ScreenshotClipboardContentSnapshot snapshot,
-                                         CancellationCheck cancelled, AllocationCheck allocate) {
+                                         CancellationCheck cancelled, AllocationCheck allocate,
+                                         TextDeferral deferText) {
     if (!snow_shot::storage::isValidPinnedTextFormat(snapshot.textFormat) ||
         (snapshot.textStyle && !snapshot.textStyle->isValid()) || !snapshot.isValid() ||
         !std::isfinite(snapshot.devicePixelRatio) || snapshot.devicePixelRatio <= 0.0 ||
@@ -1352,6 +1477,47 @@ ScreenshotClipboardContentReader::decode(ScreenshotClipboardContentSnapshot snap
     if (*rejected || cancellationRequested(cancelled)) {
         return std::nullopt;
     }
+#if defined(Q_OS_WIN) || defined(_WIN32)
+    if (snapshot.nativePngFallback) {
+        const auto png = std::find_if(
+            snapshot.encodedImages.cbegin(), snapshot.encodedImages.cend(),
+            [](const auto& image) { return image.mimeType == QStringLiteral("image/png"); });
+        if (png != snapshot.encodedImages.cend()) {
+            QBuffer buffer;
+            buffer.setData(png->bytes);
+            if (buffer.open(QIODevice::ReadOnly)) {
+                QImageReader reader(&buffer, "PNG");
+                if (admitImage(reader.size(), retained, checked)) {
+                    if (auto result = imageContent(reader.read()); result.has_value())
+                        return attachPlacement(std::move(result));
+                }
+            }
+        }
+        if (*rejected || cancellationRequested(cancelled))
+            return std::nullopt;
+    }
+#endif
+#ifdef Q_OS_MACOS
+    const QByteArray* nativeBitmap = &snapshot.nativeTiff;
+    if (snapshot.nativePngFallback) {
+        const auto png = std::find_if(
+            snapshot.encodedImages.cbegin(), snapshot.encodedImages.cend(),
+            [](const auto& image) { return image.mimeType == QStringLiteral("image/png"); });
+        if (png != snapshot.encodedImages.cend())
+            nativeBitmap = &png->bytes;
+    }
+    if (!nativeBitmap->isEmpty()) {
+        const auto reserveWorkingBytes =
+            checked ? AllocationCheck([&](qint64 bytes) { return checked(retained + bytes); })
+                    : AllocationCheck{};
+        auto image = snow_shot::platform::macos::decodeNativeClipboardImage(
+            *nativeBitmap, kMaximumClipboardImagePixels, reserveWorkingBytes);
+        if (*rejected || cancellationRequested(cancelled))
+            return std::nullopt;
+        if (auto result = imageContent(std::move(image)); result.has_value())
+            return attachPlacement(std::move(result));
+    }
+#endif
     {
         SNOW_SHOT_PIN_PERF_SCOPE("clipboard.decode_detached_image");
 #if defined(Q_OS_WIN) || defined(_WIN32)
@@ -1404,26 +1570,39 @@ ScreenshotClipboardContentReader::decode(ScreenshotClipboardContentSnapshot snap
         const AllocationCheck swatchAllocate =
             checked ? AllocationCheck([&](qint64 bytes) { return checked(retained + bytes); })
                     : AllocationCheck{};
-        auto result = renderOriginalText(original, snapshot.devicePixelRatio, snapshot.baseColor,
-                                         swatchAllocate, snapshot.colorSwatchStyle);
-        return cancellationRequested(cancelled) ? std::nullopt : std::move(result);
+        return renderOriginalText(original, snapshot.devicePixelRatio,
+                                  {.baseColor = snapshot.baseColor,
+                                   .allocate = swatchAllocate,
+                                   .cancelled = cancelled,
+                                   .colorSwatchStyle = snapshot.colorSwatchStyle});
     }
+    if (cancellationRequested(cancelled))
+        return std::nullopt;
+    // Formula pinning can consume the original plain text without constructing a
+    // document. Keep the complete text snapshot available for a lazy HTML/text fallback.
+    if (deferText && !snapshot.text.isEmpty() && deferText(snapshot, snapshot.text))
+        return std::nullopt;
+    const TextRenderOptions options{
+        .baseColor = snapshot.baseColor, .allocate = checked, .cancelled = cancelled};
     if (!snapshot.html.isEmpty()) {
         SNOW_SHOT_PIN_PERF_SCOPE("clipboard.decode_html_document");
         QString plainText;
         std::shared_ptr<QTextDocument> document;
         {
             SNOW_SHOT_PIN_PERF_SCOPE("clipboard.html_document_layout");
-            document = makeDocument(snapshot.html, true, &plainText, checked, retained,
+            document = makeDocument(snapshot.html, true, &plainText, options, retained,
                                     snapshot.textStyle);
         }
         if (document != nullptr) {
+            if (deferText && snapshot.text.isEmpty() && !cancellationRequested(cancelled) &&
+                deferText(snapshot, plainText))
+                return std::nullopt;
             std::optional<ScreenshotClipboardContent> result;
             {
                 SNOW_SHOT_PIN_PERF_SCOPE("clipboard.html_document_render");
-                result = renderTextDocument(
-                    document, plainText, snapshot.devicePixelRatio, snapshot.baseColor, cancelled,
-                    checked, retained + snapshot.html.size() * 32, snapshot.textStyle);
+                result =
+                    renderTextDocument(document, plainText, snapshot.devicePixelRatio, options,
+                                       retained + snapshot.html.size() * 32, snapshot.textStyle);
             }
             if (result.has_value()) {
                 result->originalContent.html = std::move(snapshot.html);
@@ -1439,16 +1618,16 @@ ScreenshotClipboardContentReader::decode(ScreenshotClipboardContentSnapshot snap
         std::shared_ptr<QTextDocument> document;
         {
             SNOW_SHOT_PIN_PERF_SCOPE("clipboard.text_document_layout");
-            document = makeDocument(snapshot.text, false, &plainText, checked, retained,
+            document = makeDocument(snapshot.text, false, &plainText, options, retained,
                                     snapshot.textStyle, snapshot.textFormat);
         }
         if (document != nullptr) {
             std::optional<ScreenshotClipboardContent> result;
             {
                 SNOW_SHOT_PIN_PERF_SCOPE("clipboard.text_document_render");
-                result = renderTextDocument(
-                    document, plainText, snapshot.devicePixelRatio, snapshot.baseColor, cancelled,
-                    checked, retained + snapshot.text.size() * 32, snapshot.textStyle);
+                result =
+                    renderTextDocument(document, plainText, snapshot.devicePixelRatio, options,
+                                       retained + snapshot.text.size() * 32, snapshot.textStyle);
             }
             if (result.has_value()) {
                 result->originalContent.html = std::move(snapshot.html);
@@ -1541,9 +1720,12 @@ bool ScreenshotClipboardContentReader::prepareAnimationDisplay(ScreenshotClipboa
 
 std::optional<ScreenshotClipboardContent> ScreenshotClipboardContentReader::renderOriginalText(
     const ScreenshotClipboardOriginalContent& original, qreal devicePixelRatio,
-    const QColor& baseColor, AllocationCheck allocate,
-    std::optional<PinnedColorSwatchStyle> colorSwatchStyle) {
-    if (!snow_shot::storage::isValidPinnedTextFormat(original.textFormat) ||
+    const TextRenderOptions& options, QSize* naturalSize) {
+    if (naturalSize)
+        *naturalSize = {};
+    if (cancellationRequested(options.cancelled) ||
+        (options.thumbnailSize && options.thumbnailSize->isEmpty()) ||
+        !snow_shot::storage::isValidPinnedTextFormat(original.textFormat) ||
         (original.textStyle && !original.textStyle->isValid()) ||
         (original.html.isEmpty() && original.text.isEmpty())) {
         return std::nullopt;
@@ -1556,15 +1738,27 @@ std::optional<ScreenshotClipboardContent> ScreenshotClipboardContentReader::rend
         original.textFormat == PinnedTextFormat::PlainText) {
         const auto values = parsePinnedColorSwatch(original.text);
         const QSize logicalSize = original.textStyle->colorSwatchSize;
+        if (!std::isfinite(devicePixelRatio) || devicePixelRatio <= 0 || devicePixelRatio > 16)
+            return {};
+        const QSize fullSize(qCeil(logicalSize.width() * devicePixelRatio),
+                             qCeil(logicalSize.height() * devicePixelRatio));
+        if (naturalSize)
+            *naturalSize = fullSize;
+        if (options.thumbnailSize)
+            devicePixelRatio =
+                std::min(devicePixelRatio,
+                         std::min(qreal(options.thumbnailSize->width()) / logicalSize.width(),
+                                  qreal(options.thumbnailSize->height()) / logicalSize.height()));
         if (!values || !std::isfinite(devicePixelRatio) || devicePixelRatio <= 0 ||
             devicePixelRatio > 16 ||
             !admitImage(QSize(qCeil(logicalSize.width() * devicePixelRatio),
                               qCeil(logicalSize.height() * devicePixelRatio)),
-                        retained + 32768, allocate))
+                        retained + 32768, options.allocate) ||
+            cancellationRequested(options.cancelled))
             return {};
-        PinnedColorSwatchStyle style = colorSwatchStyle.value_or(PinnedColorSwatchStyle{});
+        PinnedColorSwatchStyle style = options.colorSwatchStyle.value_or(PinnedColorSwatchStyle{});
         style.font.setFamily(original.textStyle->fontFamily);
-        if (!colorSwatchStyle) {
+        if (!options.colorSwatchStyle) {
             style.background = original.textStyle->backgroundColor;
             style.foreground = original.textStyle->textColor;
             style.secondary = style.foreground;
@@ -1576,7 +1770,7 @@ std::optional<ScreenshotClipboardContent> ScreenshotClipboardContentReader::rend
             style.hslaLabel = QCoreApplication::translate("PinnedColorSwatch", "HSLA:");
         }
         auto rendered = renderPinnedColorSwatch(*values, style, devicePixelRatio, logicalSize);
-        if (rendered.image.isNull())
+        if (rendered.image.isNull() || cancellationRequested(options.cancelled))
             return {};
         ScreenshotClipboardContent result;
         result.kind = ScreenshotClipboardContentKind::FormattedText;
@@ -1589,18 +1783,19 @@ std::optional<ScreenshotClipboardContent> ScreenshotClipboardContentReader::rend
     }
     if (!original.html.isEmpty()) {
         document =
-            makeDocument(original.html, true, &plainText, allocate, retained, original.textStyle);
+            makeDocument(original.html, true, &plainText, options, retained, original.textStyle);
     }
     if (document == nullptr && !original.text.isEmpty()) {
-        document = makeDocument(original.text, false, &plainText, allocate, retained,
+        document = makeDocument(original.text, false, &plainText, options, retained,
                                 original.textStyle, original.textFormat);
     }
     if (document == nullptr) {
         return std::nullopt;
     }
-    auto result = renderTextDocument(
-        document, plainText, devicePixelRatio, baseColor, {}, allocate,
-        retained + std::max(original.html.size(), original.text.size()) * 32, original.textStyle);
+    auto result =
+        renderTextDocument(document, plainText, devicePixelRatio, options,
+                           retained + std::max(original.html.size(), original.text.size()) * 32,
+                           original.textStyle, naturalSize);
     if (result.has_value()) {
         result->originalContent = original;
     }

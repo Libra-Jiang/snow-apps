@@ -1,5 +1,5 @@
 #include "snow_shot/presentation/screenshotexportartifact.h"
-#include "snow_shot/presentation/screenshotexportcache.h"
+#include "snow_shot/presentation/screenshothidpiimagescaling.h"
 #include "../src/presentation/services/screenshotexportfiletransfer_p.h"
 #include <QUuid>
 #include "snow_shot/presentation/screenshotselectionshadowrenderer.h"
@@ -13,9 +13,9 @@
 #include <QFile>
 #include <QJsonDocument>
 
-#include "snow_draw_engine_qt/snow_canvas_runtime.h"
-#include "snow_draw_engine_qt/snow_canvas_image.h"
-#include "../../snow_draw_engine_qt/src/rendering/snow_canvas_export.h"
+#include "snow_draw_qt/snow_canvas_runtime.h"
+#include "snow_draw_qt/snow_canvas_image.h"
+#include "../../snow_draw_qt/src/rendering/snow_canvas_export.h"
 #include "../../test-support/virtualmemory.h"
 
 #include <QCoreApplication>
@@ -36,6 +36,7 @@
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
 #include <functional>
 #include <iostream>
 #include <limits>
@@ -123,6 +124,378 @@ ScreenshotImageRowSource rowSourceFor(const QImage& source, std::function<bool()
         return true;
     };
     return rows;
+}
+
+void scaledImageReleasesOriginalStorage() {
+    auto bytes = std::make_shared<QByteArray>(37 * 19 * 4, char(127));
+    const std::weak_ptr<QByteArray> originalStorage = bytes;
+    QImage image(
+        reinterpret_cast<uchar*>(bytes->data()), 37, 19, 37 * 4, QImage::Format_RGBA8888,
+        [](void* owner) { delete static_cast<std::shared_ptr<QByteArray>*>(owner); },
+        new std::shared_ptr<QByteArray>(bytes));
+    bytes.reset();
+    ScreenshotExportArtifact artifact(
+        ScreenshotExportSource::fromImage(std::move(image)).withOutputScale(0.5));
+    QObject receiver;
+    QImage scaled;
+    require(artifact.requestImage(&receiver, [&](auto result) { scaled = result.image; }),
+            "scaled image must schedule");
+    processUntil([&] { return !scaled.isNull() && originalStorage.expired(); });
+    require(scaled.size() == QSize(19, 10) && artifact.isValid(),
+            "scaled artifact remains valid after releasing original pixels");
+    bool copied = false;
+    require(artifact.requestImage(&receiver,
+                                  [&](auto result) {
+                                      require(hasSamePixels(result.image, scaled),
+                                              "subsequent requests use cached pixels");
+                                      copied = true;
+                                  }),
+            "cached scaled image must schedule");
+    processUntil([&] { return copied; });
+}
+
+void scaledRowsReusePixelsAndFallBackWhenCacheAdmissionFails() {
+    QImage original(QSize(257, 513), QImage::Format_RGBA8888);
+    original.fill(QColor(12, 45, 78, 123));
+    const QSize output = screenshotHiDpiImageSize(original.size(), 0.5);
+    for (const bool rejectCache : {false, true}) {
+        std::atomic_int reads = 0;
+        std::atomic_int materializations = 0;
+        std::atomic<qint64> retained = 0;
+        std::atomic<qint64> scratch = 0;
+        {
+            auto source = ScreenshotExportSource::fromProducer(
+                [&](const ScreenshotExportCancellation&) {
+                    ++materializations;
+                    return original;
+                },
+                [&](auto cancelled) {
+                    auto rows = rowSourceFor(original, std::move(cancelled));
+                    auto read = rows.readRows;
+                    rows.readRows = [&, read](int first, int count, qsizetype stride, uchar* pixels,
+                                              qsizetype capacity) {
+                        if (!rejectCache)
+                            require(ScreenshotExportCoordinator::shared().activeWorkingBytes() >=
+                                        qint64(output.width()) * output.height() * 4,
+                                    "scaled pixel preparation must be admitted by the coordinator");
+                        ++reads;
+                        return read(first, count, stride, pixels, capacity);
+                    };
+                    rows.reserveResources = [&](qint64 persistent, qint64 temporary,
+                                                QString*) -> std::shared_ptr<void> {
+                        if (rejectCache && temporary == 0 &&
+                            persistent == qint64(output.width()) * output.height() * 4)
+                            return {};
+                        retained += persistent;
+                        scratch += temporary;
+                        return std::shared_ptr<void>(new int{},
+                                                     [&, persistent, temporary](void* p) {
+                                                         delete static_cast<int*>(p);
+                                                         retained -= persistent;
+                                                         scratch -= temporary;
+                                                     });
+                    };
+                    return rows;
+                });
+            source.setOutputScale(0.5);
+            ScreenshotExportArtifact artifact(std::move(source));
+            QObject receiver;
+            ScreenshotImageRowSource rows;
+            require(artifact.requestRowSource(
+                        &receiver,
+                        [&](auto result, const QString& error) {
+                            require(error.isEmpty(), "scaled rows must prepare without an error");
+                            rows = std::move(result);
+                        }),
+                    "scaled row cache must schedule");
+            processUntil([&] { return rows.isValid(); });
+            require(rows.backingImage.isNull() == rejectCache,
+                    "scaled rows cache admitted output and stream after cache denial");
+            if (!rejectCache)
+                require(scratch == 0 && retained == qint64(output.width()) * output.height() * 4,
+                        "only output pixel admission survives cache preparation");
+            const int readsAfterPreparation = reads;
+            QImage raster;
+            require(artifact.requestImage(&receiver, [&](auto result) { raster = result.image; }),
+                    "row-backed raster request must schedule");
+            processUntil([&] { return !raster.isNull(); });
+            require(raster.size() == output && materializations == 0,
+                    "raster consumers use scaled rows without materializing the native source");
+            for (auto compression :
+                 {ScreenshotCompressionLevel::Low, ScreenshotCompressionLevel::High}) {
+                bool encoded = false;
+                require(artifact.requestPng(
+                            &receiver, compression,
+                            [&](auto result) {
+                                require(result.succeeded() && result.image.pixelSize() == output,
+                                        "each PNG encoding must use the scaled pixels");
+                                encoded = true;
+                            }),
+                        "different PNG encodings must schedule");
+                processUntil([&] { return encoded; });
+            }
+            require(rejectCache || reads == readsAfterPreparation,
+                    "different encoders and raster consumers must reuse cached scaled pixels");
+        }
+        processUntil([&] { return retained == 0 && scratch == 0; });
+    }
+    std::atomic_int reads = 0;
+    auto source = ScreenshotExportSource::fromProducer({}, [&](auto cancelled) {
+        ScreenshotImageRowSource rows;
+        rows.size = QSize(20000, 10000);
+        rows.cancellationRequested = std::move(cancelled);
+        rows.readRows = [&](int, int, qsizetype, uchar*, qsizetype) {
+            ++reads;
+            return false;
+        };
+        return rows;
+    });
+    source.setOutputScale(0.5);
+    ScreenshotExportArtifact artifact(std::move(source));
+    QObject receiver;
+    bool ready = false;
+    require(artifact.requestRowSource(
+                &receiver,
+                [&](auto rows, const QString& error) {
+                    require(
+                        rows.isValid() && rows.size == QSize(10000, 5000) && error.isEmpty() &&
+                            rows.backingImage.isNull() && reads == 0,
+                        "large scaled outputs must remain lazy without allocating a full raster");
+                    ready = true;
+                }),
+            "large scaled row source must schedule");
+    processUntil([&] { return ready; });
+}
+
+void derivedArtifactsShareNativeRowsAndCancelIndependently() {
+    QObject receiver;
+    const QImage original = testImage();
+    for (const bool rowOnly : {false, true}) {
+        int loads = 0;
+        int materializations = 0;
+        std::function<void(QImage)> deliver;
+        ScreenshotClipboardAppearance appearance;
+        appearance.rasterSize = original.size();
+        appearance.checkerboardEnabled = true;
+        auto source = rowOnly ? ScreenshotExportSource::fromProducer(
+                                    [&](const ScreenshotExportCancellation&) {
+                                        ++materializations;
+                                        return original;
+                                    },
+                                    [&](auto cancelled) {
+                                        ++loads;
+                                        return rowSourceFor(original, std::move(cancelled));
+                                    },
+                                    {}, appearance)
+                              : ScreenshotExportSource::fromImageLoader(
+                                    [&](QObject*, auto complete) {
+                                        ++loads;
+                                        deliver = std::move(complete);
+                                        return true;
+                                    },
+                                    {}, appearance);
+        auto native = std::make_shared<ScreenshotExportArtifact>(std::move(source));
+        const std::weak_ptr<ScreenshotExportArtifact> retainedNative = native;
+        ScreenshotExportArtifact scaled(
+            ScreenshotExportSource::fromArtifact(native).withOutputScale(0.5));
+        ScreenshotExportArtifact cancelled(
+            ScreenshotExportSource::fromArtifact(native).withOutputScale(0.5));
+        int cancelledCallbacks = 0;
+        QImage nativeImage;
+        QImage scaledImage;
+        require(
+            cancelled.requestImage(&receiver, [&](auto) { ++cancelledCallbacks; }) &&
+                scaled.requestImage(&receiver, [&](auto result) { scaledImage = result.image; }),
+            "derived outputs subscribe to the shared native acquisition");
+        cancelled.cancel();
+        require(!native->isCancelled(), "cancelling an output does not cancel native consumers");
+        if (!rowOnly) {
+            require(loads == 1 && deliver, "derived outputs acquire an async image only once");
+            deliver(original);
+        }
+        processUntil([&] { return !scaledImage.isNull(); });
+        require(scaledImage.size() == QSize(19, 10) && loads == 1 && materializations == 0 &&
+                    cancelledCallbacks == 0,
+                "scaled outputs share rows without native materialization or cancelled delivery");
+        const auto metadata = scaled.clipboardAppearance();
+        require(metadata && metadata->rasterSize == scaledImage.size() &&
+                    metadata->checkerboardEnabled,
+                "derived outputs preserve clipboard appearance with scaled dimensions");
+        bool encoded = false;
+        require(scaled.requestCanonicalPng(&receiver,
+                                           [&](auto result) {
+                                               require(result.succeeded() &&
+                                                           result.image.pixelSize() ==
+                                                               scaledImage.size(),
+                                                       "derived encoding uses the prepared scale");
+                                               encoded = true;
+                                           }),
+                "derived PNG encoding schedules");
+        processUntil([&] { return encoded; });
+        require(native->requestImage(&receiver, [&](auto result) { nativeImage = result.image; }),
+                "native pin and history remain available after a derived export");
+        processUntil([&] { return !nativeImage.isNull(); });
+        require(hasSamePixels(nativeImage, original) && loads == 1,
+                "derived output does not alter native pixels or repeat row acquisition");
+        ScreenshotExportArtifact unscaled(ScreenshotExportSource::fromArtifact(native));
+        ScreenshotImageRowSource rows;
+        require(unscaled.requestRowSource(&receiver,
+                                          [&](auto value, QString error) {
+                                              require(error.isEmpty(),
+                                                      "unscaled derived rows succeed");
+                                              rows = std::move(value);
+                                          }),
+                "unscaled outputs may share native rows");
+        processUntil([&] { return rows.isValid(); });
+        unscaled.cancel();
+        require(rows.cancellationRequested && rows.cancellationRequested() &&
+                    !native->isCancelled(),
+                "borrowed row cancellation belongs to the derived output");
+        native.reset();
+        require(!retainedNative.expired(), "derived output retains its native row owner");
+    }
+    ScreenshotExportArtifact invalid(ScreenshotExportSource::fromArtifact({}));
+    require(!invalid.isValid(), "missing native artifacts cannot become export sources");
+    auto failed = std::make_shared<ScreenshotExportArtifact>(
+        ScreenshotExportSource::fromImageLoader([](QObject*, auto) { return false; }));
+    ScreenshotExportArtifact derived(
+        ScreenshotExportSource::fromArtifact(failed).withOutputScale(0.5));
+    bool failedDelivered = false;
+    require(derived.requestImage(
+                &receiver,
+                [&](auto result) {
+                    require(!result.succeeded() && !result.error.isEmpty(),
+                            "native acquisition errors reach derived output consumers");
+                    failedDelivered = true;
+                }),
+            "failed derived output request is accepted");
+    processUntil([&] { return failedDelivered; });
+}
+
+void hiDpiOutputScalingIsSharedByEveryConsumer() {
+    derivedArtifactsShareNativeRowsAndCancelIndependently();
+    scaledImageReleasesOriginalStorage();
+    scaledRowsReusePixelsAndFallBackWhenCacheAdmissionFails();
+    QImage original = testImage();
+    original.setPixelColor(0, 0, QColor(50, 100, 150, 20));
+    const auto originalCopy = original.copy();
+    for (const int kind : {0, 1, 2}) {
+        QObject receiver;
+        QTemporaryDir directory;
+        int loads = 0;
+        std::function<void(QImage)> deliver;
+        ScreenshotClipboardAppearance appearance;
+        appearance.rasterSize = original.size();
+        appearance.checkerboardEnabled = true;
+        ScreenshotExportSource source;
+        if (kind == 0)
+            source = ScreenshotExportSource::fromImage(original, {}, appearance);
+        else if (kind == 1)
+            source = ScreenshotExportSource::fromImageLoader(
+                [&](QObject*, auto done) {
+                    ++loads;
+                    deliver = std::move(done);
+                    return true;
+                },
+                {}, appearance);
+        else
+            source = ScreenshotExportSource::fromProducer(
+                [&](const ScreenshotExportCancellation&) {
+                    ++loads;
+                    return original;
+                },
+                [original](auto cancelled) { return rowSourceFor(original, std::move(cancelled)); },
+                {}, appearance);
+        source.setOutputScale(100.0 / 150.0);
+        ScreenshotExportArtifact artifact(std::move(source));
+        QImage raster;
+        ScreenshotImageRowSource rows;
+        QByteArray png;
+        ScreenshotClipboardPayload clipboard;
+        int completed = 0;
+        // Rows go first so row-backed sources cannot accidentally depend on materialization.
+        require(artifact.requestRowSource(&receiver,
+                                          [&](auto result, const QString& error) {
+                                              require(result.isValid() && error.isEmpty(),
+                                                      "scaled rows must be available");
+                                              rows = std::move(result);
+                                              ++completed;
+                                          }),
+                "scaled row request must schedule");
+        require(artifact.requestCanonicalPng(
+                    &receiver,
+                    [&](auto result) {
+                        require(result.succeeded(), "scaled canonical PNG must encode");
+                        png = result.image.bytes();
+                        require(result.image.pixelSize() == QSize(25, 13),
+                                "scaled PNG must expose the final raster dimensions");
+                        ++completed;
+                    }),
+                "scaled PNG request must schedule");
+        if (kind == 1) {
+            require(loads == 1 && deliver, "async scaling must acquire its source once");
+            deliver(original);
+        }
+        processUntil([&] { return completed == 2; });
+        require(kind != 2 || loads == 0,
+                "row-based PNG export must not materialize a complete scrolling source");
+        require(rows.size == QSize(25, 13), "scaled rows must share the PNG dimensions");
+        require(artifact.requestImage(&receiver,
+                                      [&](auto result) {
+                                          require(result.succeeded(), "scaled raster must render");
+                                          raster = result.image;
+                                          ++completed;
+                                      }),
+                "scaled raster request must schedule");
+        require(artifact.requestClipboard(&receiver,
+                                          [&](auto result) {
+                                              require(result.succeeded(),
+                                                      "scaled clipboard must prepare");
+                                              clipboard = std::move(result.payload);
+                                              ++completed;
+                                          }),
+                "scaled clipboard request must schedule");
+        require(artifact.requestSaveToPath(&receiver,
+                                           directory.filePath(QStringLiteral("scaled.png")),
+                                           ScreenshotImageFileFormat::Png, {},
+                                           [&](auto result) {
+                                               require(result.succeeded(), "scaled file must save");
+                                               ++completed;
+                                           }),
+                "scaled file request must schedule");
+        processUntil([&] { return completed == 5; });
+        require(kind != 2 || loads == 0,
+                "scaled raster and encoding consumers must share the prepared row pixels");
+        const auto decoded =
+            snow_shot::image_codec::decode(png, snow::image::Format::png, "scaled.png");
+        require(
+            raster.size() == QSize(25, 13) && hasSamePixels(raster, decoded) &&
+                hasSamePixels(QImage(directory.filePath(QStringLiteral("scaled.png"))), raster) &&
+                hasSamePixels(QImage::fromData(clipboard.pngBytes(), "PNG"), raster),
+            "raster, rows, clipboard and file consumers must apply the scale exactly once");
+        const auto metadata = decodeScreenshotClipboardAppearance(clipboard.appearanceBytes());
+        require(metadata && metadata->rasterSize == raster.size() && metadata->checkerboardEnabled,
+                "clipboard metadata must describe the scaled raster");
+        require(raster.colorSpace() == QColorSpace(QColorSpace::SRgb) &&
+                    raster.pixelColor(0, 0).alpha() < 255 && original == originalCopy,
+                "scaling must preserve sRGB, transparency and the original capture");
+        require(kind != 1 || loads == 1, "all async consumers must reuse the captured source");
+    }
+    QObject receiver;
+    std::function<void(QImage)> deliver;
+    auto source = ScreenshotExportSource::fromImageLoader([&](QObject*, auto callback) {
+        deliver = std::move(callback);
+        return true;
+    });
+    source.setOutputScale(0.5);
+    ScreenshotExportArtifact cancelled(std::move(source));
+    int callbacks = 0;
+    require(cancelled.requestImage(&receiver, [&](auto) { ++callbacks; }),
+            "cancellable scaled image must schedule");
+    cancelled.cancel();
+    deliver(original);
+    QCoreApplication::processEvents();
+    require(callbacks == 0, "cancelled scaled exports must not publish results");
 }
 
 void clipboardUsesConfiguredCompression() {
@@ -1004,7 +1377,7 @@ void windowNamesSurviveAsynchronousFileExports() {
             "window variable settings must initialize");
     const auto shutdown = qScopeGuard([&] { storage.shutdown(); });
     const snow_shot::storage::ScreenshotSettings settings;
-    const QString folder = directory.filePath(QStringLiteral("{AN}/{YYYY}"));
+    const QString folder = directory.filePath(QStringLiteral("{AN}/{SCREEN}/{YYYY}"));
     const QString filename = QStringLiteral("{WN}_{HH-mm-ss}");
     require(settings.setImageSaveDirectory(folder) && settings.setAutoSaveFilenameFormat(filename),
             "window templates must persist");
@@ -1018,7 +1391,8 @@ void windowNamesSurviveAsynchronousFileExports() {
                 deliver = std::move(callback);
                 return true;
             }));
-        artifact.setWindowNames({QStringLiteral("Browser"), QStringLiteral("Tab {YYYY}/A")});
+        artifact.setExportContext({QStringLiteral("Browser"), QStringLiteral("Tab {YYYY}/A"),
+                                   QStringLiteral("Display-2")});
         std::optional<ScreenshotExportTaskResult> result;
         const auto complete = [&](ScreenshotExportTaskResult value) { result = std::move(value); };
         require(quick ? artifact.requestQuickSave(&receiver, complete, timestamp)
@@ -1027,19 +1401,19 @@ void windowNamesSurviveAsynchronousFileExports() {
                             complete, {}, timestamp),
                 "window metadata export must be accepted");
         // A pending save owns its names even if its artifact is reused before image delivery.
-        artifact.setWindowNames({QStringLiteral("Changed"), QStringLiteral("Changed")});
+        artifact.setExportContext({QStringLiteral("Changed"), QStringLiteral("Changed")});
         processUntil([&] { return static_cast<bool>(deliver); });
         deliver(testImage());
         processUntil([&] { return result.has_value(); });
         require(result->succeeded() &&
-                    result->savedPath.contains(QStringLiteral("/Browser/2026/")) &&
+                    result->savedPath.contains(QStringLiteral("/Browser/Display-2/2026/")) &&
                     QFileInfo(result->savedPath)
                         .fileName()
                         .startsWith(QStringLiteral("Tab {YYYY}_A_12-34-56")),
                 "automatic and quick saves must keep request metadata and literal title braces");
     }
     ScreenshotExportArtifact clipboard(ScreenshotExportSource::fromImage(testImage()));
-    clipboard.setWindowNames({QStringLiteral("App"), QStringLiteral("Window")});
+    clipboard.setExportContext({QStringLiteral("App"), QStringLiteral("Window")});
     bool copied = false;
     require(clipboard.requestClipboardFile(
                 &receiver, ScreenshotImageFileFormat::Png, QStringLiteral("{AN}_{WN}"), {},
@@ -1053,7 +1427,7 @@ void windowNamesSurviveAsynchronousFileExports() {
                     copied = true;
                 }),
             "clipboard request must be accepted");
-    clipboard.setWindowNames({QStringLiteral("Changed"), QStringLiteral("Changed")});
+    clipboard.setExportContext({QStringLiteral("Changed"), QStringLiteral("Changed")});
     processUntil([&] { return copied; });
     ScreenshotExportArtifact later(ScreenshotExportSource::fromImage(testImage()));
     std::optional<ScreenshotExportTaskResult> result;
@@ -1062,8 +1436,8 @@ void windowNamesSurviveAsynchronousFileExports() {
                 timestamp),
             "an export without live metadata must still save");
     processUntil([&] { return result.has_value(); });
-    require(result->succeeded() &&
-                result->savedPath.endsWith(QStringLiteral("/Unknown/2026/Unknown_12-34-56.png")),
+    require(result->succeeded() && result->savedPath.endsWith(QStringLiteral(
+                                       "/Unknown/Unknown/2026/Unknown_12-34-56.png")),
             "later exports must use Unknown rather than current desktop names");
 }
 
@@ -1529,6 +1903,47 @@ void fileEncodingsCoalesceAndNormalizeOptions() {
     }
 }
 
+QByteArray readExportFile(const QString& path) {
+    QFile file(path);
+    return file.open(QIODevice::ReadOnly) ? file.readAll() : QByteArray();
+}
+
+void automaticSaveRetriesANameTakenDuringEncoding() {
+    QTemporaryDir output;
+    require(output.isValid(), "create an automatic save destination");
+    const auto write = [](const QString& path, QByteArrayView contents) {
+        QFile file(path);
+        return file.open(QIODevice::WriteOnly | QIODevice::NewOnly) &&
+               file.write(contents.data(), contents.size()) == contents.size();
+    };
+    const auto occupied = output.filePath(QStringLiteral("Race_1.png"));
+    require(write(output.filePath(QStringLiteral("Race.png")), "existing"),
+            "force automatic save to choose a numbered filename");
+
+    QImage image(48, 32, QImage::Format_RGBA8888);
+    image.fill(Qt::cyan);
+    auto rows = snow_shot::image_codec::srgbRowSource(image);
+    const auto readRows = rows.readRows;
+    rows.backingImage = {};
+    rows.readRegion = {};
+    bool placed = false;
+    rows.readRows = [&](int first, int count, qsizetype stride, uchar* data, qsizetype capacity) {
+        if (!placed) {
+            require(write(occupied, "batch export"), "take the candidate while encoding");
+            placed = true;
+        }
+        return readRows(first, count, stride, data, capacity);
+    };
+    auto saved = ScreenshotImageFileService::saveAutomatically(
+        rows, {output.path()}, ScreenshotImageFileFormat::Png, QStringLiteral("Race"),
+        QDateTime::currentDateTime(), {}, {}, {}, true);
+    require(placed && saved.succeeded() && readExportFile(occupied) == "batch export" &&
+                saved.path == output.filePath(QStringLiteral("Race_2.png")) &&
+                QImage(saved.path).pixelColor(0, 0) == Qt::cyan && saved.reader &&
+                saved.reader->readAll() == readExportFile(saved.path),
+            "automatic save retries the filename with its completed bytes and retained reader");
+}
+
 void stagedFilesPublishExclusivelyWithBoundedFallback() {
     QTemporaryDir directory;
     const QString source = directory.filePath(QStringLiteral("source"));
@@ -1538,29 +1953,54 @@ void stagedFilesPublishExclusivelyWithBoundedFallback() {
         require(file.open(QIODevice::WriteOnly) && file.write(bytes) == bytes.size(),
                 "create immutable staged fixture");
     }
-    for (const bool link : {true, false}) {
-        const auto destination =
-            directory.filePath(link ? QStringLiteral("linked") : QStringLiteral("copied"));
-        QString error;
-        require(screenshot_export_file_transfer::publishExclusive(source, destination, {}, &error,
-                                                                  link),
-                "exclusive staged publication succeeds");
-        QFile file(destination);
-        require(file.open(QIODevice::ReadOnly) && file.readAll() == bytes &&
-                    QFileInfo::exists(source),
-                "published bytes match and staging survives for companion rollback");
-        require(!screenshot_export_file_transfer::publishExclusive(source, destination, {}, &error,
-                                                                   link),
-                "existing destinations cannot be overwritten by either transfer path");
-        file.close();
-        require(file.remove(), "published fixture can be removed independently");
-        int checkpoints = 0;
-        require(!screenshot_export_file_transfer::publishExclusive(
-                    source, destination, [&] { return ++checkpoints >= 3; }, &error, false) &&
-                    !QFileInfo::exists(destination),
-                "mid-copy cancellation removes only our partial destination");
-        require(QFileInfo(source).size() == bytes.size(), "cancelled transfer preserves staging");
+    namespace transfer = screenshot_export_file_transfer;
+    const auto destination = directory.filePath(QStringLiteral("exported"));
+    const auto clipboard = directory.filePath(QStringLiteral("clipboard"));
+    const auto stagedFiles = [&] {
+        return QDir(directory.path())
+            .entryList({QStringLiteral(".snow-shot-*")}, QDir::Files | QDir::Hidden);
+    };
+    bool sawStaging = false;
+    bool visibleDuringCopy = false;
+    const auto interrupted = transfer::publishExclusive(source, destination, [&] {
+        visibleDuringCopy |= QFileInfo::exists(destination);
+        sawStaging |= !stagedFiles().isEmpty();
+        return sawStaging;
+    });
+    require(!interrupted.success && sawStaging && !visibleDuringCopy && stagedFiles().isEmpty() &&
+                !QFileInfo::exists(destination) && readExportFile(source) == bytes,
+            "cancellation removes only the staging file and never exposes partial content");
+
+    require(transfer::publishExclusive(source, destination, {}).success &&
+                readExportFile(destination) == bytes && stagedFiles().isEmpty(),
+            "publish an independent copy of the completed encoding");
+    QFile edited(destination);
+    require(edited.open(QIODevice::WriteOnly) && edited.write("edited") == 6,
+            "edit the user-visible file");
+    edited.close();
+    require(transfer::publishExclusive(source, destination, {}).conflict &&
+                readExportFile(destination) == QByteArrayLiteral("edited") &&
+                readExportFile(source) == bytes,
+            "editing the exported file leaves the cache intact and retry cannot overwrite it");
+
+    require(!transfer::publishClipboardFile(source, clipboard, [] { return true; }).success &&
+                !QFileInfo::exists(clipboard),
+            "a cancelled clipboard export creates no link");
+    require(transfer::publishClipboardFile(source, clipboard, {}).success &&
+                transfer::publishClipboardFile(source, clipboard, {}).conflict,
+            "clipboard publication claims its own filename exclusively");
+    std::error_code error;
+    const auto original = QFileInfo(source).filesystemFilePath();
+    const QFileInfo probe(directory.filePath(QStringLiteral("probe")));
+    std::filesystem::create_hard_link(original, probe.filesystemFilePath(), error);
+    if (!error) {
+        require(
+            std::filesystem::equivalent(original, QFileInfo(clipboard).filesystemFilePath(), error),
+            "clipboard publication reuses the encoding when the volume supports hard links");
+        require(QFile::remove(probe.filePath()), "remove test link");
     }
+    require(QFile::remove(source) && readExportFile(clipboard) == bytes,
+            "the clipboard file survives removal of the editor cache");
 }
 
 ScreenshotExportSource sharedEncodingSource(const QImage& image, bool loaded) {
@@ -1574,12 +2014,6 @@ ScreenshotExportSource sharedEncodingSource(const QImage& image, bool loaded) {
 }
 
 void commandsShareEncodingsWithoutSharingCancellation(const QImage& image, bool loaded) {
-    ScreenshotExportCache::encodedBytes().clear();
-    ScreenshotExportCache::encodedFiles().clear();
-    const auto cleanup = qScopeGuard([] {
-        ScreenshotExportCache::encodedBytes().clear();
-        ScreenshotExportCache::encodedFiles().clear();
-    });
     const auto key = QUuid::createUuid().toByteArray();
     std::atomic_int encodings = 0;
     QSemaphore release;
@@ -1609,7 +2043,7 @@ void commandsShareEncodingsWithoutSharingCancellation(const QImage& image, bool 
                 "prepare PNG subscribers before holding the encoder");
     processUntil([&] { return ready == 2; });
     int callbacks = 0;
-    QByteArray held;
+    snow_shot::storage::PreparedPngImage held;
     require(first->requestPng(&receiver, ScreenshotCompressionLevel::Low,
                               [&](ScreenshotExportEncodingResult) { ++callbacks; }),
             "first shared PNG request starts");
@@ -1618,7 +2052,7 @@ void commandsShareEncodingsWithoutSharingCancellation(const QImage& image, bool 
                                [&](ScreenshotExportEncodingResult result) {
                                    require(result.succeeded(),
                                            "surviving command encodes successfully");
-                                   held = result.image.bytes();
+                                   held = std::move(result.image);
                                    ++callbacks;
                                }),
             "second shared PNG request starts");
@@ -1629,41 +2063,44 @@ void commandsShareEncodingsWithoutSharingCancellation(const QImage& image, bool 
     require(encodings == 1, "commands coalesce PNG encoding across first-owner cancellation");
     const auto expected =
         image.convertedToColorSpace(QColorSpace::SRgb).convertToFormat(QImage::Format_RGBA8888);
-    require(hasSamePixels(QImage::fromData(held, "PNG"), expected),
+    require(hasSamePixels(QImage::fromData(held.bytes(), "PNG"), expected),
             "shared PNG preserves source alpha and lazy color conversion");
+    require(second->requestPng(&receiver, ScreenshotCompressionLevel::Low,
+                               [&](ScreenshotExportEncodingResult result) {
+                                   require(result.image.sharedBytes() == held.sharedBytes(),
+                                           "the current command reuses its completed encoding");
+                                   ++callbacks;
+                               }),
+            "warm PNG request starts on the current command");
+    require(callbacks == 2 && encodings == 1, "current command needs no additional encoder");
+    const std::weak_ptr<const QByteArray> lifetime = held.sharedBytes();
+    second->cancel();
+    require(hasSamePixels(QImage::fromData(held.bytes(), "PNG"), expected),
+            "borrowed PNG stays readable after its originating command ends");
+    held = {};
+    processUntil([&] { return lifetime.expired(); });
     second.reset();
     auto repeated = make();
     require(repeated->requestPng(
                 &receiver, ScreenshotCompressionLevel::Low,
                 [&](ScreenshotExportEncodingResult result) {
-                    require(result.image.bytes().constData() == held.constData(),
-                            "completed encoding reuses immutable storage after commands die");
+                    require(
+                        result.succeeded() &&
+                            hasSamePixels(QImage::fromData(result.image.bytes(), "PNG"), expected),
+                        "a fresh command encodes the same source");
                     ++callbacks;
                 }),
-            "warm cross-command PNG request starts");
-    require(callbacks == 2 && encodings == 1, "warm PNG needs no worker or source pixels");
-    require(ScreenshotExportCache::encodedBytes().retainedBytes() == held.size(),
-            "shared PNG is charged once and excludes pixel donors");
+            "fresh PNG request starts after the current consumer releases its bytes");
+    processUntil([&] { return callbacks == 3; });
+    require(encodings == 2, "completed PNG storage is released with its last owner");
     require(repeated->requestPng(&receiver, ScreenshotCompressionLevel::High,
                                  [&](ScreenshotExportEncodingResult result) {
                                      require(result.succeeded(), "different compression encodes");
                                      ++callbacks;
                                  }),
             "different compression request starts");
-    processUntil([&] { return callbacks == 3; });
-    require(encodings == 2, "compression options separate shared entries");
-    repeated.reset();
-    ScreenshotExportCache::encodedBytes().clear();
-    auto afterTrim = make();
-    require(afterTrim->requestPng(&receiver, ScreenshotCompressionLevel::Low,
-                                  [&](ScreenshotExportEncodingResult result) {
-                                      require(result.image.bytes() == held,
-                                              "eviction preserves outstanding bytes");
-                                      ++callbacks;
-                                  }),
-            "PNG re-encodes after memory trim");
     processUntil([&] { return callbacks == 4; });
-    require(encodings == 3, "memory trim releases cached outputs");
+    require(encodings == 3, "compression options separate the current command's encodings");
     auto changed = make(key + "changed");
     require(changed->requestPng(&receiver, ScreenshotCompressionLevel::Low,
                                 [&](ScreenshotExportEncodingResult result) {
@@ -1677,12 +2114,10 @@ void commandsShareEncodingsWithoutSharingCancellation(const QImage& image, bool 
 
 void commandsSharePreparedFilesAndKeepIndependentDestinations(const QImage& image, bool loaded,
                                                               bool spool) {
-    ScreenshotExportCache::encodedBytes().clear();
-    ScreenshotExportCache::encodedFiles().clear();
-    const auto cleanup = qScopeGuard([] {
-        ScreenshotExportCache::encodedBytes().clear();
-        ScreenshotExportCache::encodedFiles().clear();
-    });
+    const auto spools = [] {
+        return QDir::temp().entryList({QStringLiteral("snow-shot-export-*")}, QDir::Dirs);
+    };
+    const auto startingSpools = spool ? spools() : QStringList{};
     const auto key = QUuid::createUuid().toByteArray();
     QTemporaryDir directory;
     QObject receiver;
@@ -1717,6 +2152,7 @@ void commandsSharePreparedFilesAndKeepIndependentDestinations(const QImage& imag
     processUntil([&] { return ready == 3; });
     int completed = 0;
     QByteArray expected;
+    std::shared_ptr<QFile> retainedReader;
     auto saved = [&](ScreenshotExportTaskResult result) {
         QFile file(result.savedPath);
         require(result.succeeded() && file.open(QIODevice::ReadOnly),
@@ -1725,6 +2161,8 @@ void commandsSharePreparedFilesAndKeepIndependentDestinations(const QImage& imag
         if (expected.isEmpty())
             expected = bytes;
         require(bytes == expected, "independent destinations reuse identical encoded bytes");
+        if (result.reader)
+            retainedReader = std::move(result.reader);
         ++completed;
     };
     const ScreenshotImageEncodingOptions options{87, ScreenshotCompressionLevel::Low};
@@ -1737,7 +2175,8 @@ void commandsSharePreparedFilesAndKeepIndependentDestinations(const QImage& imag
             "first file subscriber owns the initial encoding request");
     processUntil([&] { return encodings == 1; });
     require(first->requestSaveToPath(&receiver, directory.filePath("first"),
-                                     ScreenshotImageFileFormat::Webp, options, saved) &&
+                                     ScreenshotImageFileFormat::Webp, options, saved, {}, {},
+                                     true) &&
                 second->requestSaveToPath(&receiver, directory.filePath("second"),
                                           ScreenshotImageFileFormat::Webp, options, saved),
             "concurrent commands start prepared file saves");
@@ -1754,36 +2193,43 @@ void commandsSharePreparedFilesAndKeepIndependentDestinations(const QImage& imag
     require(reference.succeeded() && referenceFile.open(QIODevice::ReadOnly) &&
                 referenceFile.readAll() == expected,
             "shared file bytes preserve native pixels and lazy color conversion");
+    QString stagingFile;
+    if (spool) {
+        for (const auto& entry : spools()) {
+            if (startingSpools.contains(entry))
+                continue;
+            QFile file(QDir::temp().filePath(entry + QStringLiteral("/encoded")));
+            if (file.open(QIODevice::ReadOnly) && file.readAll() == expected) {
+                stagingFile = file.fileName();
+                break;
+            }
+        }
+        require(!stagingFile.isEmpty(), "the active command owns a prepared file on disk");
+    }
+    require(first->requestSaveToPath(&receiver, directory.filePath("third"),
+                                     ScreenshotImageFileFormat::Webp, options, saved),
+            "the current command can save its prepared file again");
+    processUntil([&] { return completed == 3; });
+    require(encodings == 1, "the current command reuses its prepared file");
+
     first.reset();
     second.reset();
-    require((spool ? ScreenshotExportCache::encodedFiles() : ScreenshotExportCache::encodedBytes())
-                    .retainedBytes() == expected.size(),
-            "shared file cache charges only encoded bytes");
+    if (spool) {
+        const QString stagingDirectory = QFileInfo(stagingFile).absolutePath();
+        processUntil([&] { return !QFileInfo::exists(stagingDirectory); });
+    }
+    require(retainedReader && retainedReader->readAll() == expected,
+            "a returned reader survives the command and its prepared encoding");
     auto repeated = make();
-    require(repeated->requestSaveToPath(&receiver, directory.filePath("third"),
+    require(repeated->requestSaveToPath(&receiver, directory.filePath("fresh"),
                                         ScreenshotImageFileFormat::Webp, options, saved),
-            "warm prepared file save starts");
-    processUntil([&] { return completed == 3; });
-    require(encodings == 1, "prepared files survive original command destruction");
-    repeated.reset();
-    ScreenshotExportCache::encodedBytes().clear();
-    ScreenshotExportCache::encodedFiles().clear();
-    auto afterTrim = make();
-    require(afterTrim->requestSaveToPath(&receiver, directory.filePath("after-trim"),
-                                         ScreenshotImageFileFormat::Webp, options, saved),
-            "prepared file save starts after cache eviction");
+            "a fresh command can save after the previous prepared file is released");
     processUntil([&] { return completed == 4; });
-    require(encodings == 2, "evicting prepared files releases their shared encoding");
+    require(encodings == 2, "a fresh command prepares a new encoding");
 }
 
-void sharedEncodingCachesReleaseNativePixels() {
+void completedEncodingCommandsReleaseNativePixels() {
     for (const auto format : {ScreenshotImageFileFormat::Png, ScreenshotImageFileFormat::Webp}) {
-        ScreenshotExportCache::encodedBytes().clear();
-        ScreenshotExportCache::encodedFiles().clear();
-        const auto cleanup = qScopeGuard([] {
-            ScreenshotExportCache::encodedBytes().clear();
-            ScreenshotExportCache::encodedFiles().clear();
-        });
         auto pixels = std::make_shared<QImage>(
             testImage().convertToFormat(QImage::Format_ARGB32_Premultiplied));
         const std::weak_ptr<QImage> lifetime = pixels;
@@ -1799,20 +2245,20 @@ void sharedEncodingCachesReleaseNativePixels() {
         auto artifact = std::make_unique<ScreenshotExportArtifact>(std::move(source));
         QTemporaryDir directory;
         QObject receiver;
-        bool completed = false;
+        QString savedPath;
         require(artifact->requestSaveToPath(
                     &receiver, directory.filePath("output"), format, {},
                     [&](ScreenshotExportTaskResult result) {
                         require(result.succeeded(), "native snapshot encodes for lifetime test");
-                        completed = true;
+                        savedPath = result.savedPath;
                     }),
                 "native snapshot encoding starts");
-        processUntil([&] { return completed; });
+        processUntil([&] { return !savedPath.isEmpty(); });
         require(!lifetime.expired(), "the command still owns the original native pixel storage");
         artifact.reset();
         processUntil([&] { return lifetime.expired(); });
-        require(ScreenshotExportCache::encodedBytes().retainedBytes() > 0,
-                "completed shared encodings retain bytes without retaining source pixels");
+        require(QFileInfo::exists(savedPath),
+                "retiring a command releases native pixels and preserves the final output");
     }
 }
 
@@ -1844,7 +2290,42 @@ void sharedEncodingsCoverNativeAndConvertedImages() {
         for (const bool spool : {false, true})
             commandsSharePreparedFilesAndKeepIndependentDestinations(image, loaded, spool);
     }
-    sharedEncodingCachesReleaseNativePixels();
+    completedEncodingCommandsReleaseNativePixels();
+}
+
+void encodersScanOpacityOnlyWhenNeeded() {
+    using snow::image::Format;
+    const QImage image = testImage();
+    int scans = 0;
+    auto rows = rowSourceFor(image, {});
+    rows.classifyAlpha = [&scans](const std::function<bool()>&) {
+        ++scans;
+        return ScreenshotImageAlphaContent::Opaque;
+    };
+    const auto encode = [&](Format format, const snow::image::EncodeOptions& options = {}) {
+        QBuffer buffer;
+        require(buffer.open(QIODevice::WriteOnly) &&
+                    snow_shot::image_codec::encodeToDevice(rows, &buffer, format, options),
+                "the row-backed encoding fixture must succeed");
+        return buffer.data();
+    };
+
+    const auto bmp = encode(Format::bmp);
+    require(scans == 0 && hasSamePixels(QImage::fromData(bmp, "BMP"), image),
+            "BMP must encode the original pixels without scanning for opacity");
+    encode(Format::tiff);
+    encode(Format::webp);
+    require(scans == 0, "TIFF and WebP must skip the opacity scan");
+
+    const auto png = QImage::fromData(encode(Format::png), "PNG");
+    require(scans == 1 && !png.hasAlphaChannel() && hasSamePixels(png, image),
+            "PNG must use verified opacity to omit alpha and preserve the pixels");
+
+    snow::image::EncodeOptions verified;
+    verified.verified_alpha_content = snow::image::AlphaContent::opaque;
+    const auto verifiedPng = QImage::fromData(encode(Format::png, verified), "PNG");
+    require(scans == 1 && !verifiedPng.hasAlphaChannel() && hasSamePixels(verifiedPng, image),
+            "PNG must reuse explicitly verified opacity without scanning");
 }
 
 void pdfPayloadReusePreservesDestinationMetadata() {
@@ -2967,6 +3448,70 @@ void cancelledEncodersRetainEveryConsumerLease() {
     }
 }
 
+void cancelledEncodersDestroyArtifactOnGuiThread() {
+    enum class Output { Clipboard, Png, Bmp, Jpeg };
+    QTemporaryDir directory;
+    require(directory.isValid(), "cancelled artifact fixture needs an output directory");
+    QObject receiver;
+    for (const auto output : {Output::Clipboard, Output::Png, Output::Bmp, Output::Jpeg}) {
+        const auto entered = std::make_shared<std::atomic_bool>(false);
+        const auto released = std::make_shared<std::atomic_bool>(false);
+        const auto unblock = qScopeGuard([released] { released->store(true); });
+        auto rows = rowSourceFor(testImage(), {});
+        rows.readRows = [read = rows.readRows, entered, released](int first, int count,
+                                                                  qsizetype stride, uchar* target,
+                                                                  qsizetype capacity) {
+            entered->store(true);
+            while (!released->load())
+                QThread::msleep(1);
+            return read(first, count, stride, target, capacity);
+        };
+        auto artifact = std::make_shared<ScreenshotExportArtifact>(
+            ScreenshotExportSource::fromProducer({}, [rows](std::function<bool()> cancellation) {
+                auto source = rows;
+                source.cancellationRequested = std::move(cancellation);
+                return source;
+            }));
+        const auto destroyedOn = std::make_shared<std::atomic<QThread*>>(nullptr);
+        QObject::connect(artifact.get(), &QObject::destroyed,
+                         [destroyedOn] { destroyedOn->store(QThread::currentThread()); });
+        int callbacks = 0;
+        const bool accepted = [&] {
+            const auto complete = [artifact, &callbacks](auto) {
+                Q_UNUSED(artifact);
+                ++callbacks;
+            };
+            switch (output) {
+            case Output::Clipboard:
+                return artifact->requestClipboard(&receiver, complete);
+            case Output::Png:
+                return artifact->requestCanonicalPng(&receiver, complete);
+            case Output::Bmp:
+            case Output::Jpeg:
+                return artifact->requestSaveToPath(
+                    &receiver, directory.filePath(QStringLiteral("cancelled")),
+                    output == Output::Bmp ? ScreenshotImageFileFormat::Bmp
+                                          : ScreenshotImageFileFormat::Jpeg,
+                    {}, complete);
+            }
+            return false;
+        }();
+        require(accepted, "accept the encoding whose consumer owns its artifact");
+        processUntil([&] { return entered->load(); });
+        const std::weak_ptr<ScreenshotExportArtifact> weak = artifact;
+        artifact->cancel();
+        artifact.reset();
+        require(!weak.expired() && !destroyedOn->load(),
+                "cancellation keeps the consumer-owned artifact alive while the worker reads");
+        released->store(true);
+        processUntil([&] { return destroyedOn->load() != nullptr; });
+        require(weak.expired() && destroyedOn->load() == QCoreApplication::instance()->thread() &&
+                    callbacks == 0,
+                "worker retirement destroys the cancelled artifact on the GUI thread without "
+                "delivering its consumer callback");
+    }
+}
+
 void pinnedTextAnnotationsExportBelowOrdinaryDrawingAndInsideCrop() {
     QImage background(80, 60, QImage::Format_ARGB32_Premultiplied);
     background.fill(Qt::white);
@@ -4008,6 +4553,16 @@ int main(int argc, char** argv) {
             return runTextAnnotationPerformanceBenchmark(argc, argv);
 #endif
     QCoreApplication application(argc, argv);
+    if (application.arguments().contains(QStringLiteral("--hidpi-scaling-only"))) {
+        try {
+            hiDpiOutputScalingIsSharedByEveryConsumer();
+        } catch (const std::exception& error) {
+            std::cerr << error.what() << '\n';
+            return EXIT_FAILURE;
+        }
+        return EXIT_SUCCESS;
+    }
+
     if (application.arguments().contains(QStringLiteral("--text-annotations-only"))) {
         try {
             pinnedTextAnnotationsExportBelowOrdinaryDrawingAndInsideCrop();
@@ -4032,7 +4587,11 @@ int main(int argc, char** argv) {
         auto& diagnostics = snow_shot::diagnostics::DiagnosticsService::instance();
         require(diagnostics.initialize(logging), "export diagnostics must initialize");
         if (application.arguments().contains(QStringLiteral("--file-encodings-only"))) {
+            encodersScanOpacityOnlyWhenNeeded();
+            sharedEncodingsCoverNativeAndConvertedImages();
             fileEncodingsCoalesceAndNormalizeOptions();
+            stagedFilesPublishExclusivelyWithBoundedFallback();
+            automaticSaveRetriesANameTakenDuringEncoding();
             diagnostics.shutdown();
             return EXIT_SUCCESS;
         }
@@ -4047,6 +4606,8 @@ int main(int argc, char** argv) {
             return EXIT_SUCCESS;
         }
         if (application.arguments().contains(QStringLiteral("--subscriber-lifecycle-only"))) {
+            cancelledEncodersDestroyArtifactOnGuiThread();
+            cancelledEncodersRetainEveryConsumerLease();
             subscriberCallbacksMayRetireArtifact();
             queuedSubscribersRespectArtifactRetirement();
             queuedOutputCallbacksRespectArtifactRetirement();
@@ -4168,6 +4729,7 @@ int main(int argc, char** argv) {
         clipboardFilesReleaseDestroyedReceivers();
         clipboardFilesUseTemporaryStorageAndKeepExportOptions();
         automaticSavesUseRequestedEncoding();
+        automaticSaveRetriesANameTakenDuringEncoding();
         configuredAutomaticDirectoryResolvesInTheSaveWorker();
         saveDirectoryTemplatesUseRequestTime();
         clipboardUsesConfiguredCompression();
@@ -4190,6 +4752,7 @@ int main(int argc, char** argv) {
         }
         nonPngSaveReadsPixelsWithoutEncodingPng();
         stagedFilesPublishExclusivelyWithBoundedFallback();
+        encodersScanOpacityOnlyWhenNeeded();
         sharedEncodingsCoverNativeAndConvertedImages();
         fileEncodingsCoalesceAndNormalizeOptions();
         pdfPayloadReusePreservesDestinationMetadata();
@@ -4213,6 +4776,7 @@ int main(int argc, char** argv) {
         rowRequestFailureAndCancellationFanOut();
         cancellationSuppressesPendingCallbacks();
         cancelledEncodersRetainEveryConsumerLease();
+        cancelledEncodersDestroyArtifactOnGuiThread();
         pinnedViewportSourceRendersExpectedPixels();
         pinnedTextAnnotationsExportBelowOrdinaryDrawingAndInsideCrop();
         pinnedTextAnnotationsProjectAtOutputResolutionAndKeepDonorsPristine();

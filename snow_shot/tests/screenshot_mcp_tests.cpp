@@ -9,9 +9,10 @@
 #include <QApplication>
 #include <QClipboard>
 #include <QMimeData>
-#include "snow_draw_engine_qt/snow_canvas_runtime.h"
-#include "snow_draw_engine_qt/snow_canvas_widget.h"
+#include "snow_draw_qt/snow_canvas_runtime.h"
+#include "snow_draw_qt/snow_canvas_widget.h"
 #include <QElapsedTimer>
+#include <QEvent>
 #include <QCryptographicHash>
 #include <QFile>
 #include <QFileInfo>
@@ -245,6 +246,85 @@ QJsonObject request(const QString& id, const QString& method, const QJsonObject&
             {QStringLiteral("method"), method},
             {QStringLiteral("params"), params}};
 }
+void drainAdmission() {
+    QTemporaryDir directory;
+    require(directory.isValid(), "isolated drain admission endpoint");
+    ScreenshotMcpServer server(nullptr, directory.path());
+    int dispatched = 0;
+    server.setRequestHandler([&](const auto&, auto done) {
+        ++dispatched;
+        ScreenshotMcpResponse response;
+        response.ok = true;
+        done(std::move(response));
+    });
+    QString error;
+    require(server.start(&error), qPrintable(error));
+    QFile descriptor(server.descriptorPath());
+    require(descriptor.open(QIODevice::ReadOnly), "drain fixture descriptor");
+    const auto data = QJsonDocument::fromJson(descriptor.readAll()).object();
+    descriptor.close();
+    QLocalSocket client;
+    client.connectToServer(server.socketName());
+    require(client.waitForConnected(2000), "drain fixture peer connects");
+    client.write(
+        frame(request(QStringLiteral("hello"), QStringLiteral("handshake"),
+                      {{QStringLiteral("token"), data.value(QStringLiteral("token"))},
+                       {QStringLiteral("client_protocol"), QStringLiteral("snow-shot-mcp/1")}})));
+    require(receive(client).value(QStringLiteral("ok")).toBool(), "drain peer authenticates");
+
+    // The worker posts the first request to the GUI, then answers the absent cancellation
+    // itself. Waiting on the socket without processing GUI events proves that dispatch is
+    // queued, but no domain handler has run. This does not depend on thread scheduling.
+    client.write(
+        frame(request(QStringLiteral("not-dispatched"),
+                      QStringLiteral("snow_shot_document_sample_color"))) +
+        frame(request(QStringLiteral("worker-barrier"), QStringLiteral("snow_shot_request_cancel"),
+                      {{QStringLiteral("request_id"), QStringLiteral("absent")}})));
+    client.flush();
+    QElapsedTimer deadline;
+    deadline.start();
+    const auto waitForBytes = [&](qint64 count) {
+        while (client.bytesAvailable() < count && deadline.elapsed() < 5000)
+            client.waitForReadyRead(static_cast<int>(5000 - deadline.elapsed()));
+        require(client.bytesAvailable() >= count, "socket-local dispatch barrier arrives");
+    };
+    waitForBytes(8);
+    const auto size = qFromBigEndian<quint32>(client.peek(8).constData());
+    waitForBytes(size + 4);
+    const auto bytes = client.read(size + 4);
+    const auto barrier =
+        QJsonDocument::fromJson(bytes.mid(8, qFromBigEndian<quint32>(bytes.constData() + 4)))
+            .object();
+    require(barrier.value(QStringLiteral("request_id")) == QStringLiteral("worker-barrier") &&
+                dispatched == 0,
+            "worker has queued domain dispatch without GUI admission");
+    bool drained = false;
+    server.drainAndStop([&] { drained = true; });
+    QCoreApplication::sendPostedEvents(&server, QEvent::MetaCall);
+    require(dispatched == 0, "drain closes GUI admission before queued dispatch reaches services");
+    const auto rejected = receive(client);
+    require(rejected.value(QStringLiteral("request_id")) == QStringLiteral("not-dispatched") &&
+                rejected.value(QStringLiteral("error")).toObject().value(QStringLiteral("code")) ==
+                    QStringLiteral("disabled"),
+            "queued dispatch receives the existing disabled response during drain");
+    await([&] { return drained; });
+    require(server.start(&error), "fresh listener can reopen admission after drain retirement");
+    require(descriptor.open(QIODevice::ReadOnly), "fresh listener publishes its own descriptor");
+    const auto replacement = QJsonDocument::fromJson(descriptor.readAll()).object();
+    descriptor.close();
+    QLocalSocket fresh;
+    fresh.connectToServer(server.socketName());
+    require(fresh.waitForConnected(2000), "peer connects after listener replacement");
+    fresh.write(
+        frame(request(QStringLiteral("fresh-hello"), QStringLiteral("handshake"),
+                      {{QStringLiteral("token"), replacement.value(QStringLiteral("token"))},
+                       {QStringLiteral("client_protocol"), QStringLiteral("snow-shot-mcp/1")}})));
+    require(receive(fresh).value(QStringLiteral("ok")).toBool(), "fresh peer authenticates");
+    fresh.write(frame(request(QStringLiteral("fresh-request"), QStringLiteral("probe"))));
+    require(receive(fresh).value(QStringLiteral("ok")).toBool() && dispatched == 1,
+            "replacement listener reopens domain admission exactly once");
+    server.stop();
+}
 void transport() {
     const auto baseline =
         snow_shot::runtime::RuntimeActivityTracker::shared().snapshot().activeCount;
@@ -313,7 +393,13 @@ void transport() {
     descriptor.close();
     require(data.value(QStringLiteral("token")).toString().size() == 64, "256-bit token");
     ScreenshotMcpServer competing(nullptr, directory.path());
-    require(!competing.start(), "exclusive endpoint owner");
+    require(!competing.start(&error) &&
+                competing.startupError() == McpStartupError::EndpointOwned &&
+                error == mcpStartupErrorText(McpStartupError::EndpointOwned),
+            "exclusive endpoint owner reports a stable error and a localized explanation");
+    competing.stop();
+    require(competing.startupError() == McpStartupError::EndpointOwned,
+            "failed graph cleanup retains the startup failure identity");
     QLocalSocket invalid;
     invalid.connectToServer(server.socketName());
     require(invalid.waitForConnected(2000), "invalid peer connects");
@@ -419,7 +505,13 @@ void transport() {
     server.stop();
     require(!QFile::exists(server.descriptorPath()), "descriptor removed on disable");
     await([&] { return client.state() == QLocalSocket::UnconnectedState; });
-    require(server.start(), "runtime re-enable");
+    require(competing.start(&error) && competing.startupError() == McpStartupError::None &&
+                error.isEmpty(),
+            "successful retry clears the retained failure identity and localized output");
+    competing.stop();
+    require(server.start(&error) && server.startupError() == McpStartupError::None &&
+                error.isEmpty(),
+            "runtime re-enable clears the previous error output");
     server.stop();
     require(snow_shot::runtime::RuntimeActivityTracker::shared().snapshot().activeCount == baseline,
             "completed socket work and shutdown release activity leases");
@@ -475,19 +567,27 @@ void descriptorOverride() {
         scopedDirectory = QFileInfo(scoped.socketName()).absolutePath();
     }
     require(!QFileInfo::exists(scopedDirectory), "destruction releases the socket directory");
+#endif
     // An existing directory cannot be replaced by the descriptor's atomic file publication.
     const QString unpublishable = directory.filePath(QStringLiteral("failed/descriptor.json"));
     require(QDir().mkpath(unpublishable), "create unpublishable descriptor destination");
     qputenv("SNOW_SHOT_MCP_DESCRIPTOR", unpublishable.toUtf8());
     ScreenshotMcpServer failedPublication;
-    require(!failedPublication.start(&error), "descriptor publication failure is reported");
+    require(!failedPublication.start(&error) &&
+                failedPublication.startupError() == McpStartupError::Descriptor &&
+                error == mcpStartupErrorText(McpStartupError::Descriptor),
+            "descriptor publication failure reports its stable error after listener cleanup");
+#ifdef Q_OS_MACOS
     const QString failedDirectory = QFileInfo(failedPublication.socketName()).absolutePath();
     require(!failedPublication.socketName().isEmpty() && !QFileInfo::exists(failedDirectory),
             "failed publication releases the listening socket and its directory");
 #endif
     qputenv("SNOW_SHOT_MCP_DESCRIPTOR", QByteArrayLiteral("relative/descriptor.json"));
     ScreenshotMcpServer relativeOverride;
-    require(!relativeOverride.start(), "relative override rejected");
+    require(!relativeOverride.start(&error) &&
+                relativeOverride.startupError() == McpStartupError::RuntimeDirectory &&
+                error == mcpStartupErrorText(McpStartupError::RuntimeDirectory),
+            "relative override reports an invalid runtime directory");
     if (wasSet)
         qputenv("SNOW_SHOT_MCP_DESCRIPTOR", previous);
     else
@@ -525,6 +625,57 @@ void selection() {
                 "path selection");
     }
 }
+void selectionOperationsKeepEditTargets() {
+    ScreenshotSelectionModel model;
+    const QRectF canvas(0, 0, 800, 600);
+    QString field;
+    const auto apply = [&](const QString& operation, QJsonArray bounds) {
+        return applySelection(
+            model, canvas,
+            {{QStringLiteral("operation"), operation}, {QStringLiteral("bounds"), bounds}}, &field);
+    };
+    require(apply(QStringLiteral("replace"), {10, 10, 200, 120}), "set the outer rectangle");
+    const auto outline = model.selectionRegion();
+    const auto before = model.changeRevision();
+    require(apply(QStringLiteral("add"), {30, 30, 60, 60}) && model.selectionRegion() == outline &&
+                model.changeRevision() > before && model.createdRegionCount() == 2,
+            "a contained addition changes edit targets without changing the outline");
+    const auto outer = model.regionAt({15, 15});
+    const auto inner = model.regionAt({35, 35});
+    require(outer && inner && inner != outer, "the newest overlapping region owns its hits");
+    require(apply(QStringLiteral("subtract"), {50, 50, 20, 20}) && !model.regionAt({60, 60}) &&
+                model.regionAt({15, 15}) == outer && model.regionAt({35, 35}) == inner,
+            "a cut applies to all intersecting regions and preserves surviving IDs");
+    const auto revision = model.changeRevision();
+    const auto cut = model.selectionRegion();
+    require(!apply(QStringLiteral("subtract"), {0, 0, 800, 600}) &&
+                field == QStringLiteral("bounds") && model.changeRevision() == revision &&
+                model.selectionRegion() == cut && model.regionAt({35, 35}) == inner,
+            "an empty result must roll back the whole operation");
+    require(applySelection(
+                model, canvas,
+                {{QStringLiteral("operation"), QStringLiteral("add")},
+                 {QStringLiteral("type"), QStringLiteral("freehand")},
+                 {QStringLiteral("points"),
+                  QJsonArray{QJsonArray{300, 40}, QJsonArray{400, 40}, QJsonArray{300, 140}}}},
+                &field) &&
+                model.createdRegionCount() == 3 && model.regionAt({35, 35}) == inner &&
+                model.regionAt({310, 50}) &&
+                model.duplicateLatestRegion({500, 300}, canvas.toRect()) &&
+                model.createdRegionCount() == 4,
+            "a custom addition stays independently editable and duplicable");
+    require(apply(QStringLiteral("replace"), {10, 10, 200, 120}) && !model.multiRegionEditing() &&
+                model.createdRegionCount() == 0,
+            "explicit replacement clears the old edit targets");
+    for (int i = 1; i < 64; ++i)
+        require(apply(QStringLiteral("add"), {30, 30, 60, 60}), "add a contained operand");
+    const auto atLimit = model.changeRevision();
+    require(!apply(QStringLiteral("add"), {30, 30, 60, 60}) &&
+                field == QStringLiteral("operation") && model.changeRevision() == atLimit &&
+                model.createdRegionCount() == 64,
+            "contained additions must obey the operand budget even with one rectangle");
+}
+
 void selectionStyle() {
     ScreenshotSelectionModel model;
     model.setSelectionRect(QRect(10, 20, 100, 80));
@@ -799,6 +950,179 @@ void session() {
             "direct output finishes session");
     session.shutdown();
 }
+void selectionReplacementPreservesOperationsUntilAccepted() {
+    for (const auto& method : {QStringLiteral("snow_shot_screenshot_recognize"),
+#if SNOW_SHOT_ENABLE_TEXT_TRANSLATION
+                               QStringLiteral("snow_shot_screenshot_translate"),
+#endif
+                               QStringLiteral("snow_shot_screenshot_auto_filter")}) {
+        for (const bool completed : {false, true}) {
+            QJsonObject editor{{QStringLiteral("capture_phase"), QStringLiteral("idle")}};
+            QString selectionError = QStringLiteral("busy");
+            int selections = 0;
+            int cancellations = 0;
+            ScreenshotMcpSession* current = nullptr;
+            ScreenshotMcpSession::Ports::CommandCompletion deliver;
+            ScreenshotMcpSession::Ports ports;
+            ports.state = [&] { return editor; };
+            ports.begin = [&](const QJsonObject&, QString*) {
+                editor.insert(QStringLiteral("capture_phase"), QStringLiteral("editing"));
+                return true;
+            };
+            ports.cancel = [] {};
+            ports.selection = [&](const QJsonObject&, QString* error) {
+                ++selections;
+                if (!selectionError.isEmpty()) {
+                    *error = selectionError;
+                    return false;
+                }
+                editor.insert(QStringLiteral("selection_replaced"), true);
+                return true;
+            };
+            ports.command = [&](const QString&, const QJsonObject&, auto completion) {
+                deliver = std::move(completion);
+            };
+            ports.cancelCommand = [&] {
+                ++cancellations;
+                if (selectionError.isEmpty())
+                    require(
+                        editor.value(QStringLiteral("selection_replaced")).toBool() &&
+                            current->state()
+                                .value(QStringLiteral("operations"))
+                                .toArray()
+                                .isEmpty(),
+                        "selection and operation retirement commit before cancellation callbacks");
+                deliver({}, QStringLiteral("canceled"));
+            };
+            ScreenshotMcpSession session(std::move(ports));
+            current = &session;
+            int sequence = 0;
+            const auto makeRequest = [&](const QString& name) {
+                ScreenshotMcpRequest request;
+                request.connectionId = 1;
+                request.requestId = request.idempotencyKey = QString::number(++sequence);
+                request.sessionId = session.state().value(QStringLiteral("session_id")).toString();
+                request.expectedRevision = static_cast<quint64>(
+                    session.state().value(QStringLiteral("revision")).toInteger());
+                request.method = name;
+                return request;
+            };
+            std::optional<ScreenshotMcpResponse> response;
+            const auto call = [&](const ScreenshotMcpRequest& request) {
+                response.reset();
+                session.request(request, [&](auto value) { response = std::move(value); });
+            };
+            call(makeRequest(QStringLiteral("snow_shot_screenshot_begin")));
+            session.capturePresented();
+            require(response && response->ok, "selection operation fixture starts an editor");
+            call(makeRequest(method));
+            require(response && response->ok && deliver, "background operation starts");
+            const auto id = response->result.value(QStringLiteral("operation_id")).toString();
+            if (completed)
+                deliver({{QStringLiteral("text"), QStringLiteral("retained")}}, {});
+            const auto before = session.state();
+            auto stale = makeRequest(QStringLiteral("snow_shot_screenshot_set_selection"));
+            --*stale.expectedRevision;
+            call(stale);
+            require(response && response->errorCode == QStringLiteral("stale_revision") &&
+                        selections == 0 && cancellations == 0 && session.state() == before,
+                    "revision admission precedes selection and operation side effects");
+            for (const auto& error : {QStringLiteral("busy"), QStringLiteral("bounds")}) {
+                selectionError = error;
+                call(makeRequest(QStringLiteral("snow_shot_screenshot_set_selection")));
+                require(response &&
+                            response->errorCode == (error == QStringLiteral("busy")
+                                                        ? error
+                                                        : QStringLiteral("invalid_parameters")) &&
+                            cancellations == 0 && session.state() == before,
+                        "refused selection preserves running work, retained results and revisions");
+                auto query = makeRequest(QStringLiteral("snow_shot_screenshot_operation"));
+                query.params.insert(QStringLiteral("operation_id"), id);
+                call(query);
+                require(
+                    response && response->ok &&
+                        response->result.value(QStringLiteral("status")) ==
+                            (completed ? QStringLiteral("completed") : QStringLiteral("running")),
+                    "refused selection leaves the original operation queryable");
+            }
+            if (!completed) {
+                deliver({{QStringLiteral("text"), QStringLiteral("completed after refusal")}}, {});
+                auto query = makeRequest(QStringLiteral("snow_shot_screenshot_operation"));
+                query.params.insert(QStringLiteral("operation_id"), id);
+                call(query);
+                require(response && response->ok &&
+                            response->result.value(QStringLiteral("status")) ==
+                                QStringLiteral("completed") &&
+                            response->result.value(QStringLiteral("result"))
+                                    .toObject()
+                                    .value(QStringLiteral("text")) ==
+                                QStringLiteral("completed after refusal"),
+                        "refused replacement preserves the provider's live completion identity");
+                call(makeRequest(method));
+                require(response && response->ok, "start new work before accepted replacement");
+            }
+            selectionError.clear();
+            const auto replace = makeRequest(QStringLiteral("snow_shot_screenshot_set_selection"));
+            call(replace);
+            require(response && response->ok && cancellations == (completed ? 0 : 1) &&
+                        session.state().value(QStringLiteral("operations")).toArray().isEmpty(),
+                    "accepted selection discards old results and cancels only running work");
+            const auto committed = session.state();
+            deliver({{QStringLiteral("text"), QStringLiteral("obsolete")}}, {});
+            require(session.state() == committed,
+                    "synchronous and late completions cannot resurrect discarded operations");
+            call(replace);
+            require(response && response->ok && selections == 3 &&
+                        cancellations == (completed ? 0 : 1) && session.state() == committed,
+                    "successful replacement replay does not mutate or cancel twice");
+        }
+    }
+}
+
+void selectionReplacementSurvivesSessionRetirement() {
+    for (const bool retireDuringSelection : {false, true}) {
+        std::unique_ptr<ScreenshotMcpSession> session;
+        QJsonObject editor{{QStringLiteral("capture_phase"), QStringLiteral("idle")}};
+        ScreenshotMcpSession::Ports::CommandCompletion deliver;
+        ScreenshotMcpSession::Ports ports;
+        ports.state = [&] { return editor; };
+        ports.begin = [&](const QJsonObject&, QString*) {
+            editor.insert(QStringLiteral("capture_phase"), QStringLiteral("editing"));
+            return true;
+        };
+        ports.cancel = [] {};
+        ports.selection = [&](const QJsonObject&, QString*) {
+            if (retireDuringSelection)
+                session.reset();
+            return true;
+        };
+        ports.command = [&](const QString&, const QJsonObject&, auto completion) {
+            deliver = std::move(completion);
+        };
+        ports.cancelCommand = [&] { session.reset(); };
+        session = std::make_unique<ScreenshotMcpSession>(std::move(ports));
+        int sequence = 0;
+        const auto call = [&](const QString& method, auto completion) {
+            ScreenshotMcpRequest request;
+            request.connectionId = 1;
+            request.requestId = request.idempotencyKey = QString::number(++sequence);
+            request.sessionId = session->state().value(QStringLiteral("session_id")).toString();
+            request.expectedRevision = static_cast<quint64>(
+                session->state().value(QStringLiteral("revision")).toInteger());
+            request.method = method;
+            session->request(request, std::move(completion));
+        };
+        call(QStringLiteral("snow_shot_screenshot_begin"), [](auto) {});
+        session->capturePresented();
+        call(QStringLiteral("snow_shot_screenshot_recognize"), [](auto) {});
+        int completions = 0;
+        call(QStringLiteral("snow_shot_screenshot_set_selection"), [&](auto) { ++completions; });
+        require(!session && completions == 0,
+                "selection or cancellation callback retirement prevents trailing session access");
+        deliver({}, {});
+    }
+}
+
 void workflowOperations() {
     QJsonObject editor{{QStringLiteral("capture_phase"), QStringLiteral("idle")}};
     ScreenshotMcpSession::Ports ports;
@@ -1154,12 +1478,6 @@ void completeToolStyleContract() {
             ++updates;
             return true;
         }
-        bool setBracketStyleFromToolbar(const SnowCanvasBracketStyle& value, quint32 flags) {
-            state.bracketStyle = value;
-            properties = flags;
-            ++updates;
-            return true;
-        }
         void setWatermarkConfigFromToolbar(const SnowCanvasWatermarkConfig&) {
             ++updates;
         }
@@ -1324,6 +1642,7 @@ void completeToolStyleContract() {
                {QStringLiteral("factor"), 10.0},
                {QStringLiteral("connection_type"), QStringLiteral("none")},
                {QStringLiteral("source_outline"), false},
+               {QStringLiteral("sharp_magnification"), true},
                {QStringLiteral("leader_arrowhead"), QStringLiteral("crowfoot_one_or_many")},
                {QStringLiteral("arrow_ratio"), 2.3},
                {QStringLiteral("corner_radii"), QJsonArray{3, 6, 9, 12}}}) &&
@@ -1331,6 +1650,7 @@ void completeToolStyleContract() {
             styles.state.magnifierStyle.factor == 10.0 &&
             styles.state.magnifierStyle.connectionType == SnowCanvasMagnifierConnectionType::None &&
             !styles.state.magnifierStyle.sourceOutline &&
+            styles.state.magnifierStyle.sharpMagnification &&
             styles.state.magnifierStyle.leaderArrowhead == SnowCanvasArrowhead::CrowfootOneOrMany &&
             styles.state.magnifierStyle.arrowRatio == 2.3 &&
             styles.state.magnifierStyle.cornerRadii == SnowCanvasCornerRadii{3, 6, 9, 12} &&
@@ -1338,6 +1658,7 @@ void completeToolStyleContract() {
                 (SnowCanvasMagnifierStylePropertyShape | SnowCanvasMagnifierStylePropertyFactor |
                  SnowCanvasMagnifierStylePropertyConnectionType |
                  SnowCanvasMagnifierStylePropertySourceOutline |
+                 SnowCanvasMagnifierStylePropertySharpMagnification |
                  SnowCanvasMagnifierStylePropertyLeaderArrowhead |
                  SnowCanvasMagnifierStylePropertyArrowRatio |
                  SnowCanvasMagnifierStylePropertyCornerRadius),
@@ -1348,6 +1669,7 @@ void completeToolStyleContract() {
                 !apply(QStringLiteral("magnifier"), {{QStringLiteral("factor"), 10.1}}) &&
                 !apply(QStringLiteral("magnifier"), {{QStringLiteral("show_leader"), true}}) &&
                 !apply(QStringLiteral("magnifier"), {{QStringLiteral("source_outline"), 1}}) &&
+                !apply(QStringLiteral("magnifier"), {{QStringLiteral("sharp_magnification"), 1}}) &&
                 !apply(QStringLiteral("magnifier"), {{QStringLiteral("connection_type"), 2}}) &&
                 !apply(QStringLiteral("magnifier"),
                        {{QStringLiteral("connection_type"), QStringLiteral("unsupported")}}) &&
@@ -1399,7 +1721,21 @@ int main(int argc, char** argv) {
         session();
         return 0;
     }
+    if (app.arguments().contains(QStringLiteral("--transport-only"))) {
+        drainAdmission();
+        transport();
+        descriptorOverride();
+        return 0;
+    }
+    if (app.arguments().contains(QStringLiteral("--workflow-operations-only"))) {
+        selectionReplacementPreservesOperationsUntilAccepted();
+        selectionReplacementSurvivesSessionRetirement();
+        workflowOperations();
+        return 0;
+    }
     if (app.arguments().contains(QStringLiteral("--selection-style-only"))) {
+        selection();
+        selectionOperationsKeepEditTargets();
         selectionStyle();
         return 0;
     }
@@ -1423,11 +1759,15 @@ int main(int argc, char** argv) {
     sequenceNumberPatchesPreserveMixedSelectionProperties(false);
     sequenceNumberPatchesPreserveMixedSelectionProperties(true);
     completeToolStyleContract();
+    selectionReplacementPreservesOperationsUntilAccepted();
+    selectionReplacementSurvivesSessionRetirement();
     workflowOperations();
     annotationRuntime();
+    drainAdmission();
     transport();
     descriptorOverride();
     selection();
+    selectionOperationsKeepEditTargets();
     selectionStyle();
     session();
     return 0;

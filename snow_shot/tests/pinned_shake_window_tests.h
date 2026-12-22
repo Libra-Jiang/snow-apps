@@ -416,7 +416,6 @@ void peerContentAndWindowModesSurviveHidingAndRestoring() {
             value.canvasSourceRect = QRectF(QPointF(), animation->canvasSize);
             value.imageSource =
                 ScreenshotImageSource::fromImage(animation->firstFrame, value.canvasSourceRect);
-            value.contentCanvasRect = value.surfaceCanvasRect = value.canvasSourceRect;
             value.initialWindowSize = animation->canvasSize;
             value.nativeGeometry =
                 physicalPinGeometry(*value.screen, {80, 80}, animation->canvasSize);
@@ -1059,7 +1058,7 @@ void pinnedShakeNativeTests() {
             if (scenario == u"enable-during-handoff")
                 require(Settings().setShakeWindowToHideOthers(false),
                         "disable before native press");
-            require(Access::startNativeShakeDrag(window), "begin native system shake drag");
+            require(Access::startNativeMove(window), "begin native system shake drag");
             discardPostedSystemDrag(hwnd);
             if (scenario == u"toggle-during-handoff")
                 require(Settings().setShakeWindowToHideOthers(false), "disable native handoff");

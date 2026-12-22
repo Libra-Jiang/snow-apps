@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #include "snow_shot/presentation/collagewindowcoordinator.h"
 #include "snow_shot/presentation/imagesplitdocument.h"
+#include "snow_shot/presentation/screenshotclipboardcontent.h"
+
+#include <QCoreApplication>
 
 #include <utility>
 
@@ -25,6 +28,11 @@ ImageStitchingWindow* ImageStitchingWindowCoordinator::ensureWindow() {
                 m_window.clear();
             window->deleteLater();
         });
+        connect(window, &ImageStitchingWindow::importFinished, this, [window] {
+            // A quiet shell import opens the window only after accepting an image.
+            if (!window->isOpen())
+                window->shutdown();
+        });
     }
     return m_window;
 }
@@ -46,6 +54,27 @@ void ImageStitchingWindowCoordinator::presentPinnedWindows(
         window->presentPinnedWindows(snapshots);
 }
 
+void ImageStitchingWindowCoordinator::presentFiles(const QStringList& paths, bool skipUnreadable) {
+    if (m_shutdown || paths.isEmpty())
+        return;
+    if (auto* window = skipUnreadable && m_window ? m_window.data() : ensureWindow()) {
+        if (!skipUnreadable)
+            window->present();
+        window->addFiles(paths, skipUnreadable);
+    }
+}
+
+void ImageStitchingWindowCoordinator::presentDroppedImage(
+    ScreenshotClipboardContentSnapshot snapshot,
+    std::shared_ptr<ImageStitchingImportReservation> reservation) {
+    if (auto* window = ensureWindow()) {
+        window->present();
+        window->addImageSnapshot(
+            std::move(snapshot), std::move(reservation),
+            QCoreApplication::translate("ImageStitchingWindow", "Dropped image"));
+    }
+}
+
 void ImageStitchingWindowCoordinator::shutdown() {
     m_shutdown = true;
     if (m_window)
@@ -53,6 +82,8 @@ void ImageStitchingWindowCoordinator::shutdown() {
 }
 
 bool ImageStitchingWindowCoordinator::presentSplitImagesAsPdf(ImageSplitSnapshot snapshot) {
+    if (!snapshot.isValid())
+        return false;
     if (auto* window = ensureWindow())
         return window->presentSplitImagesAsPdf(std::move(snapshot));
     return false;

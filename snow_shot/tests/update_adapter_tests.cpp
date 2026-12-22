@@ -1,4 +1,5 @@
 #include "snow_shot/update/updateservice.h"
+#include "snow_shot/diagnostics/diagnostics.h"
 
 #include <QCoreApplication>
 #include <QDir>
@@ -9,6 +10,9 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QProcess>
+#include <QSaveFile>
+#include <QPointer>
 #include <QTemporaryDir>
 #include <QThread>
 #include <QTimer>
@@ -17,8 +21,11 @@
 #include <cstdlib>
 #include <functional>
 #include <iostream>
+#include <stdexcept>
 #include <string>
 
+using snow_shot::diagnostics::DiagnosticsOptions;
+using snow_shot::diagnostics::DiagnosticsService;
 using snow_shot::update::UpdateService;
 using snow_shot::update::UpdateState;
 
@@ -129,6 +136,11 @@ int fakeSidecar(int argc, char** argv) {
     require(!argument(argc, argv, "--gitee-api-url").isEmpty(), "Gitee endpoint supplied");
     const QString cache = argument(argc, argv, "--cache");
     incrementCounter(QDir(cache).filePath(QStringLiteral("launch-count")));
+    if (scenario == u"stalled-handshake") {
+        std::string ignored;
+        std::getline(std::cin, ignored);
+        return 0;
+    }
     if (scenario == u"unsupported-handshake") {
         frame({{QStringLiteral("protocol"), 1},
                {QStringLiteral("type"), QStringLiteral("hello")},
@@ -255,11 +267,12 @@ int fakeSidecar(int argc, char** argv) {
                 status("Verifying", 24, 24);
                 status("Ready");
                 status("Applying");
-                status("Failed", 0, 0,
-                       {{QStringLiteral("code"), QStringLiteral("metadata_download_failed")},
-                        {QStringLiteral("message"),
-                         QStringLiteral("Could not download signed update metadata")},
-                        {QStringLiteral("detail"), QStringLiteral("test detail")}});
+                const QJsonObject error{
+                    {QStringLiteral("code"), QStringLiteral("metadata_download_failed")},
+                    {QStringLiteral("message"),
+                     QStringLiteral("Could not download signed update metadata")}};
+                status("Failed", 0, 0, error);
+                status("Failed", 0, 0, error);
                 complete(operation, "failed", "Failed");
                 incrementCounter(completionCounter);
                 return 0;
@@ -269,7 +282,34 @@ int fakeSidecar(int argc, char** argv) {
                 std::cout << std::string(64 * 1024 + 1, 'x') << '\n' << std::flush;
             } else if (scenario == u"unexpected-exit") {
                 status("Checking");
+                std::cerr << std::string(8 * 1024 + 1, 'x') << '\n'
+                          << "final updater diagnostic password=fixture-secret" << std::flush;
                 return 9;
+            } else if (scenario == u"native-crash-status") {
+                status("Checking");
+                return -1073741819; // STATUS_ACCESS_VIOLATION
+            } else if (scenario == u"crashpad-no-dump") {
+                status("Checking");
+                return static_cast<int>(0xffff7001u);
+            } else if (scenario == u"fatal-frame") {
+                frame({{QStringLiteral("protocol"), 2},
+                       {QStringLiteral("type"), QStringLiteral("fatal")},
+                       {QStringLiteral("error"),
+                        QJsonObject{{QStringLiteral("code"), QStringLiteral("fixture_failed")}}}});
+            } else if (scenario == u"graceful-shutdown" || scenario == u"forced-shutdown") {
+                status("Checking");
+            } else if (scenario == u"reported-fatal") {
+                status("Checking");
+                require(qgetenv("SNOW_SHOT_DIAGNOSTICS_SESSION").size() == 32,
+                        "updater receives the current diagnostic session");
+                std::cerr << "snow.diagnostics: crash capture registration failed\n"
+                             "snow.diagnostics: fatal runtime.panic"
+                          << std::flush;
+                return 3;
+            } else if (scenario == u"zero-exit") {
+                status("Checking");
+                std::cerr << "snow.diagnostics: crash capture registration timed out\n";
+                return 0;
             } else if (scenario == u"manual-respawn") {
                 const QString marker = QDir(cache).filePath(QStringLiteral("first-exit"));
                 status("Checking");
@@ -308,8 +348,10 @@ int fakeSidecar(int argc, char** argv) {
                 return 0;
             }
         } else if (name == u"shutdown") {
-            if (scenario == u"graceful-shutdown") {
-                touch(QDir(cache).filePath(QStringLiteral("shutdown")));
+            if (scenario.endsWith(u"-shutdown")) {
+                std::cerr << "teardown tail " << scenario.toStdString() << std::flush;
+                if (scenario == u"forced-shutdown")
+                    QThread::sleep(10);
             }
             return 0;
         }
@@ -351,6 +393,104 @@ void expireScheduledTimer(UpdateService& service, std::chrono::milliseconds inte
     QTimerEvent expiration(timer->timerId());
     QCoreApplication::sendEvent(timer, &expiration);
 }
+
+void verifyProcessDiagnostics(DiagnosticsService& diagnostics) {
+    require(diagnostics.flush(), "flush updater diagnostic events");
+    QFile log(diagnostics.status().currentFile);
+    require(log.open(QIODevice::ReadOnly), "read updater diagnostic events");
+    const QByteArray contents = log.readAll();
+    const auto lines = contents.split('\n');
+    const auto count = [&](const QString& event, auto matches) {
+        int result = 0;
+        for (const auto& line : lines) {
+            const auto row = QJsonDocument::fromJson(line).object();
+            if (row.value(QStringLiteral("event")) == event &&
+                matches(row.value(QStringLiteral("fields")).toObject(), row)) {
+                ++result;
+            }
+        }
+        return result;
+    };
+    const auto processOutcome = [&](const QString& outcome, int exitCode) {
+        return count(QStringLiteral("updater.process_exit"), [&](const auto& fields, const auto&) {
+            return fields.value(QStringLiteral("operation")).toString() == u"check" &&
+                   fields.value(QStringLiteral("outcome")) == outcome &&
+                   fields.value(QStringLiteral("exit_code")).toInt() == exitCode &&
+                   fields.value(QStringLiteral("child_pid")).toInteger() > 0;
+        });
+    };
+    require(processOutcome(QStringLiteral("nonzero_exit"), 9) == 1,
+            "record the unexpected nonzero exit once with operation and PID");
+    require(processOutcome(QStringLiteral("crash"), -1073741819) == 1,
+            "distinguish a native crash status from a nonzero exit");
+    require(processOutcome(QStringLiteral("crash"), static_cast<int>(0xffff7001u)) == 1 &&
+                count(QStringLiteral("updater.process_exit"),
+                      [](const auto& fields, const auto&) {
+                          return fields.value(QStringLiteral("native_exit_reason")) ==
+                                     QStringLiteral("crashpad_no_dump") &&
+                                 fields.value(QStringLiteral("status")) ==
+                                     QStringLiteral("normal_exit");
+                      }) == 1,
+            "the Crashpad fallback code identifies a crash even when Qt reports a normal exit");
+    require(count(QStringLiteral("updater.operation_failed"),
+                  [](const auto& fields, const auto&) {
+                      return fields.value(QStringLiteral("code")) ==
+                                 QStringLiteral("metadata_download_failed") &&
+                             fields.value(QStringLiteral("operation")) == QStringLiteral("check");
+                  }) == 1,
+            "a repeated failed status without detail retains one structured error code");
+    require(processOutcome(QStringLiteral("crash"), 3) == 1 &&
+                processOutcome(QStringLiteral("unexpected_exit"), 0) == 1,
+            "fatal marks and unexpected zero exits are visible independently of the OS status");
+    require(count(QStringLiteral("updater.crash_capture"),
+                  [](const auto& fields, const auto&) {
+                      return fields.value(QStringLiteral("status")) == QStringLiteral("failed");
+                  }) == 1 &&
+                count(QStringLiteral("updater.process_fatal"),
+                      [](const auto& fields, const auto&) {
+                          return fields.value(QStringLiteral("reason")) ==
+                                 QStringLiteral("runtime.panic");
+                      }) == 1,
+            "terminal stderr preserves crash registration and the redacted fatal reason");
+    require(count(QStringLiteral("updater.crash_capture"),
+                  [](const auto& fields, const auto&) {
+                      return fields.value(QStringLiteral("status")).toString() == u"timed_out" &&
+                             fields.value(QStringLiteral("operation")).toString() == u"check";
+                  }) == 1,
+            "record a timed-out registration as a structured event for the active operation");
+    require(count(QStringLiteral("updater.process_start_failed"),
+                  [](const auto& fields, const auto&) {
+                      return fields.value(QStringLiteral("program_exists")).isBool() &&
+                             !fields.value(QStringLiteral("program_exists")).toBool() &&
+                             fields.value(QStringLiteral("working_directory_exists")).toBool();
+                  }) == 2,
+            "record both launch failures with bounded program and directory status");
+    require(count(QStringLiteral("updater.handshake_timeout"),
+                  [](const auto& fields, const auto&) {
+                      return fields.value(QStringLiteral("stage")).toString() == u"handshake";
+                  }) == 1,
+            "record the handshake deadline once");
+
+    for (const auto* reason : {"invalid_message", "oversized_message", "unsupported_version"}) {
+        require(count(QStringLiteral("updater.protocol_failed"),
+                      [reason](const auto& fields, const auto&) {
+                          return fields.value(QStringLiteral("reason")) ==
+                                 QString::fromLatin1(reason);
+                      }) == 1,
+                "record one diagnostic for each protocol failure");
+    }
+    require(
+        count(QStringLiteral("updater.stderr"),
+              [](const auto&, const auto& row) {
+                  return row.value(QStringLiteral("message"))
+                      .toString()
+                      .contains(u"final updater diagnostic");
+              }) == 1 &&
+            count(QStringLiteral("updater.stderr_oversized"),
+                  [](const auto&, const auto&) { return true; }) == 1 &&
+            !contents.contains("fixture-secret") && !contents.contains("{not-json}"),
+        "preserve final stderr, redact secrets, and exclude oversized text and protocol frames");
+}
 } // namespace
 
 int main(int argc, char** argv) {
@@ -367,6 +507,13 @@ int main(int argc, char** argv) {
                         ';' + qgetenv("PATH"));
     QTemporaryDir directory;
     require(directory.isValid(), "create adapter test directory");
+    auto& diagnostics = DiagnosticsService::instance();
+    DiagnosticsOptions diagnosticsOptions;
+    diagnosticsOptions.directories = {QDir(directory.path()).canonicalPath() + u"/logs"};
+    diagnosticsOptions.installMessageHandler = false;
+    diagnosticsOptions.enableCrashCapture = false;
+    diagnosticsOptions.mirrorToConsole = false;
+    require(diagnostics.initialize(diagnosticsOptions), "start updater diagnostics");
     const QString root = directory.filePath(QStringLiteral("Snow Shot"));
     require(QDir().mkpath(QDir(root).filePath(QStringLiteral("bin"))), "create fake installation");
     const QString helper = QDir(root).filePath(QStringLiteral("bin/snow-shot-updater.exe"));
@@ -401,7 +548,10 @@ int main(int argc, char** argv) {
                              ++completions;
                          });
         QObject::connect(&service, &UpdateService::restartRequested, &app, [&] { restart = true; });
-        QObject::connect(&service, &UpdateService::handoffReady, &app, [&] { handoff = true; });
+        service.setHandoffApproval(&app, [&] {
+            handoff = true;
+            return true;
+        });
         service.setMode(QStringLiteral("next_launch"));
         service.start();
         service.check();
@@ -411,6 +561,9 @@ int main(int argc, char** argv) {
         service.requestRestart();
         service.cancel();
         QCoreApplication::processEvents();
+        const auto capabilities = service.capabilities();
+        require(!capabilities.check && !capabilities.download && !capabilities.install,
+                "Store policy exposes no native update capabilities");
         require(service.managedByStore() && !service.busy() && !service.handoffPending() &&
                     service.status().state == UpdateState::Unavailable && completions == 4 &&
                     !restart && !handoff && !QFileInfo::exists(cache),
@@ -419,6 +572,7 @@ int main(int argc, char** argv) {
 
     {
         UpdateService service(options(QStringLiteral("default")));
+        service.setMode(QStringLiteral("download"));
         bool updateReady = false;
         bool handoff = false;
         QList<QPair<QString, QString>> operations;
@@ -427,9 +581,14 @@ int main(int argc, char** argv) {
                              operations.append({operation, outcome});
                          });
         QObject::connect(&service, &UpdateService::updateReady, &app, [&] { updateReady = true; });
-        QObject::connect(&service, &UpdateService::handoffReady, &app, [&] {
+        const auto capabilities = service.capabilities();
+        require(capabilities.check && capabilities.download && capabilities.install,
+                "standalone Windows owns discovery, download, and installation");
+        service.setHandoffApproval(&app, [&] {
             handoff = true;
+            require(!service.handoffPending(), "approval precedes application suspension");
             service.reportBlocked(QStringLiteral("blocked for adapter test"));
+            return false;
         });
         service.start();
         require(waitUntil([&] { return service.status().state == UpdateState::Idle; }),
@@ -443,11 +602,147 @@ int main(int argc, char** argv) {
                 "service completion reports exact operation and outcome without polling");
         service.beginApply();
         require(waitUntil([&] { return handoff && service.status().state == UpdateState::Ready; }),
-                "reentrant handoff cancellation");
+                "direct handoff refusal preserves the running application");
+        require(!service.handoffPending(), "refused handoff never suspends application input");
+    }
+
+    for (int refusal = 0; refusal < 5; ++refusal) {
+        auto refusedOptions = options(QStringLiteral("default"));
+        const QString cache = refusedOptions.cacheDirectory;
+        UpdateService service(std::move(refusedOptions));
+        int approvals = 0;
+        int suspensions = 0;
+        bool committed = false;
+        auto context = std::make_unique<QObject>();
+        service.setHandoffApproval(context.get(), [&]() -> bool {
+            ++approvals;
+            require(QThread::currentThread() == service.thread() && !service.handoffPending(),
+                    "handoff authority executes on owner thread before suspension");
+            if (refusal == 1)
+                throw std::runtime_error("approval failure");
+            if (refusal == 4) {
+                context.reset();
+                return true;
+            }
+            return false;
+        });
+        if (refusal == 2)
+            context.reset();
+        else if (refusal == 3)
+            service.setHandoffApproval(nullptr, {});
+        QObject::connect(&service, &UpdateService::handoffPendingChanged, &app,
+                         [&](bool pending) { suspensions += pending ? 1 : 0; });
+        QObject::connect(&service, &UpdateService::handoffCommitted, &app,
+                         [&] { committed = true; });
+        service.applyAtStartup();
+        require(waitUntil([&] {
+                    return !service.busy() &&
+                           QFileInfo::exists(QDir(cache).filePath(QStringLiteral("handoff.json")));
+                }),
+                "refused or unavailable authority completes the helper rollback");
+        require(approvals == (refusal == 2 || refusal == 3 ? 0 : 1) && suspensions == 0 &&
+                    !committed && service.status().state == UpdateState::Ready &&
+                    !readJson(QDir(cache).filePath(QStringLiteral("handoff.json")))
+                         .value(QStringLiteral("proceed"))
+                         .toBool(true),
+                "refusal, exception, expired/missing or self-expiring authority never commit or "
+                "suspend");
+    }
+
+    {
+        auto refusedOptions = options(QStringLiteral("default"));
+        const QString cache = refusedOptions.cacheDirectory;
+        auto service = std::make_unique<UpdateService>(std::move(refusedOptions));
+        const QPointer<UpdateService> lifetime(service.get());
+        bool validated = false;
+        bool committed = false;
+        service->setHandoffApproval(&app, [] { return true; });
+        service->setHandoffValidation(&app, [&] {
+            validated = true;
+            return false;
+        });
+        QObject::connect(service.get(), &UpdateService::handoffCommitted, &app,
+                         [&] { committed = true; });
+        QObject::connect(service.get(), &UpdateService::statusChanged, &app, [&] {
+            if (service && service->handoffPending() &&
+                service->status().state == UpdateState::Ready)
+                service.reset();
+        });
+        service->applyAtStartup();
+        require(waitUntil([&] { return lifetime.isNull(); }) && validated && !committed,
+                "a refusal observer can destroy the service without a stale protocol callback");
+        require(!QFileInfo::exists(QDir(cache).filePath(QStringLiteral("handoff.json"))),
+                "destruction during refusal cannot send a later helper decision");
+    }
+
+    for (int refusal = 0; refusal != 7; ++refusal) {
+        auto refusedOptions = options(QStringLiteral("default"));
+        const QString cache = refusedOptions.cacheDirectory;
+        UpdateService service(std::move(refusedOptions));
+        auto context = std::make_unique<QObject>();
+        bool newlyAdmittedWork = false;
+        int validations = 0;
+        int suspensions = 0;
+        int restorations = 0;
+        bool committed = false;
+        service.setHandoffApproval(&app, [&] {
+            require(!newlyAdmittedWork && !service.handoffPending(),
+                    "initial approval sees no work before suspension observers run");
+            return true;
+        });
+        service.setHandoffValidation(context.get(), [&]() -> bool {
+            ++validations;
+            require(service.handoffPending(), "final validation runs with admission closed");
+            if (refusal == 1)
+                throw std::runtime_error("final validation failure");
+            if (refusal == 5) {
+                context.reset();
+                return true;
+            }
+            if (refusal == 6) {
+                QSaveFile checkpoint(QDir(cache).filePath(QStringLiteral("missing/checkpoint")));
+                require(!checkpoint.open(QIODevice::WriteOnly),
+                        "isolated final checkpoint has a deterministic storage failure");
+                return false;
+            }
+            return !newlyAdmittedWork;
+        });
+        if (refusal == 3)
+            service.setHandoffValidation(nullptr, {});
+        QObject::connect(&service, &UpdateService::handoffPendingChanged, &app, [&](bool pending) {
+            if (pending) {
+                ++suspensions;
+                newlyAdmittedWork = true;
+                if (refusal == 2)
+                    context.reset();
+                if (refusal == 4)
+                    throw std::runtime_error("suspension observer failure");
+            } else {
+                ++restorations;
+            }
+        });
+        QObject::connect(&service, &UpdateService::handoffCommitted, &app,
+                         [&] { committed = true; });
+        service.applyAtStartup();
+        require(waitUntil([&] {
+                    return !service.busy() &&
+                           QFileInfo::exists(QDir(cache).filePath(QStringLiteral("handoff.json")));
+                }),
+                "failed final authority completes the helper rollback");
+        require(suspensions == 1 && restorations == 1 && !service.handoffPending() && !committed &&
+                    validations == (refusal < 2 || refusal >= 5 ? 1 : 0) &&
+                    service.status().state == UpdateState::Ready &&
+                    !readJson(QDir(cache).filePath(QStringLiteral("handoff.json")))
+                         .value(QStringLiteral("proceed"))
+                         .toBool(true),
+                "late work, authority/pause failure and checkpoint write failure restore once");
     }
 
     {
         UpdateService service(options(QStringLiteral("all-statuses")));
+        // This case tests status mapping. Automatic download from its intermediate Available
+        // frame would legitimately replace the final failure with a later successful operation.
+        service.setMode(QStringLiteral("manual"));
         QList<UpdateState> seen;
         bool progress = false;
         QObject::connect(&service, &UpdateService::statusChanged, &app, [&] {
@@ -507,8 +802,11 @@ int main(int argc, char** argv) {
                 "unsupported protocol translation");
     }
 
-    {
-        UpdateService service(options(QStringLiteral("unexpected-exit")));
+    for (const auto& scenario :
+         {QStringLiteral("unexpected-exit"), QStringLiteral("native-crash-status"),
+          QStringLiteral("crashpad-no-dump"), QStringLiteral("reported-fatal"),
+          QStringLiteral("zero-exit")}) {
+        UpdateService service(options(scenario));
         int failedChecks = 0;
         QObject::connect(&service, &UpdateService::operationFinished, &service,
                          [&](const QString& operation, const QString& outcome) {
@@ -525,25 +823,44 @@ int main(int argc, char** argv) {
     }
 
     {
+        UpdateService service(options(QStringLiteral("stalled-handshake")));
+        service.check();
+        auto* child = service.findChild<QProcess*>();
+        require(child && waitUntil([&] { return child->state() == QProcess::Running; }),
+                "stalled helper starts");
+        expireScheduledTimer(service, std::chrono::seconds(10));
+        require(waitUntil([&] { return !service.busy(); }), "kill timed-out handshake helper");
+    }
+
+    {
         auto missingOptions = options(QStringLiteral("missing-helper"));
         missingOptions.applicationDirectory = directory.filePath(QStringLiteral("missing"));
         UpdateService service(std::move(missingOptions));
         int failedChecks = 0;
+        int unavailableSignals = 0;
+        bool retryAvailable = false;
         QObject::connect(&service, &UpdateService::operationFinished, &service,
                          [&](const QString& operation, const QString& outcome) {
                              if (operation == u"check" && outcome == u"failed")
                                  ++failedChecks;
                          });
-        service.check();
-        require(waitUntil([&] { return failedChecks == 1 && !service.busy(); }),
-                "failed helper launch completes the owned operation");
+        QObject::connect(&service, &UpdateService::statusChanged, &service, [&] {
+            if (service.status().state == UpdateState::Unavailable && ++unavailableSignals == 1) {
+                retryAvailable = service.canCheck();
+                service.check();
+            }
+        });
         service.check();
         require(waitUntil([&] { return failedChecks == 2 && !service.busy(); }),
-                "retry failure receives its own completion");
+                "a retry from the launch-failure observer receives its own completion");
+        require(retryAvailable && unavailableSignals == 2,
+                "launch failure exposes retry availability during statusChanged");
     }
+    verifyProcessDiagnostics(diagnostics);
 
     {
         UpdateService service(options(QStringLiteral("manual-respawn")));
+        service.setMode(QStringLiteral("download"));
         bool ready = false;
         QObject::connect(&service, &UpdateService::updateReady, &app, [&] { ready = true; });
         service.start();
@@ -620,6 +937,7 @@ int main(int argc, char** argv) {
         const QString download =
             QDir(cache).filePath(QStringLiteral("download-policyChange-count"));
         UpdateService service(std::move(policyOptions));
+        service.setMode(QStringLiteral("download"));
         QStringList announced;
         int readyCount = 0;
         QObject::connect(&service, &UpdateService::automaticUpdateAvailable, &app,
@@ -736,10 +1054,15 @@ int main(int argc, char** argv) {
         service.check(true);
         require(waitUntil([&] { return service.status().state == UpdateState::Checking; }),
                 "user check remains in progress until its automatic deadline is delivered");
+        bool checkAvailable = false;
+        QObject::connect(&service, &UpdateService::statusChanged, &service, [&] {
+            checkAvailable = service.status().state == UpdateState::Idle && service.canCheck();
+        });
         expireScheduledTimer(service, std::chrono::hours(1));
         releaseSidecar(cache, QStringLiteral("manual-check"));
         require(waitUntil([&] { return counterValue(userComplete) == 1 && !service.busy(); }),
                 "successful user check completes while the startup timer is due");
+        require(checkAvailable, "status observers can offer another check after the helper exits");
         require(counterValue(periodic) == 0,
                 "successful user check removes a queued automatic check and resets its timer");
         expireScheduledTimer(service, std::chrono::hours(2));
@@ -801,14 +1124,13 @@ int main(int argc, char** argv) {
         QObject::connect(&service, &UpdateService::automaticUpdateAvailable, &app,
                          [&](const QString&) { ++availableCount; });
         QObject::connect(&service, &UpdateService::updateReady, &app, [&] { ++readyCount; });
-        service.setMode(QStringLiteral("next_launch"));
         service.start();
         require(waitUntil([&] { return !service.busy(); }), "quiet startup probe completes");
         service.check(false);
         require(waitUntil([&] {
                     return service.status().state == UpdateState::Ready && !service.busy();
                 }),
-                "next-launch policy downloads updates automatically");
+                "the default next-launch policy downloads updates automatically");
         require(availableCount == 0 && readyCount == 0,
                 "next-launch updates suppress both available and ready notifications");
         require(counterValue(QDir(cache).filePath(QStringLiteral("apply-startup-count"))) == 0 &&
@@ -973,11 +1295,28 @@ int main(int argc, char** argv) {
         UpdateService service(std::move(handoffOptions));
         bool prepared = false;
         bool committed = false;
-        QObject::connect(&service, &UpdateService::handoffReady, &app, [&] {
+        QByteArray checkpointValue = "before-pause";
+        const QString checkpointPath = QDir(cache).filePath(QStringLiteral("pause-checkpoint"));
+        service.setHandoffApproval(&app, [&] {
             prepared = true;
             require(!committed, "handoff preparation does not imply acceptance");
             service.setRelaunchArguments(
                 {QStringLiteral("--autostart"), QStringLiteral("--skip-startup-update")});
+            return true;
+        });
+        service.setHandoffValidation(&app, [&] {
+            require(prepared && service.handoffPending(),
+                    "successful final validation follows preparation and suspension");
+            QSaveFile checkpoint(checkpointPath);
+            require(checkpoint.open(QIODevice::WriteOnly) &&
+                        checkpoint.write(checkpointValue) == checkpointValue.size() &&
+                        checkpoint.commit(),
+                    "final authority persists checkpoint state produced by suspension observers");
+            return true;
+        });
+        QObject::connect(&service, &UpdateService::handoffPendingChanged, &app, [&](bool pending) {
+            if (pending)
+                checkpointValue = "after-pause";
         });
         QObject::connect(&service, &UpdateService::handoffCommitted, &app,
                          [&] { committed = true; });
@@ -989,8 +1328,16 @@ int main(int argc, char** argv) {
                 }),
                 "cached startup apply prepares handoff");
         require(!committed, "application remains alive before updater handoff acknowledgement");
+        QFile checkpoint(checkpointPath);
+        require(checkpoint.open(QIODevice::ReadOnly) && checkpoint.readAll() == "after-pause",
+                "helper decision follows durable state written after pause observer callbacks");
+        require(!service.setRelaunchArguments({QString(24 * 1024, u'x')}),
+                "oversized late intent cannot mutate an accepted pending handoff");
         releaseSidecar(cache, QStringLiteral("handoff"));
         require(waitUntil([&] { return committed; }), "updater acknowledges committed handoff");
+        require(!service.setRelaunchArguments(
+                    {QStringLiteral("--autostart"), QStringLiteral("--skip-startup-update")}),
+                "committed handoff closes late-intent admission before terminal observers");
         const auto execute = readJson(QDir(cache).filePath(QStringLiteral("execute.json")));
         require(execute.value(QStringLiteral("operation")).toString() == u"apply" &&
                     execute.value(QStringLiteral("trigger")).toString() == u"startup" &&
@@ -1008,6 +1355,8 @@ int main(int argc, char** argv) {
         auto retryOptions = options(QStringLiteral("retry-shell-handoff"));
         const QString cache = retryOptions.cacheDirectory;
         UpdateService service(std::move(retryOptions));
+        service.setHandoffApproval(&app, [] { return true; });
+        service.setHandoffValidation(&app, [] { return true; });
         const QString image = directory.filePath(QStringLiteral("selected image.png"));
         service.setMode(QStringLiteral("manual"));
         service.setRelaunchArguments({QStringLiteral("--edit-with-snow-shot"), image,
@@ -1039,13 +1388,57 @@ int main(int argc, char** argv) {
                 "retry preserves ordinary relaunch behavior without replaying consumed images");
     }
 
-    {
-        auto shutdownOptions = options(QStringLiteral("graceful-shutdown"));
-        UpdateService service(std::move(shutdownOptions));
-        service.start();
-        require(waitUntil([&] { return service.status().state == UpdateState::Idle; }),
-                "operation-scoped probe handshake");
+    for (bool destroyOnStatus : {true, false}) {
+        auto service = std::make_unique<UpdateService>(options(QStringLiteral("fatal-frame")));
+        QObject::connect(service.get(), &UpdateService::statusChanged, &app, [&] {
+            if (destroyOnStatus && service && service->status().state == UpdateState::Failed)
+                service.reset();
+        });
+        QObject::connect(service.get(), &UpdateService::operationFinished, &app, [&] {
+            if (!destroyOnStatus)
+                service.reset();
+        });
+        service->check();
+        require(waitUntil([&] { return !service; }), "fatal notification can destroy its service");
     }
+    for (const auto& scenario :
+         {QStringLiteral("graceful-shutdown"), QStringLiteral("forced-shutdown")}) {
+        require(diagnostics.flush(), "persist events before starting the teardown fixture");
+        QFile log(diagnostics.status().currentFile);
+        const qint64 fixtureOffset = log.size();
+        qint64 pid = 0;
+        {
+            UpdateService service(options(scenario));
+            service.check();
+            require(waitUntil([&] { return service.status().state == UpdateState::Checking; }),
+                    "destructor fixture has an active operation");
+            pid = service.findChild<QProcess*>()->processId();
+        }
+        require(diagnostics.flush(), "persist teardown diagnostics");
+        // A previous helper can have the same PID as this one.
+        require(pid > 0 && log.open(QIODevice::ReadOnly) && log.seek(fixtureOffset),
+                "read teardown fixture events");
+        QList<QString> outcomes;
+        bool recordedTail = false;
+        for (const auto& line : log.readAll().split('\n')) {
+            const auto row = QJsonDocument::fromJson(line).object();
+            const auto fields = row.value(QStringLiteral("fields")).toObject();
+            if (fields.value(QStringLiteral("child_pid")).toInteger() != pid)
+                continue;
+            const auto event = row.value(QStringLiteral("event")).toString();
+            if (event == u"updater.process_exit")
+                outcomes.append(fields.value(QStringLiteral("outcome")).toString());
+            if (event == u"updater.stderr" &&
+                row.value(QStringLiteral("message")).toString() == u"teardown tail " + scenario)
+                recordedTail = true;
+        }
+        const auto expected = scenario == u"graceful-shutdown"
+                                  ? QStringLiteral("expected_exit")
+                                  : QStringLiteral("stopped_by_parent");
+        require(outcomes == QList<QString>{expected} && recordedTail,
+                "teardown drains the final line and records one exit");
+    }
+    diagnostics.shutdown();
     return 0;
 #endif
 }

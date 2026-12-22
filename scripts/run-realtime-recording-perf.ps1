@@ -25,10 +25,12 @@ param(
     [switch]$AutomaticPolicies,
     [switch]$PartialComposition,
     [switch]$RestorationOnly,
-    [switch]$HalfResize,
     [switch]$DirectOutput,
     [switch]$SkipUnneededCursor,
     [string]$RegionSize = "",
+    [ValidateSet("off", "stationary", "pan", "boundary")][string]$FollowMouse = "off",
+    [switch]$FollowMouseSmoothMovement,
+    [switch]$FollowMouseReduceJitter,
     [switch]$BuildOnly,
     [string]$Executable = "",
     [ValidateSet("x64", "arm64")][string]$Architecture = "x64"
@@ -75,10 +77,12 @@ if ($AsyncEncoder) { $benchmarkArguments += "--async-encoder" }
 if ($AutomaticPolicies) { $benchmarkArguments += "--automatic-policies" }
 if ($PartialComposition) { $benchmarkArguments += "--partial-composition" }
 if ($RestorationOnly) { $benchmarkArguments += "--restoration-only" }
-if ($HalfResize) { $benchmarkArguments += "--half-resize" }
 if ($DirectOutput) { $benchmarkArguments += "--direct-output" }
 if ($SkipUnneededCursor) { $benchmarkArguments += "--skip-unneeded-cursor" }
 if ($RegionSize) { $benchmarkArguments += @("--region-size", $RegionSize) }
+if ($FollowMouse -ne 'off') { $benchmarkArguments += @('--follow-mouse', $FollowMouse) }
+if ($FollowMouseSmoothMovement) { $benchmarkArguments += '--follow-mouse-smooth-movement' }
+if ($FollowMouseReduceJitter) { $benchmarkArguments += '--follow-mouse-reduce-jitter' }
 if ($PreferHardware) {
     $benchmarkArguments += "--prefer-hardware"
 }
@@ -111,7 +115,11 @@ try {
         arguments = $benchmarkArguments
     } | ConvertTo-Json -Depth 4 | Set-Content -Encoding utf8 (Join-Path $OutputDirectory 'build-identity.json')
     Write-Host "Realtime recording benchmark report: $OutputDirectory"
-    Write-Warning "The benchmark covers the leftmost monitor with a fullscreen workload window. It never injects mouse or keyboard input."
+    if ($FollowMouse -eq 'boundary') {
+        Write-Warning "The boundary benchmark covers every monitor with a workload window. It uses synthetic desktop positions and never injects OS input."
+    } else {
+        Write-Warning "The benchmark covers the leftmost monitor with a workload window. It never injects mouse or keyboard input."
+    }
     for ($remaining = 5; $remaining -ge 1; $remaining--) {
         Write-Host "Starting in $remaining..."
         Start-Sleep -Seconds 1

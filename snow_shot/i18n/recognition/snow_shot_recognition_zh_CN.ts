@@ -31,16 +31,8 @@
     <context>
         <name>ScreenshotImageConversionController</name>
         <message>
-            <source>Cancel</source>
-            <translation>取消</translation>
-        </message>
-        <message>
             <source>Image conversion failed</source>
             <translation>图像转换失败</translation>
-        </message>
-        <message>
-            <source>Image conversion settings</source>
-            <translation>图像转换设置</translation>
         </message>
         <message>
             <source>Model configuration changed. Retry to use the updated settings</source>
@@ -49,14 +41,6 @@
         <message>
             <source>No vision models are available</source>
             <translation>没有可用的视觉模型</translation>
-        </message>
-        <message>
-            <source>OK</source>
-            <translation>确定</translation>
-        </message>
-        <message>
-            <source>Retry</source>
-            <translation>重试</translation>
         </message>
         <message>
             <source>The image conversion service is unavailable</source>
@@ -73,10 +57,6 @@
         <message>
             <source>Unable to load vision models</source>
             <translation>无法加载视觉模型</translation>
-        </message>
-        <message>
-            <source>Vision model</source>
-            <translation>视觉模型</translation>
         </message>
     </context>
     <context>
@@ -148,6 +128,10 @@
             <source>Unable to read the selected screenshot</source>
             <translation>无法读取所选屏幕截图</translation>
         </message>
+        <message>
+            <source>Update Snow Shot to use this text recognition model</source>
+            <translation>请更新 Snow Shot 以使用此文字识别模型</translation>
+        </message>
     </context>
     <context>
         <name>ScreenshotRecognitionSessionController</name>
@@ -170,6 +154,18 @@
         <message>
             <source>Converting to Markdown</source>
             <translation>正在转换为 Markdown</translation>
+        </message>
+        <message>
+            <source>Could not render the translation image</source>
+            <translation>无法渲染翻译图片</translation>
+        </message>
+        <message>
+            <source>Could not save the text recognition model</source>
+            <translation>无法保存文字识别模型</translation>
+        </message>
+        <message>
+            <source>Document recognition service is unavailable</source>
+            <translation>文档识别服务不可用</translation>
         </message>
         <message>
             <source>LaTeX recognition failed</source>
@@ -200,12 +196,20 @@
             <translation>未识别到表格单元格</translation>
         </message>
         <message>
+            <source>Paragraph grouping is unavailable. Using the original OCR lines</source>
+            <translation>段落分组不可用，将使用原始 OCR 文本行</translation>
+        </message>
+        <message>
             <source>Preparing text recognition components</source>
             <translation>正在准备文本识别组件</translation>
         </message>
         <message>
             <source>Preparing text recognition components (%1%)</source>
             <translation>正在准备文本识别组件（%1%）</translation>
+        </message>
+        <message>
+            <source>Preparing text to copy…</source>
+            <translation>正在准备要复制的文本…</translation>
         </message>
         <message>
             <source>Recognition service changed. Retry to use the updated settings</source>
@@ -218,6 +222,10 @@
         <message>
             <source>Recognizing barcode</source>
             <translation>正在识别条码</translation>
+        </message>
+        <message>
+            <source>Recognizing document</source>
+            <translation>正在识别文档</translation>
         </message>
         <message>
             <source>Recognizing table</source>
@@ -268,8 +276,16 @@
             <translation>无法准备文本识别请求</translation>
         </message>
         <message>
+            <source>The document file could not be opened</source>
+            <translation>无法打开文档文件</translation>
+        </message>
+        <message>
             <source>The selected recognition model is unavailable. Choose another model or retry</source>
             <translation>所选识别模型不可用。请选择其他模型或重试</translation>
+        </message>
+        <message>
+            <source>Translating text</source>
+            <translation>正在翻译文本</translation>
         </message>
         <message>
             <source>Translation failed</source>
@@ -339,6 +355,10 @@
             <translation>粘贴</translation>
         </message>
         <message>
+            <source>Recognized document</source>
+            <translation>已识别文档</translation>
+        </message>
+        <message>
             <source>Rendering formula...</source>
             <translation>正在渲染公式...</translation>
         </message>
@@ -395,6 +415,10 @@
         <message>
             <source>Copy</source>
             <translation>复制</translation>
+        </message>
+        <message>
+            <source>Copy selected cells</source>
+            <translation>复制选中的单元格</translation>
         </message>
         <message>
             <source>Cut</source>

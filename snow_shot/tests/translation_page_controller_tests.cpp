@@ -1,4 +1,5 @@
 #include "translation_test_support.h"
+#include "snow_shot/translation/fasttranslation.h"
 
 #include "snow_shot/presentation/translationlanguages.h"
 #include "snow_shot/presentation/translationpagecontroller.h"
@@ -190,6 +191,18 @@ void streamLifecycleAndSharedPreferences(const QString& directory) {
     controller.retry();
     waitUntil([&]() { return server.streams.size() == 3; }, "explicit retry starts a new request");
     server.delta(2, QStringLiteral("完整的翻譯"));
+    waitUntil([&] { return controller.resultText() == QStringLiteral("完整的翻譯"); },
+              "show the translation before receiving settings");
+    require(settings.setValues(
+                {{QStringLiteral("screenshot_translation/target_language"), QStringLiteral("ja")},
+                 {QStringLiteral("screenshot_translation/model"), QStringLiteral("general")}},
+                snow_shot::storage::ConfigurationWriteOrigin::Remote),
+            "save translated preferences received from another device");
+    flushEvents();
+    require(controller.translating() && controller.resultText() == QStringLiteral("完整的翻譯") &&
+                server.streams.size() == 3 &&
+                controller.preferences().targetLanguage == QStringLiteral("ja"),
+            "remote preferences update controls and preserve the active result and request");
     server.finish(2);
     waitUntil([&]() { return !controller.translating(); }, "stream finishes");
     require(controller.errorText().isEmpty() &&
@@ -209,6 +222,8 @@ void streamLifecycleAndSharedPreferences(const QString& directory) {
     require(server.streams.size() == 3, "IME preedit never reaches the service");
     controller.setComposing(false);
     waitUntil([&]() { return server.streams.size() == 4; }, "translate committed IME text");
+    require(server.streams[3].body.value(QStringLiteral("model")) == QStringLiteral("general"),
+            "new text uses the synchronized model");
     controller.deactivate();
     waitUntil([&]() { return server.disconnected(3); }, "deactivation aborts active stream");
     require(controller.sourceText().isEmpty() && controller.resultText().isEmpty(),
@@ -313,6 +328,32 @@ void independentConsumers(const QString& directory) {
             "consumer results never mix");
 }
 
+void fastTranslationPageRetriesOnlyTheFailedBatch(const QString& directory) {
+    Server server;
+    server.fastAvailable = true;
+    ConfigurationStore settings(directory + QStringLiteral("/fast-translation-page.json"), true,
+                                true);
+    SnowShotApiClient client(server.url());
+    TranslationPageController controller(client, settings, QLocale::English, nullptr, 0);
+    controller.activate();
+    require(controller.setPreferences(QStringLiteral("en"), QStringLiteral("fr"),
+                                      snow_shot::translation::fastTranslationId),
+            "select Fast Translation in the page");
+    controller.setSourceText(QString(3000, u'a') + u'\n' + QString(3000, u'b'));
+    waitUntil([&] { return server.fastRequests.size() == 1; }, "page starts the first batch");
+    server.finishFast(0, {QStringLiteral("first")});
+    waitUntil([&] { return server.fastRequests.size() == 2; }, "page starts the next batch");
+    const auto failed = server.fastRequests.at(1).body;
+    server.failFast(1);
+    waitUntil([&] { return !controller.errorText().isEmpty(); }, "page shows the failed batch");
+    controller.retry();
+    waitUntil([&] { return server.fastRequests.size() == 3; }, "page retries the failed batch");
+    require(server.fastRequests.last().body == failed, "page retains the first translated chunk");
+    server.finishFast(2, {QStringLiteral("second")});
+    waitUntil([&] { return controller.resultText() == QStringLiteral("first\nsecond"); },
+              "page displays the reassembled output after retry");
+}
+
 void customModelEditStopsPendingDraft(const QString& directory) {
     Server server;
     server.streamPath = QByteArrayLiteral("/v1/chat/completions");
@@ -369,5 +410,6 @@ int main(int argc, char** argv) {
     persistenceAndFailedWrites(directory.path());
     independentConsumers(directory.path());
     customModelEditStopsPendingDraft(directory.path());
+    fastTranslationPageRetriesOnlyTheFailedBatch(directory.path());
     return 0;
 }

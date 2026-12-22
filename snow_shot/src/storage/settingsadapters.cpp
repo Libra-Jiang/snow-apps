@@ -1,6 +1,7 @@
-#include "snow_shot/shortcuts/screenshotshortcutcontext.h"
-#include "snow_shot/shortcuts/pinnedshortcutcontext.h"
+#include "snow_shot/shortcuts/shortcutresolver.h"
+#include "snow_shot/shortcuts/localshortcutcontext.h"
 #include "snow_shot/storage/settingsadapters.h"
+#include "snow_shot/shortcuts/annotationoptionshortcut.h"
 #include "snow_shot/storage/floatingtoolbarsettings.h"
 
 #include "snow_shot/app/editionfeatures.h"
@@ -8,13 +9,18 @@
 #include "snow_shot/storage/applicationstorage.h"
 #include "snow_shot/storage/configurationschema.h"
 #include "snow_shot/storage/configurationstore.h"
+#include "snow_shot/storage/pinnedimageexportoptions.h"
 
 #include "capturehistorypolicy_p.h"
 
+#include <QDir>
+#include <QFileInfo>
+#include <QGuiApplication>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QKeySequence>
+#include <QSaveFile>
 #include <QSet>
 
 #include <algorithm>
@@ -29,6 +35,39 @@ ConfigurationStore& cache() {
         static_cast<void>(storage.initialize());
     }
     return storage.configuration();
+}
+
+constexpr auto kScrollingInterfaceAcknowledgment =
+    QLatin1StringView("scrolling-interface-acknowledged");
+
+HistoryViewMode historyViewMode(const QString& key) {
+    return cache().value(key).toString() == QStringLiteral("grid") ? HistoryViewMode::Grid
+                                                                   : HistoryViewMode::List;
+}
+
+bool setHistoryViewMode(const QString& key, HistoryViewMode mode) {
+    return cache().setValue(key, mode == HistoryViewMode::Grid ? QStringLiteral("grid")
+                                                               : QStringLiteral("list"));
+}
+
+// Older in-process callers still configure gestures by choosing an action. Transfer
+// that gesture atomically so a live window sees the same bindings as the settings page.
+bool setLegacyMouseAction(const QString& key, mouse::Category category, mouse::Binding gesture,
+                          const QString& target) {
+    if (!ConfigurationSchema::normalize(key, target).valid)
+        return false;
+    mouse::Values edits{{key, target}};
+    const auto bindings = cache().mouseBindings();
+    for (const auto& action : mouse::definitions()) {
+        if (action.category != category || action.kind != mouse::Kind::Click ||
+            action.action == mouse::Action::Back)
+            continue;
+        if (QLatin1StringView(action.id) == target)
+            edits.insert(action.key(), mouse::encode(gesture));
+        else if (mouse::conflict(bindings.get(action.action), gesture))
+            edits.insert(action.key(), QJsonObject{});
+    }
+    return cache().setValues(edits);
 }
 
 QStringList stringList(const QJsonValue& value) {
@@ -50,8 +89,10 @@ QJsonArray stringArray(const QStringList& values) {
 shortcuts::ShortcutBindingList shortcutValue(const QString& key) {
     const bool allowModifierOnlyShift = ConfigurationSchema::allowsModifierOnlyShift(key);
     const bool allowModifierOnlyAlt = key == QStringLiteral("screenshot_shortcuts/toggle_guides");
-    return shortcuts::shortcutBindingsFromJson(cache().value(key), allowModifierOnlyShift, -1,
-                                               nullptr, nullptr, allowModifierOnlyAlt);
+    return shortcuts::shortcutBindingsFromJson(
+        cache().value(key), allowModifierOnlyShift, -1, nullptr, nullptr, allowModifierOnlyAlt,
+        key.startsWith(u"global_shortcuts/") ? shortcuts::ShortcutPolicy::Native
+                                             : shortcuts::ShortcutPolicy::Application);
 }
 
 bool setShortcutValue(const QString& key, const shortcuts::ShortcutBindingList& bindings) {
@@ -60,15 +101,25 @@ bool setShortcutValue(const QString& key, const shortcuts::ShortcutBindingList& 
 
 const QStringList& drawingShortcutToolIds() {
     static const QStringList ids = {
-        QStringLiteral("select"),        QStringLiteral("shape"),
-        QStringLiteral("arrow"),         QStringLiteral("brush"),
-        QStringLiteral("highlight"),     QStringLiteral("text"),
-        QStringLiteral("serial_number"), QStringLiteral("filter"),
-        QStringLiteral("eraser"),        QStringLiteral("watermark"),
-        QStringLiteral("line"),          QStringLiteral("spotlight"),
-        QStringLiteral("distance"),      QStringLiteral("angle"),
-        QStringLiteral("bracket"),       QStringLiteral("magnifier"),
-        QStringLiteral("reset_canvas"),  QStringLiteral("speech_bubble"),
+        QStringLiteral("select"),
+        QStringLiteral("shape"),
+        QStringLiteral("arrow"),
+        QStringLiteral("brush"),
+        QStringLiteral("highlight"),
+        QStringLiteral("text"),
+        QStringLiteral("serial_number"),
+        QStringLiteral("filter"),
+        QStringLiteral("eraser"),
+        QStringLiteral("watermark"),
+        QStringLiteral("line"),
+        QStringLiteral("spotlight"),
+        QStringLiteral("distance"),
+        QStringLiteral("angle"),
+        QStringLiteral("bracket"),
+        QStringLiteral("magnifier"),
+        QStringLiteral("reset_canvas"),
+        QStringLiteral("speech_bubble"),
+        shortcuts::kCycleAnnotationToolOptions,
     };
     return ids;
 }
@@ -90,6 +141,8 @@ const QStringList& screenshotShortcutActionIds() {
             QStringLiteral("previous_screenshot_history"),
             QStringLiteral("next_screenshot_history"),
             QStringLiteral("duplicate_latest_region"),
+            QStringLiteral("add_screenshot_region"),
+            QStringLiteral("subtract_screenshot_region"),
             QStringLiteral("select_previously_selected_area"),
             QStringLiteral("select_next_previously_selected_area"),
             QStringLiteral("recapture"),
@@ -101,11 +154,13 @@ const QStringList& screenshotShortcutActionIds() {
             QStringLiteral("qr_code_recognition"),
             QStringLiteral("video_recording"),
             QStringLiteral("text_recognition"),
+            QStringLiteral("text_recognition_copy"),
             QStringLiteral("text_translation"),
             QStringLiteral("scrolling_screenshot"),
             QStringLiteral("quick_save"),
             QStringLiteral("print"),
             QStringLiteral("save_as_file"),
+            QStringLiteral("image_editing"),
             QStringLiteral("upload_to_cloud"),
             QStringLiteral("pin_to_screen"),
             QStringLiteral("pin_window_to_screen"),
@@ -130,7 +185,6 @@ const QStringList& pinToScreenShortcutActionIds() {
         QStringLiteral("print"),
         QStringLiteral("save_as_file"),
         QStringLiteral("upload_to_cloud"),
-        QStringLiteral("show_text_recognition_results"),
         QStringLiteral("drawing_mode"),
         QStringLiteral("resize_window"),
         QStringLiteral("toggle_playback"),
@@ -161,6 +215,15 @@ const QStringList& pinToScreenShortcutActionIds() {
         QStringLiteral("flip_horizontal"),
         QStringLiteral("flip_vertical"),
         QStringLiteral("reset_transform"),
+        QStringLiteral("split_image"),
+        QStringLiteral("image_editing"),
+        QStringLiteral("image_compression"),
+        QStringLiteral("apply_crop"),
+        QStringLiteral("cancel_crop"),
+        QStringLiteral("show_all_windows"),
+        QStringLiteral("hide_other_windows"),
+        QStringLiteral("close_other_windows"),
+        QStringLiteral("close_all_windows"),
         QStringLiteral("batch_select_all"),
         QStringLiteral("batch_image_stitching"),
         QStringLiteral("batch_copy_files_to_clipboard"),
@@ -212,13 +275,18 @@ struct LocalShortcutGroup {
     LocalShortcutPolicy policy;
 };
 
-const std::array<LocalShortcutGroup, 4>& localShortcutGroups() {
-    static const std::array<LocalShortcutGroup, 4> groups{{
+const std::array<LocalShortcutGroup, 5>& localShortcutGroups() {
+    static const std::array<LocalShortcutGroup, 5> groups{{
         {QStringLiteral("screenshot_shortcuts/"), screenshotShortcutActionIds(),
          LocalShortcutPolicy::Screenshot},
         {QStringLiteral("drawing_shortcuts/"), drawingShortcutToolIds(),
          LocalShortcutPolicy::Drawing},
         {QStringLiteral("pin_to_screen_shortcuts/"), pinToScreenShortcutActionIds(),
+         LocalShortcutPolicy::WindowCommand},
+        {QStringLiteral("context_menu_shortcuts/"),
+         {QStringLiteral("pin_to_screen"), QStringLiteral("pin_to_screen_and_annotate"),
+          QStringLiteral("stitch_images"), QStringLiteral("split_images"),
+          QStringLiteral("edit_images"), QStringLiteral("compress_images")},
          LocalShortcutPolicy::WindowCommand},
         {QStringLiteral("screen_recording_shortcuts/"), screenRecordingShortcutActionIds(),
          LocalShortcutPolicy::WindowCommand},
@@ -250,47 +318,32 @@ bool setAllLocalShortcutsAtomic(const QString& prefix, const QStringList& ids,
     return setLocalShortcutValuesAtomic(values);
 }
 
-bool shortcutUsesKey(const shortcuts::ShortcutBinding& shortcut, Qt::Key key) {
-#ifdef Q_OS_MACOS
-    const auto physical = shortcuts::macVirtualKeyForBinding(shortcut);
-    const auto expected = shortcuts::macVirtualKeyForBinding(
-        shortcuts::bindingFromPortableText(QKeySequence(key).toString(QKeySequence::PortableText)));
-    return physical && expected && physical == expected;
-#else
-    return shortcuts::commandKey(shortcut) == key;
-#endif
-}
+enum class ReservedShortcut { None, Cancel, History, Copy, Undo, Other };
 
-bool screenshotHistoryShortcutAllowed(const QString& actionId,
-                                      const shortcuts::ShortcutBinding& shortcut) {
-    const bool historyAction = actionId == QStringLiteral("previous_screenshot_history") ||
-                               actionId == QStringLiteral("next_screenshot_history");
-    const auto identity = shortcuts::effectiveIdentity(shortcut);
-    return historyAction && identity.modifiers == Qt::NoModifier &&
-           (shortcutUsesKey(shortcut, Qt::Key_Comma) || shortcutUsesKey(shortcut, Qt::Key_Period));
-}
+ReservedShortcut reservedShortcut(shortcuts::ResolvedShortcut shortcut,
+                                  LocalShortcutPolicy policy) {
+    if (!shortcut.valid())
+        return ReservedShortcut::None;
 
-bool isReservedLocalShortcut(const shortcuts::ShortcutBinding& shortcut) {
-    const QKeySequence sequence =
-        QKeySequence::fromString(shortcut.portableText, QKeySequence::PortableText);
-    if (sequence.count() != 1) {
-        return false;
+    const auto uses = [shortcut](Qt::Key key) {
+        return shortcut.key == shortcuts::resolveShortcut(QKeyCombination(key)).key;
+    };
+    const auto modifiers = shortcut.modifiers;
+    if (uses(Qt::Key_Escape))
+        return ReservedShortcut::Cancel;
+    if (uses(Qt::Key_Backspace) || uses(Qt::Key_Delete) || uses(Qt::Key_F4))
+        return ReservedShortcut::Other;
+    if (modifiers == Qt::NoModifier && (uses(Qt::Key_Comma) || uses(Qt::Key_Period)))
+        return ReservedShortcut::History;
+    if (modifiers.testFlag(Qt::ControlModifier)) {
+        if (uses(Qt::Key_C) && !(modifiers & (Qt::AltModifier | Qt::MetaModifier)))
+            return ReservedShortcut::Copy;
+        // In the drawing scope Ctrl+Shift+Z belongs to whichever tool currently binds it.
+        if (uses(Qt::Key_Z) && (policy != LocalShortcutPolicy::Drawing ||
+                                modifiers != (Qt::ControlModifier | Qt::ShiftModifier)))
+            return ReservedShortcut::Undo;
     }
-
-    const Qt::KeyboardModifiers modifiers = shortcuts::effectiveIdentity(shortcut).modifiers;
-    if (shortcutUsesKey(shortcut, Qt::Key_Escape) || shortcutUsesKey(shortcut, Qt::Key_Backspace) ||
-        shortcutUsesKey(shortcut, Qt::Key_Delete) || shortcutUsesKey(shortcut, Qt::Key_F4)) {
-        return true;
-    }
-    if ((shortcutUsesKey(shortcut, Qt::Key_Comma) || shortcutUsesKey(shortcut, Qt::Key_Period)) &&
-        modifiers == Qt::NoModifier) {
-        return true;
-    }
-    if (shortcutUsesKey(shortcut, Qt::Key_C) && modifiers.testFlag(Qt::ControlModifier) &&
-        !modifiers.testFlag(Qt::AltModifier) && !modifiers.testFlag(Qt::MetaModifier)) {
-        return true;
-    }
-    return shortcutUsesKey(shortcut, Qt::Key_Z) && modifiers.testFlag(Qt::ControlModifier);
+    return ReservedShortcut::None;
 }
 
 QVector<QStringList> stringListArray(const QJsonValue& value) {
@@ -358,12 +411,28 @@ bool ScreenshotColorPresetSettings::setFillColors(const QVector<QColor>& colors)
     return setColorPresetValues(QStringLiteral("screenshot/fill_color_presets"), colors);
 }
 
+QVector<QColor> ScreenshotColorPresetSettings::highlightColors() const {
+    return colorPresetValues(QStringLiteral("screenshot/highlight_color_presets"));
+}
+
+bool ScreenshotColorPresetSettings::setHighlightColors(const QVector<QColor>& colors) const {
+    return setColorPresetValues(QStringLiteral("screenshot/highlight_color_presets"), colors);
+}
+
 CloudUploadSettings CloudUploadConfigurationSettings::settings() const {
     return cloudUploadSettingsFromJson(cache().value(QStringLiteral("cloud_upload/configuration")));
 }
 bool CloudUploadConfigurationSettings::setSettings(const CloudUploadSettings& values) const {
     return cache().setValue(QStringLiteral("cloud_upload/configuration"),
                             cloudUploadSettingsToJson(values));
+}
+
+QString TextRecognitionSettings::modelType() const {
+    return cache().value(QStringLiteral("text_recognition/model_type")).toString();
+}
+
+bool TextRecognitionSettings::setModelType(const QString& value) const {
+    return cache().setValue(QStringLiteral("text_recognition/model_type"), value);
 }
 
 bool TextRecognitionSettings::saveRecognitionResultAsImage() const {
@@ -621,6 +690,22 @@ bool InterfaceSettings::setPinnedWindowManagementPageSize(int pageSize) const {
                             pageSize);
 }
 
+HistoryViewMode InterfaceSettings::screenshotHistoryViewMode() const {
+    return historyViewMode(QStringLiteral("interface/screenshot_history_view_mode"));
+}
+
+bool InterfaceSettings::setScreenshotHistoryViewMode(HistoryViewMode mode) const {
+    return setHistoryViewMode(QStringLiteral("interface/screenshot_history_view_mode"), mode);
+}
+
+HistoryViewMode InterfaceSettings::pinnedWindowManagementViewMode() const {
+    return historyViewMode(QStringLiteral("interface/pinned_window_management_view_mode"));
+}
+
+bool InterfaceSettings::setPinnedWindowManagementViewMode(HistoryViewMode mode) const {
+    return setHistoryViewMode(QStringLiteral("interface/pinned_window_management_view_mode"), mode);
+}
+
 std::optional<PersistedWindowGeometry> WindowMemorySettings::mainWindowGeometry() const {
     return parseWindowGeometry(
         cache().value(QStringLiteral("interface/main_window_geometry")).toObject());
@@ -744,6 +829,16 @@ bool ShortcutSettings::setScreenshotQuickSave(
     return setShortcutValue(QStringLiteral("global_shortcuts/screenshot_quick_save"), bindings);
 }
 
+shortcuts::ShortcutBindingList ShortcutSettings::screenshotPinWindowToScreen() const {
+    return shortcutValue(QStringLiteral("global_shortcuts/screenshot_pin_window_to_screen"));
+}
+
+bool ShortcutSettings::setScreenshotPinWindowToScreen(
+    const shortcuts::ShortcutBindingList& bindings) const {
+    return setShortcutValue(QStringLiteral("global_shortcuts/screenshot_pin_window_to_screen"),
+                            bindings);
+}
+
 shortcuts::ShortcutBindingList ShortcutSettings::screenshotFullScreen() const {
     return shortcutValue(QStringLiteral("global_shortcuts/screenshot_full_screen"));
 }
@@ -804,6 +899,14 @@ bool ShortcutSettings::setSwitchWindowGroup(const shortcuts::ShortcutBindingList
     return setShortcutValue(QStringLiteral("global_shortcuts/switch_window_group"), bindings);
 }
 
+shortcuts::ShortcutBindingList ShortcutSettings::radialMenu() const {
+    return shortcutValue(QStringLiteral("global_shortcuts/radial_menu"));
+}
+
+bool ShortcutSettings::setRadialMenu(const shortcuts::ShortcutBindingList& bindings) const {
+    return setShortcutValue(QStringLiteral("global_shortcuts/radial_menu"), bindings);
+}
+
 shortcuts::ShortcutBindingList ShortcutSettings::globalCanvas() const {
     return shortcutValue(QStringLiteral("global_shortcuts/global_canvas"));
 }
@@ -828,6 +931,22 @@ shortcuts::ShortcutBindingList ShortcutSettings::splitSelectedImages() const {
 bool ShortcutSettings::setSplitSelectedImages(
     const shortcuts::ShortcutBindingList& bindings) const {
     return setShortcutValue(QStringLiteral("global_shortcuts/split_selected_images"), bindings);
+}
+
+shortcuts::ShortcutBindingList ShortcutSettings::editSelectedImages() const {
+    return shortcutValue(QStringLiteral("global_shortcuts/edit_selected_images"));
+}
+
+bool ShortcutSettings::setEditSelectedImages(const shortcuts::ShortcutBindingList& bindings) const {
+    return setShortcutValue(QStringLiteral("global_shortcuts/edit_selected_images"), bindings);
+}
+shortcuts::ShortcutBindingList ShortcutSettings::compressSelectedImages() const {
+    return shortcutValue(QStringLiteral("global_shortcuts/compress_selected_images"));
+}
+
+bool ShortcutSettings::setCompressSelectedImages(
+    const shortcuts::ShortcutBindingList& bindings) const {
+    return setShortcutValue(QStringLiteral("global_shortcuts/compress_selected_images"), bindings);
 }
 
 shortcuts::ShortcutBindingList ShortcutSettings::openPinToScreenManagement() const {
@@ -855,6 +974,14 @@ shortcuts::ShortcutBindingList ShortcutSettings::toggleGlobalShortcuts() const {
 bool ShortcutSettings::setToggleGlobalShortcuts(
     const shortcuts::ShortcutBindingList& bindings) const {
     return setShortcutValue(QStringLiteral("global_shortcuts/toggle_global_hotkeys"), bindings);
+}
+
+shortcuts::ShortcutBindingList ShortcutSettings::toggleGlobalMouse() const {
+    return shortcutValue(QStringLiteral("global_shortcuts/toggle_global_mouse"));
+}
+
+bool ShortcutSettings::setToggleGlobalMouse(const shortcuts::ShortcutBindingList& bindings) const {
+    return setShortcutValue(QStringLiteral("global_shortcuts/toggle_global_mouse"), bindings);
 }
 
 shortcuts::ShortcutBindingList ShortcutSettings::toggleDisableOnFocusedFullscreenWindow() const {
@@ -995,20 +1122,65 @@ bool GlobalShortcutSettings::setFullscreenWindowFilter(const QString& filter) co
     return cache().setValue(QStringLiteral("global_shortcuts/fullscreen_window_filter"), filter);
 }
 
-bool ScreenshotSettings::shutterSoundNotification() const {
-    return cache().value(QStringLiteral("screenshot/shutter_sound_notification")).toBool();
+QStringList GlobalShortcutSettings::fullscreenDisableScope() const {
+    return cache()
+        .value(QStringLiteral("global_shortcuts/fullscreen_disable_scope"))
+        .toVariant()
+        .toStringList();
 }
 
-bool ScreenshotSettings::setShutterSoundNotification(bool enabled) const {
-    return cache().setValue(QStringLiteral("screenshot/shutter_sound_notification"), enabled);
+bool GlobalShortcutSettings::setFullscreenDisableScope(const QStringList& scope) const {
+    return cache().setValue(QStringLiteral("global_shortcuts/fullscreen_disable_scope"),
+                            QJsonArray::fromStringList(scope));
 }
 
-bool ScreenshotSettings::screenshotSoundNotification() const {
-    return cache().value(QStringLiteral("screenshot/screenshot_sound_notification")).toBool();
+QStringList SilentExecutionSettings::scenarios() const {
+    return cache().value(QStringLiteral("silent_execution/applies_to")).toVariant().toStringList();
 }
 
-bool ScreenshotSettings::setScreenshotSoundNotification(bool enabled) const {
-    return cache().setValue(QStringLiteral("screenshot/screenshot_sound_notification"), enabled);
+bool SilentExecutionSettings::setScenarios(const QStringList& values) const {
+    return cache().setValue(QStringLiteral("silent_execution/applies_to"),
+                            QJsonArray::fromStringList(values));
+}
+
+QStringList SilentExecutionSettings::excludedActions() const {
+    return cache()
+        .value(QStringLiteral("silent_execution/excluded_actions"))
+        .toVariant()
+        .toStringList();
+}
+
+bool SilentExecutionSettings::setExcludedActions(const QStringList& values) const {
+    return cache().setValue(QStringLiteral("silent_execution/excluded_actions"),
+                            QJsonArray::fromStringList(values));
+}
+
+bool SilentExecutionSettings::minimalMode() const {
+    return cache().value(QStringLiteral("silent_execution/minimal_mode")).toBool();
+}
+
+bool SilentExecutionSettings::setMinimalMode(bool enabled) const {
+    return cache().setValue(QStringLiteral("silent_execution/minimal_mode"), enabled);
+}
+
+QStringList ScreenshotSettings::shutterSoundTargets() const {
+    return cache()
+        .value(QStringLiteral("screenshot/shutter_sound_notification"))
+        .toVariant()
+        .toStringList();
+}
+
+bool ScreenshotSettings::setShutterSoundTargets(const QStringList& targets) const {
+    return cache().setValue(QStringLiteral("screenshot/shutter_sound_notification"),
+                            QJsonArray::fromStringList(targets));
+}
+
+bool ScreenshotSettings::playShutterSoundOnExport() const {
+    return cache().value(QStringLiteral("screenshot/play_shutter_sound_on_export")).toBool();
+}
+
+bool ScreenshotSettings::setPlayShutterSoundOnExport(bool enabled) const {
+    return cache().setValue(QStringLiteral("screenshot/play_shutter_sound_on_export"), enabled);
 }
 
 #if SNOW_SHOT_ENABLE_QR_RECOGNITION
@@ -1030,12 +1202,29 @@ bool ScreenshotSettings::setConfirmBeforeExitingViaShortcut(bool enabled) const 
                             enabled);
 }
 
-bool ScreenshotSettings::showCursor() const {
-    return cache().value(QStringLiteral("screenshot/capture_cursor")).toBool();
+QStringList ScreenshotSettings::cursorScenarios() const {
+    return cache().value(QStringLiteral("screenshot/capture_cursor")).toVariant().toStringList();
 }
 
-bool ScreenshotSettings::setShowCursor(bool enabled) const {
-    return cache().setValue(QStringLiteral("screenshot/capture_cursor"), enabled);
+bool ScreenshotSettings::setCursorScenarios(const QStringList& scenarios) const {
+    return cache().setValue(QStringLiteral("screenshot/capture_cursor"),
+                            QJsonArray::fromStringList(scenarios));
+}
+
+bool ScreenshotSettings::showCursor(ScreenshotType type) const {
+    const auto scenarios = cache().value(QStringLiteral("screenshot/capture_cursor")).toArray();
+    switch (type) {
+    case ScreenshotType::Normal:
+        return scenarios.contains(QStringLiteral("normal_screenshot"));
+    case ScreenshotType::CurrentMonitor:
+        return scenarios.contains(QStringLiteral("current_monitor"));
+    case ScreenshotType::FocusedWindow:
+        return scenarios.contains(QStringLiteral("focused_window"));
+    case ScreenshotType::All:
+    case ScreenshotType::Scrolling:
+        return false;
+    }
+    return false;
 }
 
 int ScreenshotSettings::scrollingAutoScrollIntervalMs() const {
@@ -1054,6 +1243,21 @@ bool ScreenshotSettings::captureUiInScrollingScreenshot() const {
 bool ScreenshotSettings::setCaptureUiInScrollingScreenshot(bool enabled) const {
     return cache().setValue(QStringLiteral("screenshot/capture_ui_in_scrolling_screenshot"),
                             enabled);
+}
+
+bool ScreenshotSettings::scrollingInterfacePromptAcknowledged() const {
+    const auto directory = ApplicationStorage::instance().deviceStateDirectory();
+    return !directory.isEmpty() &&
+           QFileInfo(QDir(directory).filePath(kScrollingInterfaceAcknowledgment)).isFile();
+}
+
+bool ScreenshotSettings::acknowledgeScrollingInterfacePrompt() const {
+    const auto directory = ApplicationStorage::instance().deviceStateDirectory();
+    if (directory.isEmpty() || !QDir().mkpath(directory))
+        return false;
+
+    QSaveFile file(QDir(directory).filePath(kScrollingInterfaceAcknowledgment));
+    return file.open(QIODevice::WriteOnly) && file.write("1", 1) == 1 && file.commit();
 }
 
 bool ScreenshotSettings::restoreOriginalScreenColors() const {
@@ -1083,12 +1287,22 @@ bool ScreenshotSettings::setAutoExecuteAfterTextRecognition(const QString& actio
                             action);
 }
 
+bool ScreenshotSettings::copyAfterRecognitionPromptShown() const {
+    return cache().value(QStringLiteral("screenshot/copy_after_recognition_prompt_shown")).toBool();
+}
+
+bool ScreenshotSettings::markCopyAfterRecognitionPromptShown() const {
+    return cache().setValue(QStringLiteral("screenshot/copy_after_recognition_prompt_shown"), true);
+}
+
 QString ScreenshotSettings::doubleClickAction() const {
     return cache().value(QStringLiteral("screenshot/double_click_action")).toString();
 }
 
 bool ScreenshotSettings::setDoubleClickAction(const QString& action) const {
-    return cache().setValue(QStringLiteral("screenshot/double_click_action"), action);
+    return setLegacyMouseAction(QStringLiteral("screenshot/double_click_action"),
+                                mouse::Category::Screenshot,
+                                {mouse::Kind::DoubleClick, Qt::LeftButton}, action);
 }
 
 QString ScreenshotSettings::middleMouseButtonAction() const {
@@ -1096,7 +1310,9 @@ QString ScreenshotSettings::middleMouseButtonAction() const {
 }
 
 bool ScreenshotSettings::setMiddleMouseButtonAction(const QString& action) const {
-    return cache().setValue(QStringLiteral("screenshot/middle_mouse_button_action"), action);
+    return setLegacyMouseAction(QStringLiteral("screenshot/middle_mouse_button_action"),
+                                mouse::Category::Screenshot, {mouse::Kind::Click, Qt::MiddleButton},
+                                action);
 }
 
 bool ScreenshotSettings::quickSelectionModification() const {
@@ -1107,6 +1323,14 @@ bool ScreenshotSettings::setQuickSelectionModification(bool enabled) const {
     return cache().setValue(QStringLiteral("screenshot/quick_selection_modification"), enabled);
 }
 
+QString ScreenshotSettings::hiDpiImageScaling() const {
+    return cache().value(QStringLiteral("screenshot/hidpi_image_scaling")).toString();
+}
+
+bool ScreenshotSettings::setHiDpiImageScaling(const QString& mode) const {
+    return cache().setValue(QStringLiteral("screenshot/hidpi_image_scaling"), mode);
+}
+
 QString ScreenshotSettings::selectionResizeMode() const {
     return cache().value(QStringLiteral("screenshot/selection_resize_mode")).toString();
 }
@@ -1115,18 +1339,39 @@ bool ScreenshotSettings::setSelectionResizeMode(const QString& mode) const {
     return cache().setValue(QStringLiteral("screenshot/selection_resize_mode"), mode);
 }
 
-QStringList ScreenshotSettings::autoSaveAfterExecutionActions() const {
-    return stringList(
-        cache().value(QStringLiteral("screenshot/auto_save_after_execution_actions")));
+QStringList ScreenshotSettings::selectedExportTaskIds(ExportTrigger trigger) const {
+    const auto key = exportTaskRow(trigger).key.toString();
+    const auto scopedKey = exportTaskScopedKey(trigger);
+    if (scopedKey.isEmpty())
+        return stringList(cache().value(key));
+
+    const auto values = cache().snapshot();
+    return stringList(values.value(key)) + stringList(values.value(scopedKey));
 }
 
-bool ScreenshotSettings::setAutoSaveAfterExecutionActions(const QStringList& actions) const {
-    return cache().setValue(QStringLiteral("screenshot/auto_save_after_execution_actions"),
-                            stringArray(actions));
+bool ScreenshotSettings::setSelectedExportTaskIds(ExportTrigger trigger,
+                                                  const QStringList& ids) const {
+    const auto key = exportTaskRow(trigger).key.toString();
+    const auto scopedKey = exportTaskScopedKey(trigger);
+    if (scopedKey.isEmpty())
+        return cache().setValue(key, stringArray(ids));
+
+    const auto scopedOptions = exportTaskScopedOptionIds(trigger);
+    QJsonArray allTypes;
+    QJsonArray scoped;
+    for (const auto& id : ids) {
+        auto& group = scopedOptions.contains(id.trimmed(), Qt::CaseInsensitive) ? scoped : allTypes;
+        group.append(id);
+    }
+    return cache().setValues({{key, allTypes}, {scopedKey, scoped}});
 }
 
-bool ScreenshotSettings::autoSaveAfterExecution(const QString& action) const {
-    return autoSaveAfterExecutionActions().contains(action);
+ExportTasks ScreenshotSettings::exportTasks(ExportTrigger trigger, ScreenshotType type) const {
+    return resolveExportTasks(trigger, type, selectedExportTaskIds(trigger));
+}
+
+bool ScreenshotSettings::setExportTasks(ExportTrigger trigger, ExportTasks tasks) const {
+    return setSelectedExportTaskIds(trigger, exportTaskIds(tasks & exportTaskRow(trigger).allowed));
 }
 
 bool ScreenshotSettings::copyImageFileToClipboard() const {
@@ -1137,12 +1382,15 @@ bool ScreenshotSettings::setCopyImageFileToClipboard(bool enabled) const {
     return cache().setValue(QStringLiteral("screenshot/copy_image_file_to_clipboard"), enabled);
 }
 
-bool ScreenshotSettings::copyAfterPinningToScreen() const {
-    return cache().value(QStringLiteral("screenshot/copy_after_pinning_to_screen")).toBool();
+bool ScreenshotSettings::keepAnnotationsEditableAfterPinningToScreen() const {
+    return cache()
+        .value(QStringLiteral("screenshot/keep_annotations_editable_after_pinning_to_screen"))
+        .toBool();
 }
 
-bool ScreenshotSettings::setCopyAfterPinningToScreen(bool enabled) const {
-    return cache().setValue(QStringLiteral("screenshot/copy_after_pinning_to_screen"), enabled);
+bool ScreenshotSettings::setKeepAnnotationsEditableAfterPinningToScreen(bool enabled) const {
+    return cache().setValue(
+        QStringLiteral("screenshot/keep_annotations_editable_after_pinning_to_screen"), enabled);
 }
 
 QString ScreenshotSettings::imageSaveDirectory() const {
@@ -1316,6 +1564,87 @@ bool DrawingSettings::rememberLastUsedTool() const {
     return cache().value(QStringLiteral("drawing/remember_last_used_tool")).toBool();
 }
 
+bool DrawingSettings::syncToolColors() const {
+    return cache().value(QStringLiteral("drawing/sync_tool_colors")).toBool();
+}
+
+namespace {
+QColor storedDrawingSharedToolColor(const ConfigurationStore& configuration) {
+    const auto remembered = colorFromRgbaString(
+        configuration.value(QStringLiteral("drawing/shared_tool_color")).toString());
+    if (remembered.isValid())
+        return remembered;
+    const auto stroke =
+        colorFromRgbaString(configuration.value(QStringLiteral("drawing/shape_style"))
+                                .toObject()
+                                .value(QStringLiteral("stroke"))
+                                .toString());
+    return stroke.isValid() ? stroke : QColor(0xf5, 0x22, 0x2d);
+}
+} // namespace
+
+QColor DrawingSettings::sharedToolColor() const {
+    return storedDrawingSharedToolColor(cache());
+}
+
+bool DrawingSettings::setSyncToolColors(bool enabled) const {
+    return setDrawingStyleValues({{QStringLiteral("drawing/sync_tool_colors"), enabled}});
+}
+
+bool applyDrawingColorPolicy(const ConfigurationStore& configuration,
+                             QMap<QString, QJsonValue>& values) {
+    const QString enabledKey = QStringLiteral("drawing/sync_tool_colors");
+    const QString colorKey = QStringLiteral("drawing/shared_tool_color");
+    const bool wasEnabled = configuration.value(enabledKey).toBool();
+    const bool enabled = values.value(enabledKey, configuration.value(enabledKey)).toBool();
+    if (enabled || wasEnabled) {
+        const QColor previous = storedDrawingSharedToolColor(configuration);
+        QColor color = previous;
+        if (enabled && values.contains(colorKey)) {
+            color = colorFromRgbaString(values.value(colorKey).toString());
+            if (!color.isValid())
+                return false;
+        }
+        const QString rgba = colorToRgbaString(color);
+        if (enabled && (values.contains(colorKey) || configuration.value(colorKey) != rgba))
+            values.insert(colorKey, rgba);
+        const auto patch = [&](const char* tool, std::initializer_list<const char*> fields) {
+            const QString key = QStringLiteral("drawing/%1_style").arg(QLatin1String(tool));
+            const auto original = values.value(key, configuration.value(key)).toObject();
+            auto object = original;
+            for (const char* field : fields) {
+                if (enabled)
+                    object.remove(QLatin1String(field));
+                else
+                    object.insert(QLatin1String(field), rgba);
+            }
+            if (object != original)
+                values.insert(key, object);
+        };
+        for (const char* tool : {"shape", "speech_bubble", "line", "free_draw",
+                                 "rectangle_highlight", "pen_highlight"})
+            patch(tool, {"stroke", "fill"});
+        for (const char* tool :
+             {"arrow", "serial_number_arrow", "distance", "angle", "bracket", "magnifier"})
+            patch(tool, {"stroke"});
+        for (const char* tool :
+             {"text", "serial_number_text", "speech_bubble_text", "shape_text", "arrow_text"})
+            patch(tool, {"color", "stroke", "fill"});
+        patch("serial_number", {"color", "fill"});
+    }
+    return true;
+}
+
+bool setDrawingStyleValues(QMap<QString, QJsonValue> values, ConfigurationWriteOrigin origin) {
+    auto& configuration = cache();
+    return applyDrawingColorPolicy(configuration, values) &&
+           configuration.setValues(values, origin);
+}
+
+bool setDrawingStyleValues(QMap<QString, QJsonValue> values) {
+    return setDrawingStyleValues(std::move(values), ConfigurationWriteOrigin::Explicit);
+}
+
 bool DrawingSettings::setRememberLastUsedTool(bool enabled) const {
     return cache().setValue(QStringLiteral("drawing/remember_last_used_tool"), enabled);
 }
@@ -1442,99 +1771,161 @@ bool ScreenshotSettings::setWindowElementApi(const QString& api) const {
     return cache().setValue(QStringLiteral("screenshot/window_element_api"), api);
 }
 
-bool ScreenshotShortcutSettings::isReservedShortcut(const shortcuts::ShortcutBinding& shortcut) {
-    return isReservedLocalShortcut(shortcut);
+bool ScreenshotShortcutSettings::isReservedShortcut(const shortcuts::ShortcutBinding& shortcut,
+                                                    const QString& actionId) {
+    const auto resolved = shortcuts::resolveShortcut(shortcut);
+    if (reservedShortcut(resolved, LocalShortcutPolicy::Screenshot) != ReservedShortcut::None)
+        return true;
+    if (actionId != QStringLiteral("text_recognition_copy"))
+        return false;
+
+    // Select Current Screen uses Qt's Select All bindings even with a confirmed selection.
+    if (!qobject_cast<QGuiApplication*>(QCoreApplication::instance()))
+        return resolved ==
+               shortcuts::resolveShortcut(QKeyCombination(Qt::ControlModifier, Qt::Key_A));
+    return shortcuts::standardShortcuts(QKeySequence::SelectAll).contains(resolved);
 }
 
 bool ScreenshotShortcutSettings::isReservedShortcutAllowed(
     const QString& actionId, const shortcuts::ShortcutBinding& shortcut) {
-    if (screenshotHistoryShortcutAllowed(actionId, shortcut)) {
-        return true;
-    }
-
-    const QKeySequence sequence =
-        QKeySequence::fromString(shortcut.portableText, QKeySequence::PortableText);
-    if (sequence.count() != 1) {
+    switch (
+        reservedShortcut(shortcuts::resolveShortcut(shortcut), LocalShortcutPolicy::Screenshot)) {
+    case ReservedShortcut::History:
+        return actionId == QStringLiteral("previous_screenshot_history") ||
+               actionId == QStringLiteral("next_screenshot_history");
+    case ReservedShortcut::Cancel:
+        return actionId == QStringLiteral("cancel_screenshot");
+    case ReservedShortcut::Copy:
+        return actionId == QStringLiteral("copy_to_clipboard");
+    case ReservedShortcut::Undo:
+        return actionId == QStringLiteral("undo");
+    default:
         return false;
     }
+}
 
-    const Qt::KeyboardModifiers modifiers = shortcuts::effectiveIdentity(shortcut).modifiers;
-    if (actionId == QStringLiteral("cancel_screenshot")) {
-        return shortcutUsesKey(shortcut, Qt::Key_Escape);
+QString localShortcutConflictKey(const QMap<QString, QJsonValue>& current, const QString& key,
+                                 const shortcuts::ShortcutBinding& binding) {
+    if (localShortcutGroup(key) == nullptr || binding.portableText.isEmpty()) {
+        return {};
     }
-    if (actionId == QStringLiteral("copy_to_clipboard")) {
-        return shortcutUsesKey(shortcut, Qt::Key_C) && modifiers.testFlag(Qt::ControlModifier) &&
-               !modifiers.testFlag(Qt::AltModifier) && !modifiers.testFlag(Qt::MetaModifier);
+
+    for (const auto& group : localShortcutGroups()) {
+        for (const auto& id : group.ids) {
+            const QString otherKey = group.prefix + id;
+            if (key == otherKey || !shortcuts::localShortcutKeysMayConflict(key, otherKey)) {
+                continue;
+            }
+            const auto bindings = shortcuts::shortcutBindingsFromJson(
+                current.value(otherKey), ConfigurationSchema::allowsModifierOnlyShift(otherKey), -1,
+                nullptr, nullptr, otherKey == QStringLiteral("screenshot_shortcuts/toggle_guides"),
+                shortcuts::ShortcutPolicy::Application);
+            if (std::ranges::any_of(bindings, [&binding](const auto& existing) {
+                    return shortcuts::bindingsConflict(existing, binding,
+                                                       shortcuts::ShortcutPolicy::Application);
+                })) {
+                return otherKey;
+            }
+        }
     }
-    if (actionId == QStringLiteral("undo")) {
-        return shortcutUsesKey(shortcut, Qt::Key_Z) && modifiers.testFlag(Qt::ControlModifier);
+    return {};
+}
+
+bool localShortcutChangesValid(const QMap<QString, QJsonValue>& current,
+                               const QMap<QString, QJsonValue>& changes, bool validateUnchanged) {
+    QSet<QString> affectedGroups;
+    for (auto it = changes.cbegin(); it != changes.cend(); ++it) {
+        const auto* group = localShortcutGroup(it.key());
+        if (group == nullptr)
+            return false;
+        affectedGroups.insert(group->prefix);
     }
-    return false;
+
+    struct Assignment {
+        QString key;
+        shortcuts::ResolvedShortcut shortcut;
+        bool affected;
+    };
+    QList<Assignment> seen;
+    for (const auto& group : localShortcutGroups()) {
+        const bool checkGroup = affectedGroups.contains(group.prefix);
+        const bool sharedScope =
+            (group.policy == LocalShortcutPolicy::Screenshot &&
+             affectedGroups.contains(QStringLiteral("pin_to_screen_shortcuts/"))) ||
+            (group.prefix == QStringLiteral("pin_to_screen_shortcuts/") &&
+             affectedGroups.contains(QStringLiteral("screenshot_shortcuts/")));
+        if (!checkGroup && !sharedScope)
+            continue;
+        for (const QString& id : group.ids) {
+            const QString key = group.prefix + id;
+            const auto previous = current.value(key);
+            const auto value = changes.value(key, previous);
+            const bool affected = (validateUnchanged && checkGroup) || value != previous;
+            const auto bindings = shortcuts::shortcutBindingsFromJson(
+                value, ConfigurationSchema::allowsModifierOnlyShift(key), -1, nullptr, nullptr,
+                key == QStringLiteral("screenshot_shortcuts/toggle_guides"),
+                shortcuts::ShortcutPolicy::Application);
+            for (const auto& binding : bindings) {
+                if (changes.contains(key) &&
+                    group.prefix == QStringLiteral("pin_to_screen_shortcuts/") &&
+                    PinToScreenShortcutSettings::isReservedShortcut(binding))
+                    return false;
+                if (affected && group.policy == LocalShortcutPolicy::Drawing &&
+                    DrawingShortcutSettings::isReservedShortcut(binding)) {
+                    return false;
+                }
+                if (affected && group.policy == LocalShortcutPolicy::Screenshot &&
+                    ScreenshotShortcutSettings::isReservedShortcut(binding, id) &&
+                    !ScreenshotShortcutSettings::isReservedShortcutAllowed(id, binding)) {
+                    return false;
+                }
+                // Resolve each assignment once, even when a reset replaces the entire group.
+                // A saved position unavailable on this platform cannot conflict locally.
+                const auto shortcut = shortcuts::resolveShortcut(binding);
+                if (!shortcut.valid()) {
+                    if (changes.contains(key) && binding.physicalKeys.isEmpty() &&
+                        !key.startsWith(u"context_menu_shortcuts/"))
+                        return false;
+                    continue;
+                }
+                if (std::any_of(seen.cbegin(), seen.cend(), [&](const auto& existing) {
+                        if (existing.shortcut != shortcut || !(affected || existing.affected))
+                            return false;
+                        // Old configurations could explicitly share a key across these scopes.
+                        // Permit unrelated changes while the two assignments are untouched.
+                        if (!existing.key.startsWith(group.prefix) && !changes.contains(key) &&
+                            !changes.contains(existing.key))
+                            return false;
+                        return shortcuts::localShortcutKeysMayConflict(existing.key, key);
+                    })) {
+                    return false;
+                }
+                seen.push_back({key, shortcut, affected});
+            }
+        }
+    }
+    return true;
+}
+
+bool setLocalShortcutValuesAtomic(const QMap<QString, QJsonValue>& values,
+                                  ConfigurationWriteOrigin origin) {
+    auto& configuration = cache();
+    return configuration.mutateIfRevision(
+        configuration.revision(), [&configuration, &values, origin]() {
+            QMap<QString, QJsonValue> normalizedValues;
+            for (auto it = values.cbegin(); it != values.cend(); ++it) {
+                const auto normalized = ConfigurationSchema::normalize(it.key(), it.value());
+                if (!normalized.valid)
+                    return false;
+                normalizedValues.insert(it.key(), normalized.value);
+            }
+            return localShortcutChangesValid(configuration.snapshot(), normalizedValues, true) &&
+                   configuration.setValues(normalizedValues, origin);
+        });
 }
 
 bool setLocalShortcutValuesAtomic(const QMap<QString, QJsonValue>& values) {
-    auto& configuration = cache();
-    return configuration.mutateIfRevision(configuration.revision(), [&configuration, &values]() {
-        QMap<QString, QJsonValue> normalizedValues;
-        QSet<QString> affectedGroups;
-        for (auto it = values.cbegin(); it != values.cend(); ++it) {
-            const auto* group = localShortcutGroup(it.key());
-            if (group == nullptr) {
-                return false;
-            }
-            const auto normalized = ConfigurationSchema::normalize(it.key(), it.value());
-            if (!normalized.valid) {
-                return false;
-            }
-            normalizedValues.insert(it.key(), normalized.value);
-            affectedGroups.insert(group->prefix);
-        }
-
-        const auto current = configuration.snapshot();
-        for (const auto& group : localShortcutGroups()) {
-            if (!affectedGroups.contains(group.prefix)) {
-                continue;
-            }
-            QList<std::pair<QString, shortcuts::ShortcutBinding>> seen;
-            for (const QString& id : group.ids) {
-                const QString key = group.prefix + id;
-                const auto value = normalizedValues.contains(key) ? normalizedValues.value(key)
-                                                                  : current.value(key);
-                const auto bindings = shortcuts::shortcutBindingsFromJson(
-                    value, ConfigurationSchema::allowsModifierOnlyShift(key), -1, nullptr, nullptr,
-                    key == QStringLiteral("screenshot_shortcuts/toggle_guides"));
-                for (const auto& binding : bindings) {
-                    if (group.policy == LocalShortcutPolicy::Drawing &&
-                        DrawingShortcutSettings::isReservedShortcut(binding) &&
-                        !DrawingShortcutSettings::isReservedShortcutAllowed(id, binding)) {
-                        return false;
-                    }
-                    if (group.policy == LocalShortcutPolicy::Screenshot &&
-                        ScreenshotShortcutSettings::isReservedShortcut(binding) &&
-                        !ScreenshotShortcutSettings::isReservedShortcutAllowed(id, binding)) {
-                        return false;
-                    }
-                    if (std::any_of(seen.cbegin(), seen.cend(),
-                                    [&binding, &id, &group](const auto& existing) {
-                                        return (group.policy != LocalShortcutPolicy::Screenshot ||
-                                                shortcuts::screenshotShortcutActionsMayConflict(
-                                                    existing.first, id)) &&
-                                               (group.prefix !=
-                                                    QStringLiteral("pin_to_screen_shortcuts/") ||
-                                                PinToScreenShortcutSettings::actionsMayConflict(
-                                                    existing.first, id)) &&
-                                               shortcuts::bindingsConflict(
-                                                   existing.second, binding,
-                                                   shortcuts::ShortcutPolicy::Application);
-                                    })) {
-                        return false;
-                    }
-                    seen.push_back({id, binding});
-                }
-            }
-        }
-        return configuration.setValues(normalizedValues);
-    });
+    return setLocalShortcutValuesAtomic(values, ConfigurationWriteOrigin::Explicit);
 }
 
 shortcuts::ShortcutBindingList
@@ -1554,6 +1945,15 @@ shortcuts::ShortcutBindingMap ScreenshotShortcutSettings::allShortcuts() const {
     shortcuts::ShortcutBindingMap result;
     for (const QString& actionId : screenshotShortcutActionIds()) {
         result.insert(actionId, shortcutValue(screenshotShortcutKey(actionId)));
+    }
+    return result;
+}
+
+shortcuts::ShortcutBindingMap ScreenshotShortcutSettings::activeShortcuts() const {
+    auto result = allShortcuts();
+    if (ApplicationStorage::instance().captureHistoryPolicy().mode != CaptureHistoryMode::Full) {
+        result[QStringLiteral("previous_screenshot_history")].clear();
+        result[QStringLiteral("next_screenshot_history")].clear();
     }
     return result;
 }
@@ -1597,14 +1997,8 @@ bool DrawingShortcutSettings::setWatermark(const shortcuts::ShortcutBindingList&
 }
 
 bool DrawingShortcutSettings::isReservedShortcut(const shortcuts::ShortcutBinding& shortcut) {
-    return isReservedLocalShortcut(shortcut);
-}
-
-bool DrawingShortcutSettings::isReservedShortcutAllowed(
-    const QString& toolId, const shortcuts::ShortcutBinding& shortcut) {
-    return toolId == QStringLiteral("reset_canvas") && shortcutUsesKey(shortcut, Qt::Key_Z) &&
-           shortcuts::effectiveIdentity(shortcut).modifiers ==
-               (Qt::ControlModifier | Qt::ShiftModifier);
+    return reservedShortcut(shortcuts::resolveShortcut(shortcut), LocalShortcutPolicy::Drawing) !=
+           ReservedShortcut::None;
 }
 
 shortcuts::ShortcutBindingList DrawingShortcutSettings::shortcuts(const QString& toolId) const {
@@ -1637,6 +2031,50 @@ shortcuts::ShortcutBindingList
 PinToScreenShortcutSettings::shortcuts(const QString& actionId) const {
     const QString key = pinToScreenShortcutKey(actionId);
     return key.isEmpty() ? shortcuts::ShortcutBindingList{} : shortcutValue(key);
+}
+
+shortcuts::ShortcutBindingList
+PinToScreenShortcutSettings::screenshotShortcuts(const QString& actionId) const {
+    auto bindings = ScreenshotShortcutSettings().shortcuts(actionId);
+    if (bindings.isEmpty() || (actionId != QStringLiteral("text_recognition") &&
+                               actionId != QStringLiteral("text_recognition_copy")))
+        return bindings;
+    // Preserve both explicit assignments from older configurations. The dedicated pin
+    // command keeps its key on pins, and screenshot capture keeps its configured OCR key.
+    const auto key = screenshotShortcutKey(actionId);
+    for (const auto& id : pinToScreenShortcutActionIds()) {
+        if (!shortcuts::localShortcutKeysMayConflict(key, pinToScreenShortcutKey(id)))
+            continue;
+        for (const auto& pinned : shortcuts(id)) {
+            bindings.removeIf([&](const auto& binding) {
+                return shortcuts::bindingsConflict(binding, pinned,
+                                                   shortcuts::ShortcutPolicy::Application);
+            });
+        }
+        if (bindings.isEmpty())
+            break;
+    }
+    return bindings;
+}
+
+bool PinToScreenShortcutSettings::isReservedShortcut(const shortcuts::ShortcutBinding& shortcut) {
+    // Storage can also run under QCoreApplication, without a Qt platform theme.
+    const auto paste = qobject_cast<QGuiApplication*>(QCoreApplication::instance())
+                           ? QKeySequence::keyBindings(QKeySequence::Paste)
+                           : QList<QKeySequence>{QKeySequence(Qt::CTRL | Qt::Key_V),
+#ifdef Q_OS_MACOS
+                                                 QKeySequence(Qt::META | Qt::Key_Y),
+#else
+                                                 QKeySequence(Qt::SHIFT | Qt::Key_Insert),
+#endif
+                                                 QKeySequence(Qt::Key_Paste)};
+    return std::ranges::any_of(paste, [&shortcut](const QKeySequence& sequence) {
+        if (sequence.count() != 1)
+            return false;
+        const shortcuts::ShortcutBinding fixed{sequence.toString(QKeySequence::PortableText)};
+        return shortcut == fixed ||
+               shortcuts::bindingsConflict(shortcut, fixed, shortcuts::ShortcutPolicy::Application);
+    });
 }
 
 bool PinToScreenShortcutSettings::actionsMayConflict(const QString& first, const QString& second) {
@@ -1830,6 +2268,14 @@ bool ScreenshotUiSettings::setShowGuidesByDefault(bool enabled) const {
     return cache().setValue(QStringLiteral("screenshot_ui/show_guides_by_default"), enabled);
 }
 
+bool ScreenshotUiSettings::adaptiveGuideColors() const {
+    return cache().value(QStringLiteral("screenshot_ui/adaptive_guide_colors")).toBool();
+}
+
+bool ScreenshotUiSettings::setAdaptiveGuideColors(bool enabled) const {
+    return cache().setValue(QStringLiteral("screenshot_ui/adaptive_guide_colors"), enabled);
+}
+
 QColor ScreenshotUiSettings::cursorGuideLineColor() const {
     return colorValue(QStringLiteral("screenshot_ui/cursor_guide_line_color"));
 }
@@ -1844,6 +2290,14 @@ QColor ScreenshotUiSettings::selectionCenterGuideLineColor() const {
 
 bool ScreenshotUiSettings::setSelectionCenterGuideLineColor(const QColor& color) const {
     return setColorValue(QStringLiteral("screenshot_ui/selection_center_guide_line_color"), color);
+}
+
+QColor ScreenshotUiSettings::selectionGridGuideLineColor() const {
+    return colorValue(QStringLiteral("screenshot_ui/selection_grid_guide_line_color"));
+}
+
+bool ScreenshotUiSettings::setSelectionGridGuideLineColor(const QColor& color) const {
+    return setColorValue(QStringLiteral("screenshot_ui/selection_grid_guide_line_color"), color);
 }
 
 QColor ScreenshotUiSettings::monitorCenterGuideLineColor() const {
@@ -1919,6 +2373,14 @@ bool RecordingSettings::setFrameRate(int frameRate) const {
     return cache().setValue(QStringLiteral("screen_recording/frame_rate"), frameRate);
 }
 
+int RecordingSettings::mouseEffectsFrameRate() const {
+    return cache().value(QStringLiteral("screen_recording/mouse_effects_frame_rate")).toInt();
+}
+
+bool RecordingSettings::setMouseEffectsFrameRate(int frameRate) const {
+    return cache().setValue(QStringLiteral("screen_recording/mouse_effects_frame_rate"), frameRate);
+}
+
 QString RecordingSettings::animatedImageClarity() const {
     return cache().value(QStringLiteral("screen_recording/animated_image_clarity")).toString();
 }
@@ -1968,6 +2430,14 @@ bool RecordingSettings::setOutputFormat(const QString& format) const {
     return cache().setValue(QStringLiteral("screen_recording/output_format"), format);
 }
 
+QString RecordingSettings::lastTrimExportFormat() const {
+    return cache().value(QStringLiteral("screen_recording/last_trim_export_format")).toString();
+}
+
+bool RecordingSettings::setLastTrimExportFormat(const QString& format) const {
+    return cache().setValue(QStringLiteral("screen_recording/last_trim_export_format"), format);
+}
+
 bool RecordingSettings::postProcessingEnabled() const {
     return cache().value(QStringLiteral("screen_recording/post_processing_enabled")).toBool();
 }
@@ -1979,6 +2449,12 @@ QString RecordingSettings::postProcessingEffect() const {
 }
 bool RecordingSettings::setPostProcessingEffect(const QString& effect) const {
     return cache().setValue(QStringLiteral("screen_recording/post_processing_effect"), effect);
+}
+int RecordingSettings::progressBarSize() const {
+    return cache().value(QStringLiteral("screen_recording/progress_bar_size")).toInt();
+}
+bool RecordingSettings::setProgressBarSize(int size) const {
+    return cache().setValue(QStringLiteral("screen_recording/progress_bar_size"), size);
 }
 QColor RecordingSettings::progressBarColor() const {
     return colorValue(QStringLiteral("screen_recording/progress_bar_color"));
@@ -2043,6 +2519,35 @@ bool RecordingSettings::setMouseClickColor(const QColor& color) const {
     return setColorValue(QStringLiteral("screen_recording/mouse_click_color"), color);
 }
 
+bool RecordingSettings::followMouse() const {
+    return cache().value(QStringLiteral("screen_recording/follow_mouse")).toBool();
+}
+bool RecordingSettings::setFollowMouse(bool enabled) const {
+    return cache().setValue(QStringLiteral("screen_recording/follow_mouse"), enabled);
+}
+bool RecordingSettings::followMouseSmoothMovement() const {
+    return cache().value(QStringLiteral("screen_recording/follow_mouse_smooth_movement")).toBool();
+}
+bool RecordingSettings::setFollowMouseSmoothMovement(bool enabled) const {
+    return cache().setValue(QStringLiteral("screen_recording/follow_mouse_smooth_movement"),
+                            enabled);
+}
+bool RecordingSettings::followMouseReduceJitter() const {
+    return cache().value(QStringLiteral("screen_recording/follow_mouse_reduce_jitter")).toBool();
+}
+bool RecordingSettings::setFollowMouseReduceJitter(bool enabled) const {
+    return cache().setValue(QStringLiteral("screen_recording/follow_mouse_reduce_jitter"), enabled);
+}
+bool RecordingSettings::followMouseOptimizeFullScreen() const {
+    return cache()
+        .value(QStringLiteral("screen_recording/follow_mouse_optimize_full_screen"))
+        .toBool();
+}
+bool RecordingSettings::setFollowMouseOptimizeFullScreen(bool enabled) const {
+    return cache().setValue(QStringLiteral("screen_recording/follow_mouse_optimize_full_screen"),
+                            enabled);
+}
+
 bool RecordingSettings::webcamEnabled() const {
     return cache().value(QStringLiteral("screen_recording/enable_webcam")).toBool();
 }
@@ -2055,6 +2560,12 @@ int RecordingSettings::webcamSize() const {
 }
 bool RecordingSettings::setWebcamSize(int size) const {
     return cache().setValue(QStringLiteral("screen_recording/webcam_size"), size);
+}
+int RecordingSettings::webcamFrameRate() const {
+    return cache().value(QStringLiteral("screen_recording/webcam_frame_rate")).toInt();
+}
+bool RecordingSettings::setWebcamFrameRate(int fps) const {
+    return cache().setValue(QStringLiteral("screen_recording/webcam_frame_rate"), fps);
 }
 
 int RecordingSettings::webcamOffsetLeft() const {
@@ -2175,6 +2686,14 @@ bool RecordingSettings::setEncoder(const QString& encoder) const {
     return cache().setValue(QStringLiteral("screen_recording/encoder"), encoder);
 }
 
+QString RecordingSettings::audioQuality() const {
+    return cache().value(QStringLiteral("screen_recording/audio_quality")).toString();
+}
+
+bool RecordingSettings::setAudioQuality(const QString& quality) const {
+    return cache().setValue(QStringLiteral("screen_recording/audio_quality"), quality);
+}
+
 int RecordingSettings::videoQuality() const {
     return cache().value(QStringLiteral("screen_recording/video_quality")).toInt();
 }
@@ -2189,6 +2708,14 @@ QString RecordingSettings::encodingPreset() const {
 
 bool RecordingSettings::setEncodingPreset(const QString& preset) const {
     return cache().setValue(QStringLiteral("screen_recording/encoding_preset"), preset);
+}
+
+QString RecordingSettings::exportEncodingPreset() const {
+    return cache().value(QStringLiteral("screen_recording/export_encoding_preset")).toString();
+}
+
+bool RecordingSettings::setExportEncodingPreset(const QString& preset) const {
+    return cache().setValue(QStringLiteral("screen_recording/export_encoding_preset"), preset);
 }
 
 bool RecordingSettings::captureToolbarInRecording() const {
@@ -2305,6 +2832,14 @@ bool FloatingToolbarSettings::setEnabled(bool value) const {
     return cache().setValue(QStringLiteral("floating_toolbar/enabled"), value);
 }
 
+QString FloatingToolbarSettings::dropBehavior() const {
+    return cache().value(QStringLiteral("floating_toolbar/drop_behavior")).toString();
+}
+
+bool FloatingToolbarSettings::setDropBehavior(const QString& value) const {
+    return cache().setValue(QStringLiteral("floating_toolbar/drop_behavior"), value);
+}
+
 bool FloatingToolbarSettings::hideInFullscreen() const {
     return cache().value(QStringLiteral("floating_toolbar/hide_in_fullscreen")).toBool();
 }
@@ -2363,6 +2898,8 @@ QString screenshotToolbarLayoutKey(ScreenshotToolbarLayoutKind kind) {
         return QStringLiteral("screenshot_toolbar/action_tools_layout");
     case ScreenshotToolbarLayoutKind::PinnedActionTools:
         return QStringLiteral("pin_to_screen/action_tools_layout");
+    case ScreenshotToolbarLayoutKind::ImageEditingActionTools:
+        return QStringLiteral("image_editing/action_tools_layout");
     case ScreenshotToolbarLayoutKind::RecordingActionTools:
         return QStringLiteral("screen_recording/action_tools_layout");
     }
@@ -2527,33 +3064,63 @@ bool WatermarkTemplateSettings::setTemplates(const QVector<WatermarkTemplate>& t
     return cache().setValue(QStringLiteral("drawing/watermark_templates"), array);
 }
 
+namespace {
+QJsonObject encodeDrawTemplate(const DrawTemplate& drawTemplate) {
+    return {{QStringLiteral("name"), drawTemplate.name.trimmed()},
+            {QStringLiteral("payload"), QString::fromLatin1(drawTemplate.payload.toBase64())}};
+}
+
+bool setDrawTemplateRecords(const QJsonArray& records) {
+    const QString key = QStringLiteral("drawing/draw_templates");
+    const auto normalized = ConfigurationSchema::normalize(key, records);
+    // Loading salvages valid entries; an explicit edit must retain every requested template.
+    if (!normalized.valid || normalized.value.toArray().size() != records.size()) {
+        return false;
+    }
+    return cache().setValue(key, normalized.value);
+}
+} // namespace
+
+QJsonArray DrawTemplateSettings::encodedTemplates() const {
+    return cache().value(QStringLiteral("drawing/draw_templates")).toArray();
+}
+
+QByteArray DrawTemplateSettings::decodePayload(const QJsonObject& record) {
+    return QByteArray::fromBase64(record.value(QStringLiteral("payload")).toString().toLatin1());
+}
+
 QVector<DrawTemplate> DrawTemplateSettings::templates() const {
     QVector<DrawTemplate> result;
-    const QJsonArray array = cache().value(QStringLiteral("drawing/draw_templates")).toArray();
-    result.reserve(array.size());
-    for (const QJsonValue& item : array) {
-        const QJsonObject object = item.toObject();
-        result.push_back({object.value(QStringLiteral("name")).toString(),
-                          QByteArray::fromBase64(
-                              object.value(QStringLiteral("payload")).toString().toLatin1())});
+    const QJsonArray records = encodedTemplates();
+    result.reserve(records.size());
+    for (const QJsonValue& item : records) {
+        const QJsonObject record = item.toObject();
+        result.push_back({record.value(QStringLiteral("name")).toString(), decodePayload(record)});
     }
     return result;
 }
 
 bool DrawTemplateSettings::setTemplates(const QVector<DrawTemplate>& templates) const {
-    QJsonArray array;
+    QJsonArray records;
     for (const DrawTemplate& drawTemplate : templates) {
-        array.push_back(QJsonObject{
-            {QStringLiteral("name"), drawTemplate.name.trimmed()},
-            {QStringLiteral("payload"), QString::fromLatin1(drawTemplate.payload.toBase64())}});
+        records.push_back(encodeDrawTemplate(drawTemplate));
     }
-    const QString key = QStringLiteral("drawing/draw_templates");
-    const auto normalized = ConfigurationSchema::normalize(key, array);
-    // Loading salvages valid entries; an explicit edit must retain every requested template.
-    if (!normalized.valid || normalized.value.toArray().size() != templates.size()) {
+    return setDrawTemplateRecords(records);
+}
+
+bool DrawTemplateSettings::appendTemplate(const DrawTemplate& drawTemplate) const {
+    QJsonArray records = encodedTemplates();
+    records.push_back(encodeDrawTemplate(drawTemplate));
+    return setDrawTemplateRecords(records);
+}
+
+bool DrawTemplateSettings::removeTemplate(qsizetype index, const QJsonObject& expected) const {
+    QJsonArray records = encodedTemplates();
+    if (index < 0 || index >= records.size() || records.at(index).toObject() != expected) {
         return false;
     }
-    return cache().setValue(key, normalized.value);
+    records.removeAt(index);
+    return setDrawTemplateRecords(records);
 }
 
 int PinToScreenSettings::textMaximumWidth() const {
@@ -2596,12 +3163,33 @@ bool PinToScreenSettings::setTextBackgroundColor(const QColor& value) const {
     return setColorValue(QStringLiteral("pin_to_screen/text_background_color"), value);
 }
 
+QString PinToScreenSettings::imageScalingEffect() const {
+    return cache().value(QStringLiteral("pin_to_screen/image_scaling_effect")).toString();
+}
+
+bool PinToScreenSettings::setImageScalingEffect(const QString& value) const {
+    return cache().setValue(QStringLiteral("pin_to_screen/image_scaling_effect"), value);
+}
+
+Qt::TransformationMode PinToScreenSettings::imageUpscalingMode() const {
+    return imageScalingEffect() == QStringLiteral("sharp") ? Qt::FastTransformation
+                                                           : Qt::SmoothTransformation;
+}
+
 bool PinToScreenSettings::showBorderByDefault() const {
     return cache().value(QStringLiteral("pin_to_screen/show_border_by_default")).toBool(true);
 }
 
 bool PinToScreenSettings::setShowBorderByDefault(bool enabled) const {
     return cache().setValue(QStringLiteral("pin_to_screen/show_border_by_default"), enabled);
+}
+
+int PinToScreenSettings::borderWidth() const {
+    return cache().value(QStringLiteral("pin_to_screen/border_width")).toInt(1);
+}
+
+bool PinToScreenSettings::setBorderWidth(int value) const {
+    return cache().setValue(QStringLiteral("pin_to_screen/border_width"), value);
 }
 
 bool PinToScreenSettings::showShadowByDefault() const {
@@ -2661,7 +3249,9 @@ QString PinToScreenSettings::doubleClickAction() const {
 }
 
 bool PinToScreenSettings::setDoubleClickAction(const QString& action) const {
-    return cache().setValue(QStringLiteral("pin_to_screen/double_click_action"), action);
+    return setLegacyMouseAction(QStringLiteral("pin_to_screen/double_click_action"),
+                                mouse::Category::Pinned, {mouse::Kind::DoubleClick, Qt::LeftButton},
+                                action);
 }
 
 QString PinToScreenSettings::middleMouseButtonAction() const {
@@ -2669,7 +3259,9 @@ QString PinToScreenSettings::middleMouseButtonAction() const {
 }
 
 bool PinToScreenSettings::setMiddleMouseButtonAction(const QString& action) const {
-    return cache().setValue(QStringLiteral("pin_to_screen/middle_mouse_button_action"), action);
+    return setLegacyMouseAction(QStringLiteral("pin_to_screen/middle_mouse_button_action"),
+                                mouse::Category::Pinned, {mouse::Kind::Click, Qt::MiddleButton},
+                                action);
 }
 
 QColor PinToScreenSettings::borderColor() const {
@@ -2763,6 +3355,28 @@ bool PinToScreenSettings::setTextSelectionOnRecognitionResults(const QString& mo
                             mode);
 }
 
+bool PinToScreenSettings::rectangularTextSelectionWhenDisplayed() const {
+    return cache()
+        .value(QStringLiteral("pin_to_screen/rectangular_text_selection_when_displayed"))
+        .toBool();
+}
+
+bool PinToScreenSettings::setRectangularTextSelectionWhenDisplayed(bool enabled) const {
+    return cache().setValue(
+        QStringLiteral("pin_to_screen/rectangular_text_selection_when_displayed"), enabled);
+}
+
+bool PinToScreenSettings::rectangularTextSelectionPromptShown() const {
+    return cache()
+        .value(QStringLiteral("pin_to_screen/rectangular_text_selection_prompt_shown"))
+        .toBool();
+}
+
+bool PinToScreenSettings::markRectangularTextSelectionPromptShown() const {
+    return cache().setValue(QStringLiteral("pin_to_screen/rectangular_text_selection_prompt_shown"),
+                            true);
+}
+
 bool PinToScreenSettings::automaticTextRecognition() const {
     return cache().value(QStringLiteral("pin_to_screen/automatic_text_recognition")).toBool();
 }
@@ -2788,6 +3402,22 @@ bool PinToScreenSettings::autoResizeWindow() const {
 
 bool PinToScreenSettings::setAutoResizeWindow(bool enabled) const {
     return cache().setValue(QStringLiteral("pin_to_screen/auto_resize_window"), enabled);
+}
+
+QStringList PinToScreenSettings::ignoredExportImageProcessing() const {
+    return stringList(
+        cache().value(QStringLiteral("pin_to_screen/ignore_image_processing_on_export")));
+}
+
+bool PinToScreenSettings::setIgnoredExportImageProcessing(const QStringList& options) const {
+    return cache().setValue(QStringLiteral("pin_to_screen/ignore_image_processing_on_export"),
+                            stringArray(options));
+}
+
+PinnedImageExportOptions pinnedImageExportOptions() {
+    const auto options = PinToScreenSettings().ignoredExportImageProcessing();
+    return {options.contains(QStringLiteral("opacity")), options.contains(QStringLiteral("scale")),
+            options.contains(QStringLiteral("transform"))};
 }
 
 bool TraySettings::enabled() const {
@@ -2860,17 +3490,6 @@ QStringList TraySettings::menuOptions() const {
 
 bool TraySettings::setMenuOptions(const QStringList& options) const {
     return cache().setValue(QStringLiteral("tray/menu_options"), stringArray(options));
-}
-
-bool SystemSettings::annotationModeWhenOpeningForEditing() const {
-    return cache()
-        .value(QStringLiteral("system/annotation_mode_when_opening_for_editing"))
-        .toBool();
-}
-
-bool SystemSettings::setAnnotationModeWhenOpeningForEditing(bool enabled) const {
-    return cache().setValue(QStringLiteral("system/annotation_mode_when_opening_for_editing"),
-                            enabled);
 }
 
 bool SystemSettings::launchAsAdministrator() const {

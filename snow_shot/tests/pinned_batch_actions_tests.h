@@ -71,6 +71,7 @@ void menuSelectionAndModes() {
     const QStringList names = {QStringLiteral("SelectAllAction"),
                                QStringLiteral("ImageStitchingAction"),
                                QStringLiteral("CopyFilesToClipboardAction"),
+                               QStringLiteral("CopyTextToClipboardAction"),
                                QStringLiteral("SaveAsFileAction"),
                                {},
                                QStringLiteral("EnableThumbnailAction"),
@@ -116,7 +117,7 @@ void menuSelectionAndModes() {
                 "batch stitching preserves displayed order and rendered snapshots");
     QObject::disconnect(stitching);
     action(first, "SelectAllAction").trigger();
-    if (fixture.selection.selectedCount() != 2 || !fixture.selection.isSelected(&first) ||
+    if (fixture.selection.selectedCount() != 3 || !fixture.selection.isSelected(&first) ||
         !fixture.selection.isSelected(&second) || !second.persistenceSnapshot().lockedMode ||
         !thumbnail.persistenceSnapshot().thumbnailMode || !top.active() ||
         !clickThrough.persistenceSnapshot().clickThroughMode)
@@ -135,13 +136,16 @@ void menuSelectionAndModes() {
                    << second.persistenceSnapshot().lockedMode
                    << thumbnail.persistenceSnapshot().thumbnailMode << top.active()
                    << clickThrough.persistenceSnapshot().clickThroughMode;
-    require(fixture.selection.selectedCount() == 2 && fixture.selection.isSelected(&first) &&
+    require(fixture.selection.selectedCount() == 3 && fixture.selection.isSelected(&first) &&
                 fixture.selection.isSelected(&second) && second.persistenceSnapshot().lockedMode &&
+                fixture.selection.isSelected(&thumbnail) &&
                 thumbnail.persistenceSnapshot().thumbnailMode && top.active() &&
                 clickThrough.persistenceSnapshot().clickThroughMode,
-            "Select All includes locked normal pins without changing special modes");
+            "Select All includes thumbnails and locked normal pins");
     action(first, "SelectAllAction").trigger();
-    require(fixture.selection.selectedCount() == 2, "Select All is idempotent");
+    require(fixture.selection.selectedCount() == 3, "Select All is idempotent");
+    require(!action(first, "CopyTextToClipboardAction").isEnabled(),
+            "the batch text action is disabled when displayed pins have no text");
 
     action(first, "EnableLockAction").trigger();
     action(first, "EnableLockAction").trigger();
@@ -153,12 +157,15 @@ void menuSelectionAndModes() {
     require(!hidden.persistenceSnapshot().lockedMode && !inactive.persistenceSnapshot().lockedMode,
             "mode commands do not touch excluded pins");
     action(first, "DisableLockAction").trigger();
+    const auto selectionBeforeThumbnail = fixture.selection.selectedWindows();
     action(first, "EnableThumbnailAction").trigger();
     action(first, "EnableThumbnailAction").trigger();
     for (auto* pin : {&first, &second, &thumbnail, &tab, &clickThrough})
         require(pin->persistenceSnapshot().thumbnailMode && !pin->persistenceSnapshot().lockedMode,
                 "batch thumbnail enables once, independently of selection");
     action(first, "DisableThumbnailAction").trigger();
+    require(fixture.selection.selectedWindows() == selectionBeforeThumbnail,
+            "batch thumbnail actions preserve selection order through both transitions");
     action(first, "EnableHideToTopAction").trigger();
     for (auto* pin : {&first, &second, &thumbnail, &tab, &clickThrough}) {
         auto& controller = Access::hideToTop(*pin);
@@ -195,11 +202,230 @@ void menuSelectionAndModes() {
                 action(first, "CopyFilesToClipboardAction")
                     .text()
                     .startsWith(QStringLiteral("Translated Copy files to clipboard")) &&
+                action(first, "CopyTextToClipboardAction").text() ==
+                    QStringLiteral("Translated Copy text to clipboard") &&
                 action(first, "DisplayedCount").text() == QStringLiteral("Displayed translation 5"),
             "materialized batch menus and count retranslate live");
     second.hide();
     require(action(first, "DisplayedCount").text() == QStringLiteral("Displayed translation 4"),
             "the count refreshes each time the submenu opens");
+}
+
+void refreshTextCopyWhenPeerGainsOcr() {
+    IdleOcrRecognition recognition;
+    PinnedSelectionFixture fixture;
+    const QSize size(180, 120);
+    auto& owner = fixture.add({40, 60}, size);
+    auto result = cachedOcrPinConfig(&recognition).recognitionResults;
+    auto& ocr = fixture.add({240, 60}, size, [&](auto& config) {
+        config.recognition = &recognition;
+        config.recognitionResults.key = result.key;
+        config.recognitionResults.text.emplace();
+    });
+    auto* session = ocr.findChild<ScreenshotRecognitionSessionController*>();
+    require(session, "the OCR test pin has a recognition session");
+    translation_tests::waitUntil([&] { return session->hasTarget(); }, "prepare the OCR cache");
+    auto& emptyCopy = action(owner, "CopyTextToClipboardAction");
+    const auto actionName = emptyCopy.objectName();
+    const QPointer<adqt::widgets::AdContextMenu> batchMenu =
+        qobject_cast<adqt::widgets::AdContextMenu*>(emptyCopy.parent());
+    require(batchMenu && !emptyCopy.isEnabled(), "the batch action starts disabled");
+    batchMenu->setNativeMenuEnabled(false);
+    batchMenu->popupAt(owner.mapToGlobal(owner.rect().center()));
+    session->seedRecognitionResults(std::move(result));
+    // Opening a lazy menu can replace the action that was present before popupAt().
+    translation_tests::waitUntil(
+        [&] {
+            auto* copy = batchMenu ? batchMenu->findChild<QAction*>(actionName) : nullptr;
+            return copy && copy->isEnabled() && batchMenu->isPopupVisible();
+        },
+        "an open batch menu enables copying when a peer gains cached OCR");
+    batchMenu->dismissPopup();
+}
+
+void copyingText() {
+    IdleOcrRecognition recognition;
+    PinnedSelectionFixture fixture;
+    const QSize size(180, 120);
+    auto& owner =
+        fixture.add({40, 60}, size, [&](auto& config) { config.recognition = &recognition; });
+    auto& ocr = fixture.add({240, 60}, size, [&](auto& config) {
+        config.recognition = &recognition;
+        config.recognitionResults = cachedOcrPinConfig(&recognition).recognitionResults;
+        config.recognitionResults.text->presentation->setLineText(
+            0, QStringLiteral("Full OCR result"));
+    });
+    const auto textPin = [](QString text, bool rich = false) {
+        return [text = std::move(text), rich](auto& config) {
+            config.formattedTextDocument = std::make_shared<QTextDocument>();
+            if (rich)
+                config.formattedTextDocument->setHtml(text);
+            else
+                config.formattedTextDocument->setPlainText(text);
+        };
+    };
+    fixture.add({440, 60}, size, textPin(QStringLiteral("Plain text\nsecond line")));
+    auto& rich = fixture.add({40, 220}, size,
+                             textPin(QStringLiteral("<p><b>Rich</b> &amp; text</p>"), true));
+    auto& hidden = fixture.add({240, 220}, size, textPin(QStringLiteral("Hidden pin")));
+    auto& inactive = fixture.add({440, 220}, size, textPin(QStringLiteral("Inactive pin")));
+    hidden.hide();
+    const auto otherGroup = fixture.groups.createGroup(QStringLiteral("Text inactive"));
+    require(otherGroup.has_value(), "create an inactive group for text copy");
+    inactive.setGroupId(*otherGroup);
+    Access::thumbnailForHideTest(rich, true);
+    require(!ocr.persistenceSnapshot().recognitionVisible,
+            "the text copy fixture keeps cached OCR hidden");
+
+    for (auto* pin : {&rich, &owner, &ocr})
+        fixture.selection.toggleSelection(pin);
+    auto& menu = fixture.menu(rich);
+    auto* selectedCopy =
+        menu.findChild<QAction*>(QStringLiteral("screenshotPinnedSelectionCopyTextToClipboard"));
+    require(selectedCopy && selectedCopy->isEnabled(),
+            "a selected thumbnail can open the text copy action");
+    auto* clipboard = QApplication::clipboard();
+    selectedCopy->trigger();
+    require(clipboard->text() == QStringLiteral("Rich & text\nFull OCR result") &&
+                !clipboard->mimeData()->hasHtml(),
+            "selected copy uses click order and skips pins without text");
+    menu.dismissPopup();
+    fixture.selection.clearSelection();
+
+    auto& textCopy = action(owner, "CopyTextToClipboardAction");
+    require(textCopy.isEnabled(), "displayed text makes the batch command available");
+    Access::batchCopy(ocr, Access::batchTargets(owner));
+    require(Access::batchSaving(), "leave an older file copy preparing in the background");
+    textCopy.trigger();
+    waitForSave();
+    require(clipboard->text() ==
+                    QStringLiteral("Full OCR result\nPlain text\nsecond line\nRich & text") &&
+                !clipboard->mimeData()->hasHtml() && !clipboard->mimeData()->hasUrls() &&
+                recognition.requests == 0,
+            "text copy follows displayed file order and supersedes the older file publication");
+}
+
+void copyingCompletedTranslations() {
+    const snow_shot::storage::ScreenshotTranslationSettings settings;
+    const auto previousConfiguration = settings.configuration();
+    const bool previousOverlay = settings.originalImageTranslationEnabled();
+    const auto restoreSettings = qScopeGuard([&] {
+        settings.setConfiguration(previousConfiguration);
+        settings.setOriginalImageTranslationEnabled(previousOverlay);
+    });
+    require(settings.setConfiguration({QStringLiteral("en"), QStringLiteral("zh-Hans"),
+                                       QStringLiteral("general"), QStringLiteral("original")}),
+            "configure the local translation test");
+    for (bool overlay : {true, false}) {
+        require(settings.setOriginalImageTranslationEnabled(overlay),
+                "select the translation presentation for batch copy");
+        translation_tests::Server server;
+        SnowShotApiClient api(server.url());
+        IdleOcrRecognition recognition;
+        PinnedSelectionFixture fixture;
+        auto& owner = fixture.add({40, 60});
+        auto& translated = fixture.add({220, 120}, {320, 180}, [&](auto& config) {
+            config.tableRecognition = &api;
+            config.recognition = &recognition;
+            if (overlay) {
+                config.recognitionResults = cachedOcrPinConfig(&recognition).recognitionResults;
+            } else {
+                config.formattedTextDocument = std::make_shared<QTextDocument>();
+                config.formattedTextDocument->setHtml(QStringLiteral("<b>Source</b> text"));
+            }
+        });
+        auto* session = translated.findChild<ScreenshotRecognitionSessionController*>();
+        require(session, "the translated test pin has a recognition session");
+        translation_tests::waitUntil([&] { return session->hasTextResult(); },
+                                     "prepare text for translation");
+        materializePinnedMenuTree(translated);
+        auto* translation = translated.findChild<QAction*>(
+            QStringLiteral("screenshotPinnedTranslationResultsAction"));
+        require(translation && translation->isEnabled(), "the pin can select Translation results");
+        translation->trigger();
+        translation_tests::waitUntil([&] { return server.streams.size() == 1; },
+                                     "start the selected translation");
+        server.delta(0, QStringLiteral("Partial output"));
+        translation_tests::waitUntil(
+            [&] { return session->textDraft() == QStringLiteral("Partial output"); },
+            "receive partial translation text");
+        auto* clipboard = QApplication::clipboard();
+        clipboard->setText(QStringLiteral("Clipboard before translation copy"));
+        auto& partialCopy = action(owner, "CopyTextToClipboardAction");
+        partialCopy.trigger();
+        require(!partialCopy.isEnabled() &&
+                    clipboard->text() == QStringLiteral("Clipboard before translation copy"),
+                "partial translation is unavailable and does not fall back to source text");
+
+        server.fail(0);
+        translation_tests::waitUntil(
+            [&] { return !session->workflowState().value(QStringLiteral("busy")).toBool(); },
+            "settle failed translation");
+        require(!action(owner, "CopyTextToClipboardAction").isEnabled() &&
+                    server.streams.size() == 1,
+                "failed translation remains unavailable for batch copy");
+        Access::toggleTextResults(translated);
+        Access::toggleTextResults(translated);
+        translation_tests::waitUntil([&] { return server.streams.size() == 2; },
+                                     "retry translation explicitly");
+        const QString expected = QStringLiteral("Complete translation");
+        server.delta(1, expected);
+        server.finish(1);
+        translation_tests::waitUntil(
+            [&] { return session->cachedCompletedTranslationText() == expected; },
+            "receive the completed translation");
+        Access::toggleTextResults(translated);
+        auto& completedCopy = action(owner, "CopyTextToClipboardAction");
+        require(!session->active() && completedCopy.isEnabled(),
+                "completed translation is available with its view hidden");
+        completedCopy.trigger();
+        require(clipboard->text() == expected && !clipboard->mimeData()->hasHtml() &&
+                    server.streams.size() == 2 && recognition.requests == 0,
+                "batch copy publishes the cached translation without starting any requests");
+
+        if (overlay) {
+            const auto record = translated.persistenceSnapshot();
+            require(settings.setOriginalImageTranslationEnabled(false),
+                    "switch the same OCR pin to the translation editor");
+            auto* batchMenu = qobject_cast<adqt::widgets::AdContextMenu*>(completedCopy.parent());
+            require(batchMenu, "the completed copy action belongs to the displayed batch menu");
+            batchMenu->setNativeMenuEnabled(false);
+            batchMenu->setDeleteOnHide(false);
+            batchMenu->popupAt(owner.mapToGlobal(owner.rect().center()));
+            const QPointer<QAction> openCopy(batchMenu->findChild<QAction*>(
+                QStringLiteral("screenshotPinnedBatchCopyTextToClipboardAction")));
+            require(openCopy && openCopy->isEnabled(),
+                    "the open batch menu starts with the completed overlay available");
+            Access::toggleTextResults(translated);
+            require(session->editing() && session->textDraft() == expected &&
+                        server.streams.size() == 2 && openCopy && openCopy->isEnabled(),
+                    "opening the cached result in the editor keeps batch copy available");
+            session->setTextDraft(QStringLiteral("Edited translation draft"));
+            openCopy->trigger();
+            require(clipboard->text() == expected, "batch copy uses the completed translation");
+            batchMenu->dismissPopup();
+            Access::toggleTextResults(translated);
+            auto& hiddenEditorCopy = action(owner, "CopyTextToClipboardAction");
+            clipboard->clear();
+            hiddenEditorCopy.trigger();
+            require(!session->active() && clipboard->text() == expected,
+                    "batch copy keeps using the completed result when the editor is hidden");
+
+            translated.hide();
+            fixture.add({220, 330}, {320, 180}, [&](auto& config) {
+                config.restorePersistentState = true;
+                config.persistedTextType = record.textType;
+                config.persistedRecognitionResults = record.recognitionResults;
+            });
+            clipboard->clear();
+            auto& restoredCopy = action(owner, "CopyTextToClipboardAction");
+            require(restoredCopy.isEnabled(),
+                    "restoring a completed overlay retains its copy text");
+            restoredCopy.trigger();
+            require(clipboard->text() == expected && server.streams.size() == 2,
+                    "restored overlay copies its saved translation without a provider");
+        }
+    }
 }
 
 void shortcuts() {
@@ -222,7 +448,7 @@ void shortcuts() {
     require(!settings.setShortcuts(QStringLiteral("batch_save_as_file"), configured),
             "batch shortcuts participate in conflict detection");
     const QString legend =
-        QStringLiteral("\t") + snow_shot::shortcuts::formatShortcutListDisplayText(configured);
+        QStringLiteral("\t") + snow_shot::presentation::formatShortcutListDisplayText(configured);
     require(action(first, "SelectAllAction").text().endsWith(legend),
             "batch menu displays the configured shortcut");
     first.activateWindow();
@@ -250,12 +476,12 @@ void shortcuts() {
     require(settings.setShortcuts(QStringLiteral("batch_copy_files_to_clipboard"), copyBinding),
             "batch file-copy shortcut is configurable");
     const QString copyLegend =
-        QStringLiteral("\t") + snow_shot::shortcuts::formatShortcutListDisplayText(copyBinding);
+        QStringLiteral("\t") + snow_shot::presentation::formatShortcutListDisplayText(copyBinding);
     require(action(first, "CopyFilesToClipboardAction").text().endsWith(copyLegend),
             "batch file-copy menu displays its configured shortcut");
     sendShortcut(first, Qt::Key_F11, Qt::ControlModifier | Qt::AltModifier);
     waitForSave();
-    const auto copied = exportedClipboardUrls();
+    const auto copied = batchClipboardUrls();
     require(copied.size() == 2, "configured copy shortcut copies all displayed image files");
     QLineEdit input(&first);
     input.show();
@@ -264,7 +490,7 @@ void shortcuts() {
     sendShortcut(input, Qt::Key_F11, Qt::ControlModifier | Qt::AltModifier);
     sendShortcut(input, Qt::Key_J, Qt::ControlModifier | Qt::AltModifier);
     require(fixture.selection.selectedCount() == 0, "batch shortcuts preserve editable input");
-    require(!Access::batchSaving() && exportedClipboardUrls() == copied,
+    require(!Access::batchSaving() && batchClipboardUrls() == copied,
             "editable input suppresses batch file-copy shortcuts");
     input.hide();
     first.setFocus();
@@ -276,7 +502,7 @@ void shortcuts() {
     sendShortcut(first, Qt::Key_F11, Qt::ControlModifier | Qt::AltModifier);
     sendShortcut(first, Qt::Key_J, Qt::ControlModifier | Qt::AltModifier);
     require(fixture.selection.selectedCount() == 0, "modal dialogs suppress batch commands");
-    require(!Access::batchSaving() && exportedClipboardUrls() == copied,
+    require(!Access::batchSaving() && batchClipboardUrls() == copied,
             "modal dialogs suppress batch file-copy shortcuts");
     modal.close();
 }
@@ -295,12 +521,14 @@ void lifecycle() {
         auto& first = fixture.add({40, 60});
         auto& second = fixture.add({230, 160});
         action(first, "CloseAction").trigger();
-        for (auto* pin : {&first, &second}) {
-            auto* modal = pin->findChild<adqt::widgets::AdModal*>(
-                QStringLiteral("screenshotPinnedCloseConfirmation"));
-            require(modal && modal->isOpen(), "batch Close honors each pin's close confirmation");
-            modal->reject();
-        }
+        auto* modal = first.findChild<adqt::widgets::AdModal*>(
+            QStringLiteral("screenshotPinnedCloseConfirmation"));
+        require(modal && modal->isOpen() && modal->property("pinnedSelectionCount").toInt() == 2 &&
+                    !second.findChild<adqt::widgets::AdModal*>(),
+                "displayed Close asks once on the triggering pin");
+        fixture.selection.selectAll({&first, &second});
+        require(modal->isOpen(), "displayed Close is independent of selection");
+        modal->reject();
         require(fixture.closed == 0, "canceling Close preserves every pin");
         waitForUi(5);
         QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
@@ -321,8 +549,7 @@ void lifecycle() {
                 QStringLiteral("screenshotPinnedSelectionDestroyConfirmation"));
             require(modal && modal->property("pinnedSelectionCount").toInt() == 2 &&
                         modal->windowTitle() ==
-                            snow_shot::presentation::PinnedWindowSelectionController::tr(
-                                "Destroy displayed windows"),
+                            ScreenshotPinnedWindow::tr("Destroy displayed windows"),
                     "Destroy confirms the displayed target count once");
             modal->reject();
             waitForUi(5);
@@ -361,12 +588,17 @@ void saving() {
     const auto oldName = settings.manualSaveFilenameFormat();
     const auto oldFormat = settings.lastManualSaveFormat();
     const auto oldDirectory = settings.lastManualSaveDirectory();
+    using snow_shot::storage::ExportTrigger;
+    const auto oldTasks = settings.exportTasks(ExportTrigger::PinnedSave);
     const auto restore = qScopeGuard([&] {
         settings.setManualSaveFilenameFormat(oldName);
         settings.setLastManualSaveFormat(oldFormat);
         settings.setLastManualSaveDirectory(oldDirectory);
+        settings.setExportTasks(ExportTrigger::PinnedSave, oldTasks);
     });
-    require(settings.setManualSaveFilenameFormat(QStringLiteral("Batch")) &&
+    require(settings.setExportTasks(ExportTrigger::PinnedSave,
+                                    snow_shot::storage::ExportTask::CopyFile) &&
+                settings.setManualSaveFilenameFormat(QStringLiteral("Batch")) &&
                 settings.setLastManualSaveFormat(QStringLiteral("png")),
             "set deterministic batch names");
     PinnedSelectionFixture fixture;
@@ -402,10 +634,13 @@ void saving() {
                 QDir(output.path()).entryList(QDir::Files).size() == 1,
             "menu and shortcut prompt for a folder; cancel writes nothing and releases the dialog");
     }
+    const auto clipboard = QStringLiteral("before batch save");
+    QApplication::clipboard()->setText(clipboard);
     Access::batchSave(first, output.path());
     require(Access::batchSaving(), "batch save holds the admission guard before yielding");
     Access::batchSave(second, output.path());
     waitForSave();
+    require(QApplication::clipboard()->text() == clipboard, "batch saves skip post-save tasks");
     require(read(output.filePath(QStringLiteral("Batch_1.png"))) == "existing" &&
                 !QImage(output.filePath(QStringLiteral("Batch_2.png"))).isNull() &&
                 !QImage(output.filePath(QStringLiteral("Batch_3.png"))).isNull() &&
@@ -429,14 +664,25 @@ void saving() {
     require(QDir(closed.path()).entryList(QDir::Files).size() == 1,
             "a closed target is skipped and the remaining snapshot completes");
     QTemporaryDir jpeg;
-    require(settings.setLastManualSaveFormat(QStringLiteral("jpeg")),
-            "configure a remembered manual image format");
+    const snow_shot::storage::PinToScreenSettings processing;
+    const auto previous = processing.ignoredExportImageProcessing();
+    const auto restoreProcessing =
+        qScopeGuard([&] { processing.setIgnoredExportImageProcessing(previous); });
+    Access::applyFractionalScale(first, 150);
+    require(settings.setLastManualSaveFormat(QStringLiteral("jpeg")) &&
+                processing.setIgnoredExportImageProcessing({QStringLiteral("scale")}),
+            "configure the manual image format and ignore pin scale");
     Access::batchSave(first, jpeg.path());
+    require(processing.setIgnoredExportImageProcessing({}),
+            "change the processing options while the batch save is pending");
     waitForSave();
-    const auto jpegFiles = QDir(jpeg.path()).entryList(QDir::Files);
-    require(jpegFiles.size() == 1 && read(QDir(jpeg.path()).filePath(jpegFiles.first()))
-                                         .startsWith(QByteArray::fromHex("ffd8")),
-            "batch image export honors the remembered format");
+    const QDir jpegDirectory(jpeg.path());
+    const auto jpegFiles = jpegDirectory.entryList(QDir::Files);
+    require(jpegFiles.size() == 1, "save one file in the configured directory");
+    const auto jpegPath = jpegDirectory.filePath(jpegFiles.first());
+    require(read(jpegPath).startsWith(QByteArray::fromHex("ffd8")) &&
+                QImage(jpegPath).size() == QSize(120, 80),
+            "batch save honors the format and processing options captured at invocation");
     Access::batchSave(first, output.filePath(QStringLiteral("Batch_1.png")));
     waitForSave();
     require(read(output.filePath(QStringLiteral("Batch_1.png"))) == "existing",
@@ -515,6 +761,27 @@ void copying() {
                 QImage(frozen.at(0).toLocalFile()).size() == QSize(90, 70),
             "copy freezes settings at invocation and honors explicit target order and format");
 
+    {
+        const snow_shot::storage::PinToScreenSettings processing;
+        const auto previous = processing.ignoredExportImageProcessing();
+        const auto restoreProcessing =
+            qScopeGuard([&] { processing.setIgnoredExportImageProcessing(previous); });
+        Access::applyFractionalScale(second, 150);
+        Access::setGeneralOpacity(second, 50);
+        require(processing.setIgnoredExportImageProcessing(
+                    {QStringLiteral("opacity"), QStringLiteral("scale")}),
+                "batch file copy starts with opacity and scale ignored");
+        Access::batchCopy(first, {&second});
+        require(processing.setIgnoredExportImageProcessing({}),
+                "change export options during the batch");
+        waitForSave();
+        const auto unprocessed = batchClipboardUrls();
+        require(unprocessed.size() == 1, "batch copy publishes one file");
+        const QImage pixels(unprocessed.first().toLocalFile());
+        require(pixels.size() == QSize(90, 70) && pixels.pixelColor(40, 30) == QColor(42, 84, 126),
+                "the batch keeps the processing options from invocation");
+    }
+
     Access::batchCopy(first, {&second, &first});
     Access::changeBatchIdentity(second);
     waitForSave();
@@ -567,17 +834,17 @@ void copying() {
 
 void newerBatchCopyCancelsSingleCopy() {
     const snow_shot::storage::ScreenshotSettings settings;
-    const auto oldActions = settings.autoSaveAfterExecutionActions();
+    const auto oldActions = settings.exportTasks(snow_shot::storage::ExportTrigger::PinnedCopy);
     const auto oldName = settings.autoSaveFilenameFormat();
     const auto oldFormat = settings.imageFormat();
     const auto oldCopyFiles = settings.copyImageFileToClipboard();
     const auto restore = qScopeGuard([&] {
-        settings.setAutoSaveAfterExecutionActions(oldActions);
+        settings.setExportTasks(snow_shot::storage::ExportTrigger::PinnedCopy, oldActions);
         settings.setAutoSaveFilenameFormat(oldName);
         settings.setImageFormat(oldFormat);
         settings.setCopyImageFileToClipboard(oldCopyFiles);
     });
-    require(settings.setAutoSaveAfterExecutionActions({}) &&
+    require(settings.setExportTasks(snow_shot::storage::ExportTrigger::PinnedCopy, {}) &&
                 settings.setAutoSaveFilenameFormat(QStringLiteral("SupersedingBatch")) &&
                 settings.setImageFormat(QStringLiteral("png")) &&
                 settings.setCopyImageFileToClipboard(true),
@@ -599,7 +866,7 @@ void newerBatchCopyCancelsSingleCopy() {
     require(Access::exportArtifact(owner) == nullptr,
             "starting a batch cancels the initiating pin's earlier export artifact");
     waitForSave();
-    const auto prepared = exportedClipboardUrls();
+    const auto prepared = batchClipboardUrls();
     require(prepared.size() == 1 && QImage(prepared.first().toLocalFile()).size() == QSize(90, 70),
             "the batch target replaces an already-preparing single-image copy");
 
@@ -621,7 +888,7 @@ void newerBatchCopyCancelsSingleCopy() {
     Access::copyCurrentViewport(lazy);
     Access::batchCopy(lazy, {&target});
     waitForSave();
-    const auto newer = exportedClipboardUrls();
+    const auto newer = batchClipboardUrls();
     require(newer.size() == 1 && QImage(newer.first().toLocalFile()).size() == QSize(90, 70),
             "the new batch copies its target while the earlier single-image snapshot is pending");
     bool snapshotReady = false;
@@ -637,7 +904,7 @@ void newerBatchCopyCancelsSingleCopy() {
                    ScreenshotExportCoordinator::shared().pendingJobCount() == 0;
         },
         "materialization and any superseded single-copy work finish");
-    require(exportedClipboardUrls() == newer,
+    require(batchClipboardUrls() == newer,
             "an older lazy single-image copy cannot overwrite the completed batch clipboard");
 }
 
@@ -690,6 +957,9 @@ void recognitionSaving() {
 
 void pinnedBatchActionsTests() {
     pinned_batch_test::menuSelectionAndModes();
+    pinned_batch_test::copyingText();
+    pinned_batch_test::refreshTextCopyWhenPeerGainsOcr();
+    pinned_batch_test::copyingCompletedTranslations();
     pinned_batch_test::shortcuts();
     pinned_batch_test::lifecycle();
     pinned_batch_test::saving();

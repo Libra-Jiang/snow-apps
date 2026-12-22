@@ -89,7 +89,7 @@ class ScreenshotLivePinnedWindowTestAccess {
         return window.m_staticAutomaticTextRecognition;
     }
     static void recognize(ScreenshotPinnedWindow& window) {
-        window.activateRecognitionMode(0, false);
+        window.activateRecognitionMode(0, std::nullopt);
     }
     static void copy(ScreenshotPinnedWindow& window) {
         window.copyCurrentViewport();
@@ -113,6 +113,8 @@ class FakeSource final : public Source {
     int initialFrameReleases = 0;
     bool deferFrames = false;
     bool nativePresentation = false;
+    bool geometryOnly = false;
+    bool thumbnailFails = false;
     QVector<std::pair<QImage, FrameCompletion>> pending;
     QVector<Presentation> presentations;
 
@@ -123,7 +125,7 @@ class FakeSource final : public Source {
         completion(true, {});
     }
     QImage initialFrame() const override {
-        return initialFrameReleases ? QImage() : frame;
+        return geometryOnly || initialFrameReleases ? QImage() : frame;
     }
     void releaseInitialFrame() override {
         ++initialFrameReleases;
@@ -150,7 +152,13 @@ class FakeSource final : public Source {
     }
     bool setPresentation(const Presentation& presentation, QString*) override {
         presentations.push_back(presentation);
+        if (geometryOnly)
+            nativePresentation = currentState == State::Live && !thumbnailFails &&
+                                 presentation.imageTransform.isIdentity();
         return shutdowns == 0;
+    }
+    bool requiresFrameForTransform(const QTransform& transform) const override {
+        return geometryOnly && nativePresentation && !transform.isIdentity();
     }
     bool usesNativePresentation() const override {
         return nativePresentation;
@@ -176,9 +184,9 @@ class FakeSource final : public Source {
         currentState = state;
         emit stateChanged(state, {});
     }
-    void deliver() {
+    void deliver(const snow_shot::CaptureFailure& failure = {}) {
         for (auto& request : std::exchange(pending, {}))
-            request.second(request.first, {});
+            request.second(failure.failed() ? QImage() : request.first, failure);
     }
 };
 
@@ -364,6 +372,45 @@ void present(ScreenshotPinnedWindow& window, const ScreenshotPinnedWindow::Confi
             "an initialized source must be a live pin after its first frame");
 }
 
+#ifdef Q_OS_WIN
+void nativePreviewAttachesBeforeFirstPaintFlush() {
+    auto source = std::make_shared<FakeSource>();
+    source->nativePresentation = true;
+    ScreenshotPinnedWindow window;
+    auto* platform = ScreenshotPinnedWindowTestAccess::installObservedPlatform(window);
+    bool activated = false;
+    bool completed = false;
+    bool flushed = false;
+
+    platform->onActivate = [&] { activated = true; };
+    platform->onInvalidate = [&] {
+        auto* canvas = window.findChild<SnowCanvasWidget*>();
+        require(canvas != nullptr, "the live pin must have a canvas for the initial image");
+        static_cast<void>(renderWidget(*canvas));
+    };
+    platform->onFlush = [&] {
+        require(completed && !source->presentations.isEmpty(),
+                "the live preview and completion must precede the first native paint flush");
+        flushed = true;
+    };
+    require(
+        window.present(
+            config(source),
+            [&](bool success, const QImage& image) {
+                require(
+                    success && activated && window.liveFrameAvailable() && image == source->frame &&
+                        !source->presentations.isEmpty(),
+                    "the live pin must activate and attach its preview with the captured image");
+                completed = true;
+            }),
+        "the live pin must start presentation");
+    require(flushed && source->initialFrameReleases == 1,
+            "the live pin must flush its first content paint and release the initial frame");
+    window.setAttribute(Qt::WA_DeleteOnClose, false);
+    window.closeLiveWindow();
+}
+#endif
+
 QImage image(const std::shared_ptr<ScreenshotExportArtifact>& artifact, QObject* receiver) {
     require(bool(artifact), "current live frame must provide an export artifact");
     bool completed = false;
@@ -446,6 +493,193 @@ void frameSnapshotsAndTransforms() {
     require(source->shutdowns == 1 && peer.isVisible() && peerSource->shutdowns == 0,
             "closing one pin releases only its own source");
     peer.closeLiveWindow();
+}
+
+void frameFreePinActions() {
+    auto source = std::make_shared<FakeSource>();
+    source->geometryOnly = true;
+    source->deferFrames = true;
+    auto value = config(source);
+    value.imageSource = {};
+    ScreenshotPinnedWindow window;
+    present(window, value);
+    require(source->requests == 0 && Access::original(window).isNull() &&
+                source->nativePresentation,
+            "A thumbnail-only pin completes before requesting any pixels.");
+    require(ScreenshotPinnedWindowTestAccess::crop(window, {20, 10, 100, 60}),
+            "The thumbnail supports crop selection from its geometry.");
+    ScreenshotPinnedWindowTestAccess::applyCrop(window);
+    wait(
+        [&] {
+            return source->presentations.last().sourceViewport == QRectF(.125, .125, .625, .75);
+        },
+        "Applying the crop updates the DWM viewport.");
+    require(source->requests == 0 && Access::original(window).isNull(),
+            "Applying a thumbnail crop requires no pixel capture.");
+    const auto geometry = window.currentNativeGeometry();
+    const auto failure =
+        snow_shot::CaptureFailure({}, snow_shot::CaptureFailure::Kind::BlockingFirstFrameTimeout);
+    int notices = 0;
+    auto* messages = adqt::widgets::AdMessageService::instance(&window);
+    QObject::connect(messages, &adqt::widgets::AdMessage::messageOpened, &window,
+                     [&](adqt::widgets::AdMessageHandle* handle) {
+                         if (handle->content().contains(QStringLiteral("cannot be captured")))
+                             ++notices;
+                     });
+    ClipboardRestorer clipboard;
+    Access::copy(window);
+    source->deliver(failure);
+    wait([&] { return notices == 1; }, "Copy reports the failed capture.");
+    auto artifact = Access::artifact(window);
+    ScreenshotExportImageResult exported;
+    require(artifact && artifact->requestImage(&window,
+                                               [&](ScreenshotExportImageResult result) {
+                                                   exported = std::move(result);
+                                               }),
+            "A frame-free live pin accepts an export.");
+    source->deliver(failure);
+    wait([&] { return !exported.error.isEmpty(); }, "Export receives the capture failure.");
+    for (const auto& command :
+         {QStringLiteral("rotate_clockwise"), QStringLiteral("flip_horizontal")}) {
+        const int before = notices;
+        Access::command(window, command);
+        require(source->pending.size() == 1 && window.currentNativeGeometry() == geometry &&
+                    Access::transform(window).isIdentity() && source->nativePresentation,
+                "A transform keeps the original thumbnail until its first pixels arrive.");
+        source->deliver(failure);
+        wait([&] { return notices == before + 1; },
+             "The failed image operation reports its error once.");
+        require(window.liveFrameAvailable() && source->nativePresentation &&
+                    window.currentNativeGeometry() == geometry &&
+                    Access::transform(window).isIdentity(),
+                "Failure preserves the original preview and geometry.");
+    }
+    Access::command(window, QStringLiteral("rotate_clockwise"));
+    source->deliver();
+    require(!source->nativePresentation && !Access::transform(window).isIdentity() &&
+                !Access::original(window).isNull(),
+            "A retry commits the captured transform.");
+    Access::command(window, QStringLiteral("reset_transform"));
+    require(source->nativePresentation && window.currentNativeGeometry() == geometry,
+            "Resetting the successful rotation returns to the same thumbnail geometry.");
+    window.closeLiveWindow();
+}
+
+void frameFreeStartupFallback() {
+    for (bool captureSucceeds : {false, true}) {
+        auto source = std::make_shared<FakeSource>();
+        source->geometryOnly = true;
+        source->thumbnailFails = true;
+        auto value = config(source);
+        value.imageSource = {};
+        ScreenshotPinnedWindow window;
+        int completions = 0;
+        bool presented = false;
+        require(window.present(value,
+                               [&](bool success, const QImage&) {
+                                   ++completions;
+                                   presented = success;
+                               }),
+                "A thumbnail failure can wait for fallback content.");
+        window.setAttribute(Qt::WA_DeleteOnClose, false);
+        require(completions == 0,
+                "The selection stays open while the first fallback frame is pending.");
+        if (captureSucceeds)
+            source->publish(Qt::green);
+        else
+            source->setState(State::Unavailable);
+        wait([&] { return completions == 1 && (captureSucceeds || !window.isVisible()); },
+             "Fallback closes the pending shell or publishes its first captured frame.");
+        require(presented == captureSucceeds && window.liveFrameAvailable() == captureSucceeds,
+                "The pin completion reflects actual display readiness.");
+        if (captureSucceeds)
+            window.closeLiveWindow();
+    }
+}
+
+void frameFreeResetWhileMinimized() {
+    auto source = std::make_shared<FakeSource>();
+    source->geometryOnly = true;
+    auto value = config(source);
+    value.imageSource = {};
+    ScreenshotPinnedWindow window;
+    present(window, value);
+    const auto geometry = window.currentNativeGeometry();
+
+    source->setState(State::Minimized);
+    source->setNativePresentation(false);
+    Access::command(window, QStringLiteral("rotate_clockwise"));
+    require(!Access::transform(window).isIdentity() && Access::original(window).isNull(),
+            "A minimized thumbnail pin can change orientation without a raster.");
+    Access::command(window, QStringLiteral("reset_transform"));
+    require(Access::transform(window).isIdentity() && window.currentNativeGeometry() == geometry &&
+                Access::original(window).isNull() && source->requests == 0,
+            "Reset restores the orientation and geometry without acquiring pixels.");
+    source->setState(State::Live);
+    wait([&] { return source->nativePresentation; },
+         "Restoring the source reattaches its thumbnail after a rasterless reset.");
+    window.closeLiveWindow();
+}
+
+void frameFreeAutomationUpdate() {
+    auto source = std::make_shared<FakeSource>();
+    source->geometryOnly = true;
+    source->deferFrames = true;
+    auto value = config(source);
+    value.imageSource = {};
+    ScreenshotPinnedWindow window;
+    present(window, value);
+    const auto geometry = window.currentNativeGeometry();
+    const auto before = window.automationState();
+    const QJsonObject properties{{QStringLiteral("rotation"), QStringLiteral("clockwise")},
+                                 {QStringLiteral("flip"), QStringLiteral("horizontal")},
+                                 {QStringLiteral("opacity_percent"), 85}};
+    int completions = 0;
+    QString error;
+    const auto requestUpdate = [&] {
+        window.prepareAutomationUpdate(properties, [&](QImage frame, QString failure) {
+            ++completions;
+            error = std::move(failure);
+            if (error.isEmpty())
+                require(window.automationUpdate(properties, &error, frame),
+                        "Applying the prepared update succeeds.");
+        });
+    };
+
+    requestUpdate();
+    require(completions == 0 && source->pending.size() == 1 &&
+                window.currentNativeGeometry() == geometry && window.automationState() == before,
+            "A combined live update changes no properties or revision before capture.");
+    source->deliver({{}, snow_shot::CaptureFailure::Kind::BlockingFirstFrameTimeout});
+    require(completions == 1 && error == QStringLiteral("capture_failed") &&
+                window.automationState() == before && source->nativePresentation,
+            "Capture failure reaches automation and leaves the entire update unapplied.");
+
+    requestUpdate();
+    require(completions == 1 && source->pending.size() == 1,
+            "Retrying requests one frame for both transforms.");
+    QString competingError;
+    window.prepareAutomationUpdate(
+        properties, [&](QImage, QString failure) { competingError = std::move(failure); });
+    source->deliver();
+    const auto after = window.automationState();
+    require(completions == 2 && error.isEmpty() &&
+                after.value(QStringLiteral("quarter_turns")).toInt() == 1 &&
+                after.value(QStringLiteral("opacity_percent")).toInt() == 85 &&
+                after.value(QStringLiteral("revision")) !=
+                    before.value(QStringLiteral("revision")) &&
+                Access::transform(window).determinant() < 0 && !source->nativePresentation,
+            "The successful reply observes the committed rotation, reflection, and opacity.");
+    require(competingError == QStringLiteral("stale_revision"),
+            "A competing update cannot reuse a frame from before the committed transform.");
+
+    Access::command(window, QStringLiteral("reset_transform"));
+    requestUpdate();
+    require(completions == 2 && source->pending.size() == 1,
+            "Closing the pin fixture starts with a pending capture.");
+    window.closeLiveWindow();
+    require(completions == 3 && error == QStringLiteral("window_closed"),
+            "Closing the pin completes its pending update with an error.");
 }
 
 void liveFramesPaintTransforms() {
@@ -559,15 +793,32 @@ void liveFramesReplacePixelsWithoutEditingSetup() {
 void deferredCopyRetainsItsActionTimeFrame() {
     const ClipboardRestorer restoreClipboard;
     const snow_shot::storage::ScreenshotSettings settings;
-    const auto previousActions = settings.autoSaveAfterExecutionActions();
+    QTemporaryDir directory;
+    cloud_upload_tests::S3Server server;
+    const snow_shot::storage::CloudUploadConfigurationSettings cloud;
+    const auto profile = cloud_upload_tests::configuration(server.url());
+    const auto previousCloud = cloud.settings();
+    const auto previousDirectory = settings.imageSaveDirectory();
+    const auto previousFormat = settings.imageFormat();
+    const auto previousActions =
+        settings.exportTasks(snow_shot::storage::ExportTrigger::PinnedCopy);
     const bool previousCopyFile = settings.copyImageFileToClipboard();
     const auto restoreSettings = qScopeGuard([&] {
-        static_cast<void>(settings.setAutoSaveAfterExecutionActions(previousActions));
+        static_cast<void>(settings.setExportTasks(snow_shot::storage::ExportTrigger::PinnedCopy,
+                                                  previousActions));
         static_cast<void>(settings.setCopyImageFileToClipboard(previousCopyFile));
+        settings.setImageSaveDirectory(previousDirectory);
+        settings.setImageFormat(previousFormat);
+        cloud.setSettings(previousCloud);
     });
-    require(settings.setAutoSaveAfterExecutionActions({}) &&
+    require(directory.isValid() && settings.setImageSaveDirectory(directory.path()) &&
+                settings.setImageFormat(QStringLiteral("png")) &&
+                cloud.setSettings({{profile}, profile.id}) &&
+                settings.setExportTasks(snow_shot::storage::ExportTrigger::PinnedCopy,
+                                        snow_shot::storage::ExportTask::AutoSave |
+                                            snow_shot::storage::ExportTask::Upload) &&
                 settings.setCopyImageFileToClipboard(false),
-            "configure an image-only clipboard publication");
+            "configure live viewport auto-save and an otherwise usable cloud destination");
     auto source = std::make_shared<FakeSource>();
     source->deferFrames = true;
     ScreenshotPinnedWindow window;
@@ -596,6 +847,17 @@ void deferredCopyRetainsItsActionTimeFrame() {
                 copied.pixelColor(0, 0) == QColor(Qt::red) && source->requests == 1 &&
                 window.isLiveWindow(),
             "actual Copy publishes the original frame and display dimensions exactly once");
+    const QDir output(directory.path());
+    QImage saved;
+    wait(
+        [&] {
+            const auto files = output.entryList({QStringLiteral("*.png")}, QDir::Files);
+            return files.size() == 1 && saved.load(output.filePath(files.first()));
+        },
+        "live viewport auto-save commits a readable PNG");
+    require(saved.size() == copied.size() && saved.pixelColor(0, 0) == QColor(Qt::red) &&
+                server.count == 0 && !window.findChild<ScreenshotCloudUploadJob*>(),
+            "live pins save their copied frame and skip the unsupported upload");
     window.closeLiveWindow();
 }
 
@@ -923,10 +1185,37 @@ void statusAndCapabilityGates() {
     auto source = std::make_shared<FakeSource>();
     ScreenshotPinnedWindow window;
     present(window, config(source));
-    const QStringList frameCommands{QStringLiteral("copy_to_clipboard"),
-                                    QStringLiteral("save_as_file"),
-                                    QStringLiteral("convert_to_image"),
-                                    QStringLiteral("split_image"), QStringLiteral("image_editing")};
+    const snow_shot::storage::PinToScreenShortcutSettings shortcuts;
+    const QString splitId = QStringLiteral("split_image");
+    const QString editId = QStringLiteral("image_editing");
+    const QString compressId = QStringLiteral("image_compression");
+    const auto clearShortcuts = qScopeGuard([&] {
+        for (const auto& id : {splitId, editId, compressId})
+            shortcuts.setShortcuts(id, {});
+    });
+    require(shortcuts.setShortcuts(splitId, {QStringLiteral("F6")}) &&
+                shortcuts.setShortcuts(editId, {QStringLiteral("F7")}) &&
+                shortcuts.setShortcuts(compressId, {QStringLiteral("F8")}),
+            "assign live image shortcuts");
+    int splits = 0, edits = 0, compressions = 0;
+    QObject observer;
+    QObject::connect(&window, &ScreenshotPinnedWindow::splitRequested, &observer,
+                     [&](const auto&) { ++splits; });
+    QObject::connect(&window, &ScreenshotPinnedWindow::imageEditingSnapshotRequested, &observer,
+                     [&](const auto&) { ++edits; });
+    QObject::connect(&window, &ScreenshotPinnedWindow::imageCompressionRequested, &observer,
+                     [&](const auto&) { ++compressions; });
+    const auto sendImageShortcuts = [&] {
+        for (const auto key : {Qt::Key_F6, Qt::Key_F7, Qt::Key_F8})
+            sendShortcut(window, key);
+    };
+    window.activateWindow();
+    window.setFocus();
+    waitForUi(10);
+    const QStringList frameCommands{
+        QStringLiteral("copy_to_clipboard"), QStringLiteral("save_as_file"),
+        QStringLiteral("convert_to_image"),  QStringLiteral("split_image"),
+        QStringLiteral("image_editing"),     QStringLiteral("image_compression")};
     const QStringList independent{
         QStringLiteral("toggle_click_through"), QStringLiteral("toggle_lock"),
         QStringLiteral("always_on_top"),        QStringLiteral("show_border"),
@@ -943,7 +1232,7 @@ void statusAndCapabilityGates() {
         for (const char* name :
              {"screenshotPinnedCopyAction", "screenshotPinnedSaveAsFileAction",
               "screenshotPinnedConvertToImageAction", "screenshotPinnedSplitImageAction",
-              "screenshotPinnedImageEditingAction"}) {
+              "screenshotPinnedImageEditingAction", "screenshotPinnedImageCompressionAction"}) {
             auto* action = menu->findChild<QAction*>(QString::fromLatin1(name));
             require(action && !action->isEnabled(),
                     "all materialized menu frame operations track source status");
@@ -967,12 +1256,17 @@ void statusAndCapabilityGates() {
                 "closed sources show the specified message");
         const int requests = source->requests;
         Access::convert(window);
+        sendImageShortcuts();
+        require(!splits && !edits && !compressions, "inactive live frames reject image shortcuts");
         Access::split(window);
         Access::edit(window);
         require(source->requests == requests && window.isLiveWindow(),
                 "disabled image operations cannot execute through direct handlers");
     }
     source->setState(State::Live);
+    sendImageShortcuts();
+    wait([&] { return splits == 1 && edits == 1 && compressions == 1; },
+         "live frame recovery restores all image shortcuts");
     for (const QString& command : frameCommands)
         require(Access::allowed(window, command),
                 "restored source reenables every frame operation");
@@ -991,7 +1285,7 @@ void statusAndCapabilityGates() {
     for (const char* name :
          {"screenshotPinnedCopyAction", "screenshotPinnedSaveAsFileAction",
           "screenshotPinnedConvertToImageAction", "screenshotPinnedSplitImageAction",
-          "screenshotPinnedImageEditingAction"}) {
+          "screenshotPinnedImageEditingAction", "screenshotPinnedImageCompressionAction"}) {
         auto* action = menu->findChild<QAction*>(QString::fromLatin1(name));
         require(action && action->isEnabled(),
                 "source recovery reenables materialized frame actions");
@@ -1071,7 +1365,9 @@ void contextMenuMatchesOrdinaryContent() {
     }
     const auto managementIcon = menu->actionIcon(management);
     const auto managementRows = menuAppearance(menu, management).children;
-    require(managementRows.size() == 3, "live management retains its supported appearance actions");
+    require(managementRows.size() == 4 && management->menu()->findChild<QMenu*>(QStringLiteral(
+                                              "screenshotPinnedTransparentLayerMenu")),
+            "live management retains its appearance actions and transparent-layer controls");
 
     const auto checkSeparators = [](auto&& self, QMenu* current) -> void {
         bool previousSeparator = true;
@@ -1111,7 +1407,7 @@ void contextMenuMatchesOrdinaryContent() {
     management = named(menu, "screenshotPinnedWindowManagementAction");
     const auto after = menuAppearance(menu, management);
     require(menu->actionIcon(management) == managementIcon &&
-                after.children.first(3) == managementRows,
+                after.children.first(managementRows.size()) == managementRows,
             "common management controls share the ordinary menu presentation");
     require(menu->findChild<QAction*>(QStringLiteral("screenshotPinnedDrawingAction")) &&
                 menu->findChild<QAction*>(QStringLiteral("screenshotPinnedDestroyAction")) &&
@@ -1160,7 +1456,9 @@ void splittingAndEditingRetainTheirLiveSource() {
     ScreenshotPinnedWindow window;
     present(window, config(source));
     Access::scale(window, 150);
-    const QSize output = exportSize(window);
+    Access::opacity(window, 50);
+    const QSize output = source->frame.size();
+    require(output != exportSize(window), "live pin zoom differs from the capture resolution");
     ScreenshotPinnedImageSnapshot split;
     bool splitReceived = false;
     QObject::connect(&window, &ScreenshotPinnedWindow::splitRequested, &window,
@@ -1174,10 +1472,22 @@ void splittingAndEditingRetainTheirLiveSource() {
         menu->findChild<QAction*>(QStringLiteral("screenshotPinnedSplitImageAction"));
     require(splitAction && splitAction->isEnabled(),
             "live splitting is available in the shared menu");
+    ScreenshotPinnedImageSnapshot compressed;
+    QObject::connect(&window, &ScreenshotPinnedWindow::imageCompressionRequested, &window,
+                     [&](const ScreenshotPinnedImageSnapshot& value) { compressed = value; });
+    auto* compressAction =
+        menu->findChild<QAction*>(QStringLiteral("screenshotPinnedImageCompressionAction"));
+    require(compressAction && compressAction->isEnabled(),
+            "compression is available for the live frame");
+    compressAction->trigger();
     splitAction->trigger();
     source->publish(Qt::blue);
-    require(splitReceived && split.source.isValid() && split.outputSize == output,
-            "splitting imports the current live frame using the existing snapshot contract");
+    require(compressed.source.isValid(), "compression provides the live frame");
+    const auto compressedImage =
+        image(std::make_shared<ScreenshotExportArtifact>(compressed.source), &window);
+    require(compressedImage.size() == output && compressedImage.pixelColor(0, 0) == QColor(Qt::red),
+            "compression retains the action-time frame at source resolution");
+    require(splitReceived && split.source.isValid(), "splitting imports the current live frame");
     const auto splitImage =
         image(std::make_shared<ScreenshotExportArtifact>(split.source), &window);
     require(splitImage.size() == output && splitImage.pixelColor(0, 0) == QColor(Qt::red),
@@ -1248,6 +1558,76 @@ void conversionAndPersistence() {
     window.close();
 }
 
+void liveExportProcessingOptions() {
+    const snow_shot::storage::PinToScreenSettings settings;
+    const auto previous = settings.ignoredExportImageProcessing();
+    const auto previousScaling = settings.imageScalingEffect();
+    const auto restore = qScopeGuard([&] {
+        settings.setIgnoredExportImageProcessing(previous);
+        settings.setImageScalingEffect(previousScaling);
+    });
+    require(settings.setIgnoredExportImageProcessing({}) &&
+                settings.setImageScalingEffect(QStringLiteral("sharp")),
+            "begin live exports with Sharp and all export overrides unchecked");
+    auto source = std::make_shared<FakeSource>();
+    {
+        QPainter painter(&source->frame);
+        painter.fillRect(source->frame.width() / 2, 0, source->frame.width() / 2,
+                         source->frame.height(), Qt::blue);
+    }
+    ScreenshotPinnedWindow window;
+    present(window, config(source));
+    Access::scale(window, 150);
+    auto* canvas = window.findChild<SnowCanvasWidget*>();
+    require(canvas, "the live pin exposes its raster canvas");
+    const auto sharpDisplay = canvas->grab().toImage();
+    const auto sharpExport = image(Access::artifact(window), &window);
+    require(settings.setImageScalingEffect(QStringLiteral("smooth")) &&
+                canvas->grab().toImage() == sharpDisplay &&
+                image(Access::artifact(window), &window) == sharpExport,
+            "the pinned image scaling effect leaves live display and export pixels identical");
+    Access::opacity(window, 50);
+    Access::command(window, QStringLiteral("rotate_clockwise"));
+    const auto defaultSize = exportSize(window);
+    source->deferFrames = true;
+    auto frozen = Access::artifact(window);
+    require(settings.setIgnoredExportImageProcessing({QStringLiteral("transform")}),
+            "ignore live transform while retaining window scaling and opacity");
+    source->deliver();
+    const auto frozenPixels = image(frozen, &window);
+    require(frozenPixels.size() == defaultSize && frozenPixels.pixelColor(3, 3).alpha() == 128,
+            "pending live capture uses the original export preferences");
+    source->deferFrames = false;
+    const auto unrotatedArtifact = Access::artifact(window);
+    const auto unrotated = image(unrotatedArtifact, &window);
+    require(unrotated.size() == defaultSize.transposed() &&
+                unrotated.pixelColor(3, 3) == QColor(255, 0, 0, 128) &&
+                unrotated.pixelColor(unrotated.width() - 4, 3) == QColor(0, 0, 255, 128),
+            "omitting a quarter turn keeps the current scale and correct aspect ratio");
+    requireReorientedClipboardPlacement(unrotatedArtifact, window, unrotated.size(),
+                                        ScreenshotPinnedWindowTestAccess::contentGeometry(window));
+
+    require(settings.setIgnoredExportImageProcessing(
+                {QStringLiteral("opacity"), QStringLiteral("scale"), QStringLiteral("transform")}),
+            "omit all three live export processing properties");
+    require(image(Access::artifact(window), &window) == source->frame,
+            "live export uses the original capture pixels when all options are selected");
+    const auto geometry = window.currentNativeGeometry();
+    require(settings.setIgnoredExportImageProcessing({QStringLiteral("transform")}),
+            "retain window zoom during conversion");
+    Access::convert(window);
+    wait([&] { return !window.isLiveWindow(); }, "convert live capture into an ordinary pin");
+    require(image(Access::artifact(window), &window) == unrotated,
+            "conversion keeps the same unrotated output at window zoom");
+    require(settings.setIgnoredExportImageProcessing({}), "export the converted display");
+    require(image(Access::artifact(window), &window) == frozenPixels,
+            "converted display retains the live rotation and window zoom");
+    require(Access::original(window) == source->frame &&
+                window.currentNativeGeometry() == geometry &&
+                window.persistenceSnapshot().opacityPercent == 50,
+            "conversion uses export pixels while preserving the pin position and window opacity");
+}
+
 void conversionRestoresOrdinaryContentFeatures() {
     class Recognition final : public ScreenshotOcrRecognitionPort {
       public:
@@ -1301,7 +1681,6 @@ void conversionRestoresOrdinaryContentFeatures() {
 }
 
 void configuredShortcutsRespectCapabilities() {
-    using Manager = snow_shot::presentation::WindowShortcutManager;
     snow_shot::storage::PinToScreenShortcutSettings settings;
     const auto previous = settings.allShortcuts();
     auto configured = previous;
@@ -1310,13 +1689,10 @@ void configuredShortcutsRespectCapabilities() {
                                 QStringLiteral("copy_original_content"),
                                 QStringLiteral("drawing_mode")};
     constexpr auto modifiers = Qt::ControlModifier | Qt::ShiftModifier;
-    configured[QStringLiteral("toggle_lock")] =
-        Manager::shortcutBindingsFromKeyCombinations({QKeyCombination(modifiers, Qt::Key_F13)});
-    configured[QStringLiteral("copy_to_clipboard")] =
-        Manager::shortcutBindingsFromKeyCombinations({QKeyCombination(modifiers, Qt::Key_F19)});
+    configured[QStringLiteral("toggle_lock")] = {QStringLiteral("Ctrl+Shift+F13")};
+    configured[QStringLiteral("copy_to_clipboard")] = {QStringLiteral("Ctrl+Shift+F19")};
     for (int i = 0; i < forbidden.size(); ++i)
-        configured[forbidden[i]] = Manager::shortcutBindingsFromKeyCombinations(
-            {QKeyCombination(modifiers, static_cast<Qt::Key>(Qt::Key_F14 + i))});
+        configured[forbidden[i]] = {QStringLiteral("Ctrl+Shift+F%1").arg(14 + i)};
     require(settings.setAllShortcutsAtomic(configured),
             "configure real live pin shortcut bindings");
     const auto restore = qScopeGuard([&] {
@@ -1333,8 +1709,12 @@ void configuredShortcutsRespectCapabilities() {
         std::optional<ScreenshotClipboardContentSnapshot> snapshot(qreal) override {
             return {};
         }
-        void setMimeData(std::unique_ptr<QMimeData>) override {
+        ScreenshotClipboardCommitHandle
+        publish(QObject*, std::unique_ptr<QMimeData>, ScreenshotClipboardService::PublicationId,
+                ScreenshotClipboardService::CommitCompletion done) override {
             ++writes;
+            done({});
+            return {};
         }
     };
     auto source = std::make_shared<FakeSource>();
@@ -1366,6 +1746,24 @@ void configuredShortcutsRespectCapabilities() {
                 "configured forbidden shortcuts cannot close, thumbnail, hide, copy original, or "
                 "edit live pins");
     }
+    auto& store = snow_shot::storage::ApplicationStorage::instance().configuration();
+    const auto destroyKey = snow_shot::mouse::definition(snow_shot::mouse::Action::Destroy).key();
+    const auto restoreMouse =
+        qScopeGuard([&, old = store.value(destroyKey)] { store.setValue(destroyKey, old); });
+    require(store.setValue(destroyKey, snow_shot::mouse::encode(
+                                           {snow_shot::mouse::Kind::Click, Qt::BackButton})),
+            "bind a mouse button to Destroy");
+    const QPoint local = window.rect().center();
+    for (auto type : {QEvent::MouseButtonPress, QEvent::MouseButtonRelease}) {
+        QMouseEvent event(type, local, window.mapToGlobal(local), Qt::BackButton,
+                          type == QEvent::MouseButtonPress ? Qt::BackButton : Qt::NoButton,
+                          Qt::NoModifier);
+        QApplication::sendEvent(&window, &event);
+    }
+    QApplication::processEvents();
+    require(window.isVisible() && source->shutdowns == 0 &&
+                !window.findChild<QObject*>(QStringLiteral("screenshotPinnedDestroyConfirmation")),
+            "the bound Destroy click respects live pin capabilities");
     source->setState(State::Minimized);
     const int requests = source->requests;
     key(Qt::Key_F19);
@@ -1439,6 +1837,7 @@ void groupLifecycle() {
 
 void productionCreationUsesPlainBackdrop() {
     auto source = std::make_shared<FakeSource>();
+    source->geometryOnly = true;
     ScreenshotSelectionExportUiServices services;
     bool completed = false;
     bool succeeded = false;
@@ -1552,7 +1951,8 @@ void nativePresentationPreservesShell() {
                                            snow_shot::storage::PinnedGeometryUnits::LogicalPixels
                                        ? window.devicePixelRatioF()
                                        : 1));
-        requireColorNear(raster.pixelColor(margin, raster.height() / 2),
+        // The border ring occupies the device pixel immediately outside the content.
+        requireColorNear(raster.pixelColor(margin - 1, raster.height() / 2),
                          border->property("borderColor").value<QColor>(), 0,
                          "native live content retains the shell's visible border");
         if (!native)
@@ -1682,6 +2082,13 @@ void batchAndShakeRespectLiveCapabilities() {
 } // namespace live_pinned_tests
 
 void pinnedLiveWindowTests() {
+    live_pinned_tests::frameFreePinActions();
+    live_pinned_tests::frameFreeStartupFallback();
+    live_pinned_tests::frameFreeResetWhileMinimized();
+    live_pinned_tests::frameFreeAutomationUpdate();
+#ifdef Q_OS_WIN
+    live_pinned_tests::nativePreviewAttachesBeforeFirstPaintFlush();
+#endif
     live_pinned_tests::liveFramesPaintTransforms();
     live_pinned_tests::rotatedLiveSaveOpensDialog();
     live_pinned_tests::liveFramesReplacePixelsWithoutEditingSetup();
@@ -1690,13 +2097,13 @@ void pinnedLiveWindowTests() {
     live_pinned_tests::retiredMenuDoesNotReceiveCurrentState();
     live_pinned_tests::presentationFollowsOwnerGeometryAndLifetime();
     live_pinned_tests::frameSnapshotsAndTransforms();
+    live_pinned_tests::liveExportProcessingOptions();
     live_pinned_tests::deferredCopyRetainsItsActionTimeFrame();
     live_pinned_tests::delayedCapturesLeaveExportWorkersAvailable();
     live_pinned_tests::stoppedSourceClosesOnlyItsPin();
     live_pinned_tests::statusAndCapabilityGates();
     live_pinned_tests::statusFitsConstrainedContent();
     live_pinned_tests::statusLayoutFollowsContent();
-    live_pinned_tests::splittingAndEditingRetainTheirLiveSource();
     live_pinned_tests::conversionAndPersistence();
     live_pinned_tests::conversionRestoresOrdinaryContentFeatures();
     live_pinned_tests::configuredShortcutsRespectCapabilities();

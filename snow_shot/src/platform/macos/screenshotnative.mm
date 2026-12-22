@@ -15,6 +15,7 @@
 #import <objc/runtime.h>
 #include <algorithm>
 #include <QApplication>
+#include <QtGui/private/qguiapplication_p.h>
 #include <QAbstractEventDispatcher>
 #include <QSet>
 #include <QScopedValueRollback>
@@ -351,18 +352,24 @@ void synchronizeScreenshotLayers() {
             continue;
         int sheetDepth = 1;
         CaptureLayer owner = nativePanelOwner(window, windows, sheetDepth);
-        // QFileDialog retains its Qt modal owner even when Cocoa supplies the
-        // actual panel. Keep that family's band when both captures are visible.
-        if (filePanel) {
-            const auto modalOwner = captureLayer(QGuiApplication::modalWindow());
+        // A sheet inherits its native owner's level. A detached file panel can
+        // still have a QFileDialog owner even if Qt omitted a Tool transient parent.
+        const bool detachedFilePanel = filePanel && !window.sheetParent && !window.parentWindow;
+        QWindow* qtModal = QGuiApplication::modalWindow();
+        if (detachedFilePanel) {
+            QWidget* modal = QApplication::activeModalWidget();
+            const auto modalOwner =
+                modal ? widgetCaptureLayer(modal, modalFloors) : captureLayer(qtModal, modalFloors);
             if (modalOwner.valid()) {
                 owner = modalOwner;
                 sheetDepth = 1;
             }
         }
         const auto panelRole = nativePanelLayer(owner, panelFloors, sheetDepth);
+        const bool globalPanel =
+            detachedFilePanel && (!qtModal || qtModal->modality() == Qt::ApplicationModal);
         const NSInteger panelLevel = panelRole.valid() ? captureWindowLevel(panelRole)
-                                     : filePanel
+                                     : globalPanel
                                          ? *std::max_element(panelLevels.begin(), panelLevels.end())
                                          : 0;
         if (panelLevel && window.visible)
@@ -386,7 +393,7 @@ class ScreenshotStackingPolicy final : public QObject {
                     m_focusOwner.clear();
                     if (!owner->isVisible() || !captureLayer(owner).valid())
                         return;
-                    if (QWindow* modal = QGuiApplication::modalWindow(); modal && modal != owner)
+                    if (QGuiApplicationPrivate::instance()->isWindowBlocked(owner))
                         return;
                     owner->requestActivate();
                 });
@@ -487,54 +494,42 @@ void registerScreenshotLayer(QWidget* widget, int layer,
     synchronizeScreenshotLayers();
 }
 
-// Custom Qt drags must be the only owner of window movement. AppKit's
-// server-side drag loop otherwise applies its own screen-relative frame change
-// after QWidget::move(), causing a second translation at display boundaries.
-class ControlledWindowDragging final : public QObject {
+// AppKit's native drag loop can move a Qt-controlled window twice at a display
+// boundary. Its resize zones also intercept edge and corner input on frameless tools.
+class ControlledWindowGeometry final : public QObject {
   public:
-    explicit ControlledWindowDragging(QWidget* widget)
+    explicit ControlledWindowGeometry(QWidget* widget)
         : QObject(widget), m_widget(widget),
           m_observer(widget, [this] { apply(); }, this, [this] { m_policy.reset(); }) {}
 
-    void configure(bool controlResizing) {
-        m_controlResizing |= controlResizing;
-        apply();
-    }
-
-  private:
     void apply() {
         if (!m_widget->internalWinId())
             return;
         NSWindow* window = reinterpret_cast<NSView*>(m_widget->internalWinId()).window;
-        // Frameless Qt windows are still resizable NSPanels. AppKit's resize
-        // hit zones consume corner presses before Qt can deliver them to the
-        // canvas. Capture owns its geometry and all selection resize gestures.
         adqt::widgets::detail::NativeWindowConstraints constraints;
-        if (m_controlResizing)
-            constraints.excludedStyleMask = NSWindowStyleMaskResizable;
+        constraints.excludedStyleMask = NSWindowStyleMaskResizable;
         constraints.movable = false;
         constraints.movableByWindowBackground = false;
         m_policy.apply(window, constraints);
     }
+
+  private:
     QWidget* m_widget;
-    bool m_controlResizing = false;
     adqt::widgets::detail::MacNativeWindowPolicy m_policy;
     adqt::widgets::detail::WindowSurfaceObserver m_observer;
 };
 
-// Qt and AppKit must agree on input ownership. Qt can reapply native window
-// flags during tracking and presentation, including after native surface reuse.
+// Scrolling passes mouse input through while retaining keyboard shortcuts. Qt's
+// WindowTransparentForInput also disables Cocoa key delivery and first-responder
+// eligibility, so constrain only the native mouse setting. The shared policy
+// keeps it enforced when Qt reapplies window flags during tracking/presentation.
 class ScreenshotInputTransparency final : public QObject {
   public:
     explicit ScreenshotInputTransparency(QWidget* widget)
         : QObject(widget), m_widget(widget),
-          m_observer(widget, [this] { synchronize(); }, this, [this] { restore(); }) {
+          m_observer(widget, [this] { synchronize(); }, this, [this] { m_policy.reset(); }) {
         widget->installEventFilter(this);
     }
-    ~ScreenshotInputTransparency() override {
-        restore();
-    }
-
     void setTransparent(bool transparent) {
         m_transparent = transparent;
         synchronize();
@@ -544,7 +539,7 @@ class ScreenshotInputTransparency final : public QObject {
     bool eventFilter(QObject*, QEvent* event) override {
         switch (event->type()) {
         case QEvent::Hide:
-            restore();
+            m_policy.reset();
             break;
         default:
             break;
@@ -565,44 +560,18 @@ class ScreenshotInputTransparency final : public QObject {
             return;
         QScopedValueRollback synchronizing(m_synchronizing, true);
         if (!m_transparent || !m_widget->isVisible()) {
-            restore();
+            m_policy.reset();
             return;
         }
-        NSWindow* window = nativeWindow();
-        QWindow* qtWindow = m_widget->windowHandle();
-        if (m_native != window || m_qtWindow != qtWindow) {
-            restore();
-            // Restoring Qt ownership can update the replacement native surface.
-            // Sample its defaults only after that previous ownership is released.
-            m_native = nativeWindow();
-            m_qtWindow = m_widget->windowHandle();
-            m_originalIgnoresMouse = m_native.ignoresMouseEvents;
-            m_originalTransparentForInput =
-                m_qtWindow && m_qtWindow->flags().testFlag(Qt::WindowTransparentForInput);
-        }
-        if (m_qtWindow)
-            m_qtWindow->setFlag(Qt::WindowTransparentForInput, true);
-        if (m_native)
-            m_native.ignoresMouseEvents = YES;
-    }
-
-    void restore() {
-        QScopedValueRollback restoring(m_synchronizing, true);
-        if (m_qtWindow && m_widget && m_qtWindow == m_widget->windowHandle())
-            m_qtWindow->setFlag(Qt::WindowTransparentForInput, m_originalTransparentForInput);
-        if (m_native && m_native == nativeWindow())
-            m_native.ignoresMouseEvents = m_originalIgnoresMouse;
-        m_native = nil;
-        m_qtWindow = nullptr;
+        adqt::widgets::detail::NativeWindowConstraints constraints;
+        constraints.ignoresMouseEvents = true;
+        m_policy.apply(nativeWindow(), constraints);
     }
 
     QPointer<QWidget> m_widget;
     bool m_transparent = false;
     bool m_synchronizing = false;
-    NSWindow* m_native = nil;
-    QPointer<QWindow> m_qtWindow;
-    BOOL m_originalIgnoresMouse = NO;
-    bool m_originalTransparentForInput = false;
+    adqt::widgets::detail::MacNativeWindowPolicy m_policy;
     adqt::widgets::detail::WindowSurfaceObserver m_observer;
 };
 
@@ -661,29 +630,41 @@ void detail::releaseNativeWindowLayer(NSWindow* window) {
     releaseNativeWindowPolicy(window);
 }
 
-void configureControlledWindowDragging(QWidget* widget, bool controlResizing) {
+void configureControlledWindowGeometry(QWidget* widget) {
     if (!widget || QGuiApplication::platformName() != QStringLiteral("cocoa"))
         return;
     for (QObject* child : widget->children()) {
-        if (auto* policy = dynamic_cast<ControlledWindowDragging*>(child)) {
-            policy->configure(controlResizing);
+        if (auto* policy = dynamic_cast<ControlledWindowGeometry*>(child)) {
+            policy->apply();
             return;
         }
     }
-    auto* policy = new ControlledWindowDragging(widget);
-    policy->configure(controlResizing);
+    auto* policy = new ControlledWindowGeometry(widget);
+    policy->apply();
 }
 
 void configureGlobalCanvasWindow(QWidget* widget) {
     macos::configureWindowCursorUpdates(widget);
     registerScreenshotLayer(widget, kOverlayLayer, CaptureFamily::GlobalCanvas);
-    configureControlledWindowDragging(widget, true);
+    configureControlledWindowGeometry(widget);
 }
 
 void configureScreenshotOverlayWindow(QWidget* widget) {
     macos::configureWindowCursorUpdates(widget);
     registerScreenshotLayer(widget, kOverlayLayer);
-    configureControlledWindowDragging(widget, true);
+    configureControlledWindowGeometry(widget);
+}
+
+void flushScreenshotPresentationTransactions(const QWidget& widget) {
+    if (qApp == nullptr || QThread::currentThread() != qApp->thread() ||
+        QGuiApplication::platformName() != QStringLiteral("cocoa") || !widget.isWindow() ||
+        widget.internalWinId() == 0) {
+        return;
+    }
+
+    @autoreleasepool {
+        [CATransaction flush];
+    }
 }
 
 void retireScreenshotWindowPresentation(QWidget* widget) {
@@ -722,18 +703,29 @@ void configureScreenshotColorPickerWindow(QWidget* widget) {
     registerScreenshotLayer(widget, kPopupLayer, CaptureFamily::Screenshot, true);
 }
 
+void configureRadialMenuWindow(QWidget* widget) {
+    macos::configureWindowCursorUpdates(widget);
+    configureControlledWindowGeometry(widget);
+    registerScreenshotLayer(widget, kPopupLayer, CaptureFamily::Screenshot, true);
+}
+
 void configureScreenRecordingAreaWindow(QWidget* widget) {
     macos::configureWindowCursorUpdates(widget);
     // The recording controller owns minimum extents and edge crossing. AppKit's
     // resize loop would consume border presses before that controller sees them.
-    configureControlledWindowDragging(widget, true);
+    configureControlledWindowGeometry(widget);
     registerScreenshotLayer(widget, kOverlayLayer, CaptureFamily::Recording);
 }
 
 void configureScreenRecordingToolbarWindow(QWidget* widget) {
     macos::configureWindowCursorUpdates(widget);
-    configureControlledWindowDragging(widget);
+    configureControlledWindowGeometry(widget);
     registerScreenshotLayer(widget, kToolbarLayer, CaptureFamily::Recording);
+}
+
+void configureScreenRecordingRenderWindow(QWidget* widget) {
+    // A background export has no transient owner to inherit the recording window level from.
+    registerScreenshotLayer(widget, kPopupLayer, CaptureFamily::Recording);
 }
 
 void configureScreenshotRecognitionWindow(QWidget* widget) {
@@ -774,28 +766,37 @@ void setScreenshotInputTransparent(QWidget* widget, bool transparent) {
 
 void configureScreenshotToolbarWindow(QWidget* widget) {
     macos::configureWindowCursorUpdates(widget);
-    configureControlledWindowDragging(widget);
+    configureControlledWindowGeometry(widget);
     registerScreenshotLayer(widget, kToolbarLayer);
 }
 
 void configureFloatingToolbarWindow(QWidget* widget, bool captureActive) {
     macos::configureWindowCursorUpdates(widget);
-    configureControlledWindowDragging(widget);
+    configureControlledWindowGeometry(widget);
     registerScreenshotLayer(widget, kToolbarLayer,
                             captureActive ? CaptureFamily::Screenshot
                                           : CaptureFamily::DesktopToolbar);
 }
 
-quint32 screenshotDisplayAtCursor() {
+quint32 screenshotDisplayAtCursor(QPointF* cursor) {
     CGEventRef event = CGEventCreate(nullptr);
     if (!event)
         return 0;
     const CGPoint point = CGEventGetLocation(event);
     CFRelease(event);
+    if (cursor)
+        *cursor = QPointF(point.x, point.y);
+    return screenshotDisplayAtPoint(QPointF(point.x, point.y));
+}
+
+quint32 screenshotDisplayAtPoint(QPointF point) {
     CGDirectDisplayID display = 0;
     uint32_t count = 0;
-    return CGGetDisplaysWithPoint(point, 1, &display, &count) == kCGErrorSuccess && count ? display
-                                                                                          : 0;
+    return CGGetDisplaysWithPoint(CGPointMake(point.x(), point.y()), 1, &display, &count) ==
+                       kCGErrorSuccess &&
+                   count
+               ? display
+               : 0;
 }
 quint32 screenshotFocusedWindow() {
     const pid_t pid = NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier;

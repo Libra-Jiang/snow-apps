@@ -1,45 +1,135 @@
 #include "snow_shot/presentation/globalmousemanager.h"
 #include "snow_shot/storage/applicationstorage.h"
 
+#include <QCoreApplication>
+#include <QEvent>
 #include <QJsonObject>
-#include <QCursor>
-#include <QDeadlineTimer>
-#include <QGuiApplication>
 #include <QMutex>
 #include <QMutexLocker>
-#include <QScreen>
-#include <QTimer>
-#include <algorithm>
-#include <array>
-#include <cmath>
+#include <QPointer>
+#include <optional>
 #include <utility>
 
 namespace snow_shot::presentation {
+namespace {
+using Kind = GlobalMouseDragEvent::Kind;
+
+bool isCapture(const GlobalMouseDragEvent& event) {
+    return event.action != settings::SettingsGlobalMouseAction::RadialMenu;
+}
+
+// Protected by the manager's mutex. Both GUI delivery and frame sampling consume
+// the same ordered stream. Only a trailing movement can be replaced.
+class DragEventQueue {
+  public:
+    void push(const GlobalMouseDragEvent& event) {
+        if (event.kind == Kind::Cancel && isCapture(event)) {
+            // Escape can overtake admission even after button-up. An admitted
+            // gesture no longer has a Begin here and must receive its Cancel.
+            for (auto i = m_events.size(); i > 0;) {
+                const auto& previous = m_events[--i];
+                if (previous.id != event.id)
+                    break;
+                if (previous.kind == Kind::Begin) {
+                    m_captureEventCount -= m_events.size() - i;
+                    m_events.resize(i);
+                    return;
+                }
+            }
+        }
+        if (!m_events.isEmpty() && m_events.last().kind == Kind::Update &&
+            m_events.last().id == event.id && event.kind != Kind::Begin) {
+            m_events.last() = event;
+        } else {
+            m_events.push_back(event);
+            if (isCapture(event))
+                ++m_captureEventCount;
+        }
+    }
+
+    [[nodiscard]] std::optional<Qt::EventPriority> priority() const {
+        if (m_events.isEmpty() ||
+            (m_moveAnnounced && m_events.size() == 1 && m_events.front().kind == Kind::Update))
+            return std::nullopt;
+        // A capture may bring earlier events forward but must never pass them.
+        return m_captureEventCount ? Qt::HighEventPriority : Qt::NormalEventPriority;
+    }
+
+    struct Delivery {
+        GlobalMouseDragEvent event;
+        bool requestFrame;
+    };
+
+    Delivery next(quint64 activeId) {
+        const auto& first = m_events.front();
+        if (first.kind == Kind::Update && first.id == activeId && m_events.size() == 1 &&
+            isCapture(first)) {
+            m_moveAnnounced = true;
+            return {first, true};
+        }
+        return {takeFirst(), false};
+    }
+
+    std::optional<GlobalMouseDragEvent> sample(quint64 id, bool active, bool includeTerminal) {
+        if (m_events.isEmpty() || m_events.front().id != id)
+            return std::nullopt;
+        const auto kind = m_events.front().kind;
+        if (kind == Kind::Begin || (!includeTerminal && kind != Kind::Update) ||
+            (!active && kind != Kind::Cancel))
+            return std::nullopt;
+        auto event = takeFirst();
+        // The hidden reveal must see Escape even if button-up arrived first.
+        if (event.kind == Kind::Finish && !m_events.isEmpty() && m_events.front().id == id &&
+            m_events.front().kind == Kind::Cancel)
+            return takeFirst();
+        return event;
+    }
+
+    void discard(const GlobalMouseDragEvent& begin) {
+        m_moveAnnounced = false;
+        const auto removed =
+            m_events.removeIf([&](const auto& event) { return event.id == begin.id; });
+        if (isCapture(begin))
+            m_captureEventCount -= removed;
+    }
+
+  private:
+    GlobalMouseDragEvent takeFirst() {
+        m_moveAnnounced = false;
+        if (isCapture(m_events.front()))
+            --m_captureEventCount;
+        return m_events.takeFirst();
+    }
+
+    QVector<GlobalMouseDragEvent> m_events;
+    // The recognizer latches the action for each id. Replacing a move cannot
+    // change priority, and checking for urgent work stays constant-time.
+    qsizetype m_captureEventCount = 0;
+    bool m_moveAnnounced = false;
+};
+
+struct DragDeliveryEvent final : QEvent {
+    static Type eventType() {
+        static const auto type = static_cast<Type>(registerEventType());
+        return type;
+    }
+
+    DragDeliveryEvent(quint64 generation, Qt::EventPriority priority)
+        : QEvent(eventType()), epoch(generation), priority(priority) {}
+    const quint64 epoch;
+    const Qt::EventPriority priority;
+};
+} // namespace
+
 struct GlobalMouseManager::Impl {
     Impl(GlobalMouseManager& owner, std::unique_ptr<GlobalMouseBackend> input)
-        : q(owner), backend(input ? std::move(input) : createGlobalMouseBackend()), frameTimer(&q) {
-        frameTimer.setObjectName(QStringLiteral("globalMouseFrameTimer"));
-        frameTimer.setSingleShot(true);
-        frameTimer.setTimerType(Qt::PreciseTimer);
-        QObject::connect(&frameTimer, &QTimer::timeout, &q,
-                         [this]() { deliver(generation, true); });
-    }
+        : q(owner), backend(input ? std::move(input) : createGlobalMouseBackend()) {}
 
     void reload() {
         configuration.bindings.clear();
-        using Action = settings::SettingsGlobalMouseAction;
-        const std::array pairs{
-            std::pair{Action::ScreenshotCopy, "global_mouse/screenshot_copy"},
-            std::pair{Action::ScreenshotPinToScreen, "global_mouse/screenshot_fixed"},
-            std::pair{Action::ScreenshotOcr, "global_mouse/screenshot_ocr"},
-            std::pair{Action::ScreenshotOcrCopy, "global_mouse/screenshot_ocr_copy"},
-            std::pair{Action::ScreenshotTranslation, "global_mouse/screenshot_translation"},
-            std::pair{Action::ScreenshotSave, "global_mouse/screenshot_save"},
-            std::pair{Action::ScreenshotQuickSave, "global_mouse/screenshot_quick_save"},
-            std::pair{Action::ScreenRecording, "global_mouse/screen_recording"}};
         auto& store = storage::ApplicationStorage::instance().configuration();
-        for (const auto& [action, key] : pairs) {
-            const auto value = store.value(QString::fromLatin1(key)).toObject();
+        for (const auto& [action, key] : settings::globalMouseActionSettings) {
+            const auto value = store.value(QString(key)).toObject();
             const auto binding = globalMouseBinding(
                 action, {value.value(QStringLiteral("activation_key")).toVariant().toStringList(),
                          value.value(QStringLiteral("mouse_button")).toString()});
@@ -47,93 +137,81 @@ struct GlobalMouseManager::Impl {
                 configuration.bindings.push_back(*binding);
             }
         }
-        backend->configure(configuration);
+        configureBackend();
     }
 
-    void post(GlobalMouseDragEvent event, quint64 epoch) {
+    void configureBackend() {
+        if (globalMouseEnabled && !fullscreenSuppressionActive) {
+            backend->configure(configuration);
+        } else {
+            // Preview buttons still use the availability of their own action.
+            backend->configure(
+                {{}, configuration.captureAvailable, configuration.radialMenuAvailable});
+        }
+    }
+
+    bool& wakeQueued(Qt::EventPriority priority) {
+        return priority == Qt::HighEventPriority ? highWakeQueued : normalWakeQueued;
+    }
+
+    // Reserve at most one wake per priority under the lock, then release it
+    // before calling Qt. Stale wakes recheck the queue before consuming it.
+    void scheduleDelivery(QMutexLocker<QMutex> lock) {
+        if (delivering)
+            return;
+        const auto priority = pending.priority();
+        if (!priority || std::exchange(wakeQueued(*priority), true))
+            return;
+        const auto epoch = generation;
+        lock.unlock();
+        QCoreApplication::postEvent(&q, new DragDeliveryEvent(epoch, *priority), *priority);
+    }
+
+    void post(const GlobalMouseDragEvent& event, quint64 epoch) {
         QMutexLocker lock(&mutex);
-        if (epoch != generation) {
+        if (epoch != generation)
             return;
-        }
-        using Kind = GlobalMouseDragEvent::Kind;
-        if (!pending.isEmpty() && event.kind != Kind::Begin &&
-            pending.last().kind == Kind::Update && pending.last().id == event.id) {
-            // A terminal event carries the final position and supersedes an unpresented move.
-            pending.last() = event;
-        } else {
-            pending.push_back(event);
-        }
-        if (deliveryQueued || (event.kind == Kind::Update && pacing)) {
-            return;
-        }
-        deliveryQueued = true;
-        QMetaObject::invokeMethod(&q, [this, epoch]() { deliver(epoch); }, Qt::QueuedConnection);
+        pending.push(event);
+        scheduleDelivery(std::move(lock));
     }
 
-    void deliver(quint64 epoch, bool frameDeadline = false) {
-        QVector<GlobalMouseDragEvent> events;
-        {
-            QMutexLocker lock(&mutex);
-            if (epoch != generation || !started) {
-                return;
-            }
-            deliveryQueued = false;
-            // A timer can overtake a queued boundary wake. That stale wake must not
-            // present the next frame's movement early.
-            if (!frameDeadline && pacing &&
-                std::all_of(pending.cbegin(), pending.cend(), [](const auto& event) {
-                    return event.kind == GlobalMouseDragEvent::Kind::Update;
-                })) {
-                return;
-            }
-            if (frameDeadline) {
-                pacing = false;
-            }
-            events.swap(pending);
-            if (events.isEmpty()) {
-                return;
-            }
-            pacing = true;
-        }
-        QDeadlineTimer nextFrame(frameInterval, Qt::PreciseTimer);
-        for (const auto& item : events) {
-            if (epoch != generation || !started) {
-                return;
-            }
-            if (item.kind == GlobalMouseDragEvent::Kind::Begin) {
-                activeId = item.id;
-                pendingCaptureId = item.id;
-                pendingCaptureEvent = item;
-                // QCursor uses logical desktop coordinates, unlike native gesture positions.
-                const QScreen* screen = QGuiApplication::screenAt(QCursor::pos());
-                const qreal rate = screen ? screen->refreshRate() : 60.0;
-                frameInterval =
-                    std::max(1, static_cast<int>(std::ceil(1000.0 / (rate > 0 ? rate : 60.0))));
-                frameTimer.setInterval(frameInterval);
-                nextFrame.setRemainingTime(frameInterval, Qt::PreciseTimer);
-            } else if (item.kind == GlobalMouseDragEvent::Kind::Cancel &&
-                       pendingCaptureId == item.id) {
-                activeId = 0;
-                pendingCaptureId = 0;
-            } else if (activeId != item.id) {
-                continue;
-            } else if (item.kind != GlobalMouseDragEvent::Kind::Update) {
-                activeId = 0;
-            }
-            emit q.dragEvent(item);
-        }
-        if (epoch != generation || !started) {
+    void deliver(const DragDeliveryEvent& wake) {
+        QMutexLocker lock(&mutex);
+        if (wake.epoch != generation || !started)
             return;
+        wakeQueued(wake.priority) = false;
+        if (delivering)
+            return;
+        delivering = true;
+        while (pending.priority() == wake.priority) {
+            const auto [event, requestFrame] = pending.next(activeId);
+            if (requestFrame) {
+                delivering = false;
+                lock.unlock();
+                emit q.dragUpdatePending(event.id, event.position);
+                return;
+            }
+            if (event.kind == Kind::Begin) {
+                activeId = pendingCaptureId = event.id;
+                pendingCaptureEvent = event;
+            } else if (event.kind == Kind::Cancel && pendingCaptureId == event.id) {
+                activeId = pendingCaptureId = 0;
+            } else if (event.id != activeId) {
+                continue;
+            } else if (event.kind == Kind::Finish) {
+                activeId = 0;
+            }
+            lock.unlock();
+            const QPointer<GlobalMouseManager> lifetime(&q);
+            emit q.dragEvent(event);
+            if (!lifetime)
+                return;
+            lock.relock();
+            if (wake.epoch != generation || !started)
+                return;
         }
-        if (activeId != 0) {
-            // Subscriber work consumes this frame's budget. Overruns yield once instead of
-            // adding a full interval or replaying missed frames.
-            frameTimer.start(static_cast<int>(std::max<qint64>(1, nextFrame.remainingTime())));
-        } else {
-            frameTimer.stop();
-            QMutexLocker lock(&mutex);
-            pacing = false;
-        }
+        delivering = false;
+        scheduleDelivery(std::move(lock));
     }
 
     GlobalMouseManager& q;
@@ -142,17 +220,18 @@ struct GlobalMouseManager::Impl {
     GlobalMousePermissionState permission;
     QMetaObject::Connection configurationConnection;
     QMutex mutex;
-    QVector<GlobalMouseDragEvent> pending;
-    QTimer frameTimer;
-    int frameInterval = 17;
+    DragEventQueue pending;
     quint64 generation = 0;
     quint64 activeId = 0;
     // Release stops frame pacing, but capture preparation may still need cancellation.
     quint64 pendingCaptureId = 0;
     GlobalMouseDragEvent pendingCaptureEvent;
-    bool pacing = false;
-    bool deliveryQueued = false;
+    bool highWakeQueued = false;
+    bool normalWakeQueued = false;
+    bool delivering = false;
     bool started = false;
+    bool globalMouseEnabled = true;
+    bool fullscreenSuppressionActive = false;
 };
 
 GlobalMouseManager::GlobalMouseManager(QObject* parent) : GlobalMouseManager(nullptr, parent) {}
@@ -163,6 +242,14 @@ GlobalMouseManager::~GlobalMouseManager() {
     shutdown();
 }
 
+void GlobalMouseManager::customEvent(QEvent* event) {
+    if (event->type() == DragDeliveryEvent::eventType()) {
+        m_impl->deliver(*static_cast<DragDeliveryEvent*>(event));
+        return;
+    }
+    QObject::customEvent(event);
+}
+
 void GlobalMouseManager::initialize() {
     auto& impl = *m_impl;
     if (impl.started) {
@@ -171,14 +258,19 @@ void GlobalMouseManager::initialize() {
     impl.started = true;
     const quint64 epoch = impl.generation;
     impl.reload();
-    impl.configurationConnection =
-        connect(&storage::ApplicationStorage::instance().configuration(),
-                &storage::ConfigurationStore::valueChanged, this,
-                [this](const QString& key, const QJsonValue&) {
-                    if (key.startsWith(QStringLiteral("global_mouse/"))) {
-                        m_impl->reload();
-                    }
-                });
+    impl.configurationConnection = connect(
+        &storage::ApplicationStorage::instance().configuration(),
+        &storage::ConfigurationStore::valuesCommitted, this,
+        [this](storage::ConfigurationWriteOrigin, const auto& previous, const auto& values) {
+            const QString prefix = QStringLiteral("global_mouse/");
+            for (auto it = values.lowerBound(prefix);
+                 it != values.cend() && it.key().startsWith(prefix); ++it) {
+                if (previous.value(it.key()) != it.value()) {
+                    m_impl->reload();
+                    break;
+                }
+            }
+        });
     impl.backend->setPermissionRefreshHandler([this, epoch] {
         QMetaObject::invokeMethod(
             this,
@@ -222,8 +314,45 @@ void GlobalMouseManager::initialize() {
         });
 }
 
+Qt::KeyboardModifiers GlobalMouseManager::heldActivationModifiers() const {
+    const auto held = m_impl->backend->heldActivationModifiers();
+    Qt::KeyboardModifiers modifiers;
+    modifiers.setFlag(Qt::ShiftModifier, held.testFlag(GlobalMouseModifier::Shift));
+    modifiers.setFlag(Qt::AltModifier, held.testFlag(GlobalMouseModifier::Alt));
+#ifdef Q_OS_MACOS
+    modifiers.setFlag(Qt::ControlModifier, held.testFlag(GlobalMouseModifier::Command));
+    modifiers.setFlag(Qt::MetaModifier, held.testFlag(GlobalMouseModifier::Control));
+#else
+    modifiers.setFlag(Qt::ControlModifier, held.testFlag(GlobalMouseModifier::Control));
+    modifiers.setFlag(Qt::MetaModifier, held.testFlag(GlobalMouseModifier::Super));
+#endif
+    return modifiers;
+}
+
+bool GlobalMouseManager::shortcutKeyDown(shortcuts::PhysicalKey key) const {
+    return m_impl->backend->shortcutKeyDown(static_cast<quint32>(key));
+}
+
+void GlobalMouseManager::deliverPendingDrag(quint64 id, bool includeTerminal) {
+    std::optional<GlobalMouseDragEvent> event;
+    {
+        QMutexLocker lock(&m_impl->mutex);
+        if (!id || id != m_impl->pendingCaptureId)
+            return;
+        event = m_impl->pending.sample(id, id == m_impl->activeId, includeTerminal);
+        if (!event)
+            return;
+        if (event->kind != Kind::Update)
+            m_impl->activeId = 0;
+        if (event->kind == Kind::Cancel)
+            m_impl->pendingCaptureId = 0;
+        m_impl->scheduleDelivery(std::move(lock));
+    }
+    emit dragEvent(*event);
+}
+
 void GlobalMouseManager::beginButtonDrag(settings::SettingsGlobalMouseAction action) {
-    if (m_impl->started && m_impl->configuration.captureAvailable) {
+    if (m_impl->started && m_impl->configuration.allows(action)) {
         m_impl->backend->beginButtonDrag(action);
     }
 }
@@ -258,15 +387,15 @@ void GlobalMouseManager::shutdown() {
     m_impl->started = false;
     disconnect(m_impl->configurationConnection);
     m_impl->backend->stop();
-    m_impl->frameTimer.stop();
     {
         QMutexLocker lock(&m_impl->mutex);
         ++m_impl->generation;
         m_impl->activeId = 0;
         m_impl->pendingCaptureId = 0;
-        m_impl->pacing = false;
-        m_impl->deliveryQueued = false;
-        m_impl->pending.clear();
+        m_impl->highWakeQueued = false;
+        m_impl->normalWakeQueued = false;
+        m_impl->delivering = false;
+        m_impl->pending = {};
     }
     m_impl->permission = {};
     emit permissionStateChanged(m_impl->permission);
@@ -275,18 +404,42 @@ void GlobalMouseManager::shutdown() {
         emit dragEvent(cancellation);
 }
 
+bool GlobalMouseManager::globalMouseEnabled() const {
+    return m_impl->globalMouseEnabled;
+}
+
+void GlobalMouseManager::setGlobalMouseEnabled(bool enabled) {
+    if (m_impl->globalMouseEnabled == enabled)
+        return;
+    m_impl->globalMouseEnabled = enabled;
+    m_impl->configureBackend();
+    emit globalMouseEnabledChanged(enabled);
+}
+
+void GlobalMouseManager::setFocusedFullscreenSuppressionActive(bool active) {
+    if (m_impl->fullscreenSuppressionActive == active)
+        return;
+    m_impl->fullscreenSuppressionActive = active;
+    m_impl->configureBackend();
+}
+
 void GlobalMouseManager::setCaptureAvailable(bool available) {
     m_impl->configuration.captureAvailable = available;
-    m_impl->backend->configure(m_impl->configuration);
+    m_impl->configureBackend();
 }
+
+void GlobalMouseManager::setRadialMenuAvailable(bool available) {
+    m_impl->configuration.radialMenuAvailable = available;
+    m_impl->configureBackend();
+}
+
 void GlobalMouseManager::cancelGesture(quint64 id) {
     if (m_impl->pendingCaptureId == id) {
         m_impl->pendingCaptureId = 0;
         m_impl->activeId = 0;
-        m_impl->frameTimer.stop();
         QMutexLocker lock(&m_impl->mutex);
-        m_impl->pacing = false;
-        m_impl->pending.removeIf([id](const auto& event) { return event.id == id; });
+        m_impl->pending.discard(m_impl->pendingCaptureEvent);
+        m_impl->scheduleDelivery(std::move(lock));
     }
     m_impl->backend->cancel(id);
 }

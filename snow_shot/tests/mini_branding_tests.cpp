@@ -1,5 +1,4 @@
 #include "snow_shot/app/edition.h"
-#include "snow_shot/app/updateconfirmationdialog.h"
 #include "snow_shot/presentation/components/aboutpagewidget.h"
 #include "snow_shot/presentation/components/contentcardwidget.h"
 #include "snow_shot/presentation/components/settingscustomwidget.h"
@@ -16,7 +15,6 @@
 #include "widgets/input_text_edit.h"
 #include "icon_renderer.h"
 
-#include <QAbstractButton>
 #include <QApplication>
 #include <QDir>
 #include <QEvent>
@@ -26,12 +24,9 @@
 #include <QJsonObject>
 #include <QLabel>
 #include <QImage>
-#include <QMessageBox>
 #include <QPainter>
-#include <QPushButton>
 #include <QStandardPaths>
 #include <QTemporaryDir>
-#include <QTimer>
 #include <QTranslator>
 
 #include <cstdlib>
@@ -63,53 +58,60 @@ template <typename T> T* child(QObject& owner, const char* name) {
     return result;
 }
 
+QPixmap expectedWordmark(const QColor& ink, int height, qreal scale) {
+    namespace icons = snow_shot::presentation::icons::custom;
+    const auto colors = adqt::icons::IconColors::primary(ink);
+    const auto logo = edition::isMini ? icons::brand::SnowShotMiniLogo(colors)
+                                      : icons::brand::SnowShotLogo(colors);
+    adqt::icons::IconRenderRequest request;
+    request.logicalSize = QSize(qRound(height * (edition::isMini ? 142.0 : 100.0) / 17.0), height);
+    request.devicePixelRatio = scale;
+    return adqt::icons::renderIconPixmap(logo, request);
+}
+
+void requireEditionWordmark(TitleBarWidget& titleBar, const QColor& ink, int height) {
+    const QImage actual = titleBar.grab().toImage();
+    const qreal scale = actual.devicePixelRatio();
+    const QPixmap pixmap = expectedWordmark(ink, height, scale);
+    QImage expected(actual.size(), QImage::Format_ARGB32_Premultiplied);
+    expected.setDevicePixelRatio(scale);
+    expected.fill(titleBar.palette().color(QPalette::Window));
+#ifdef Q_OS_WIN
+    const QPointF position(42, qRound((titleBar.height() * scale - pixmap.height()) / 2.0) / scale);
+#else
+    const QPointF position((titleBar.width() - qRound(pixmap.width() / scale)) / 2.0,
+                           (titleBar.height() - qRound(pixmap.height() / scale)) / 2.0);
+#endif
+    {
+        QPainter painter(&expected);
+#ifndef Q_OS_WIN
+        painter.setRenderHint(QPainter::SmoothPixmapTransform, true);
+#endif
+        painter.drawPixmap(position, pixmap);
+    }
+    const QRect bounds = QRectF(position * scale, QSizeF(pixmap.size())).toAlignedRect();
+    require(actual.copy(bounds).convertToFormat(expected.format()) == expected.copy(bounds),
+            "the edition wordmark must use the caption color for the current activation state");
+}
+
 void titleBarRendersTheEditionSvg(TitleBarWidget& titleBar) {
     namespace styles = snow_shot::presentation::styles;
-    namespace icons = snow_shot::presentation::icons::custom;
     auto& manager = styles::ThemeManager::instance();
     const auto originalAppearance = manager.themeColorScheme().appearance;
+    QWidget otherWindow;
+    otherWindow.show();
     for (const auto appearance : {styles::ThemeAppearance::Light, styles::ThemeAppearance::Dark}) {
         manager.setThemeAppearance(appearance);
-        flushEvents();
-        const auto scheme = manager.themeColorScheme();
-        const QImage actual = titleBar.grab().toImage();
-        const qreal scale = actual.devicePixelRatio();
-        QColor ink = scheme.map.colorText;
-#ifdef Q_OS_WIN
-        if (!titleBar.window()->isActiveWindow()) {
-            ink = scheme.map.colorTextTertiary;
-        }
-#endif
-        const auto colors = adqt::icons::IconColors::primary(ink);
-        const auto logo = edition::isMini ? icons::brand::SnowShotMiniLogo(colors)
-                                          : icons::brand::SnowShotLogo(colors);
+        const auto& scheme = manager.themeColorScheme();
         const int height = std::clamp(scheme.metricAlias.fontSizeSM, 10, 14);
-        adqt::icons::IconRenderRequest request;
-        request.logicalSize =
-            QSize(qRound(height * (edition::isMini ? 137.0 : 95.0) / 17.0), height);
-        request.devicePixelRatio = scale;
-        const QPixmap pixmap = adqt::icons::renderIconPixmap(logo, request);
-        QImage expected(actual.size(), QImage::Format_ARGB32_Premultiplied);
-        expected.setDevicePixelRatio(scale);
-        expected.fill(titleBar.palette().color(QPalette::Window));
-#ifdef Q_OS_WIN
-        const QPointF position(48,
-                               qRound((titleBar.height() * scale - pixmap.height()) / 2.0) / scale);
-#else
-        const QPointF position((titleBar.width() - qRound(pixmap.width() / scale)) / 2.0,
-                               (titleBar.height() - qRound(pixmap.height() / scale)) / 2.0);
-#endif
-        {
-            QPainter painter(&expected);
-#ifndef Q_OS_WIN
-            painter.setRenderHint(QPainter::SmoothPixmapTransform, true);
-#endif
-            painter.drawPixmap(position, pixmap);
+        for (QWidget* target : {titleBar.window(), &otherWindow, titleBar.window()}) {
+            target->activateWindow();
+            flushEvents();
+            require(target->isActiveWindow(), "focus must reach the requested window");
+            const auto ink =
+                target == titleBar.window() ? scheme.map.colorText : scheme.map.colorTextTertiary;
+            requireEditionWordmark(titleBar, ink, height);
         }
-        const QRect bounds = QRectF(position * scale, QSizeF(pixmap.size())).toAlignedRect();
-        require(
-            actual.copy(bounds).convertToFormat(expected.format()) == expected.copy(bounds),
-            "both title bars must render their vector wordmark exactly in light and dark themes");
     }
     manager.setThemeAppearance(originalAppearance);
     flushEvents();
@@ -169,8 +171,22 @@ void brandingRetranslatesWithoutChangingIdentifiers() {
     auto* titleBar = window.findChild<TitleBarWidget*>();
     require(embedded != nullptr && titleBar != nullptr,
             "main window constructs About and title bar");
+    const auto wordmarkGap = [embedded] {
+        const auto* icon = child<QLabel>(*embedded, "aboutLogo");
+        const auto* name = child<QLabel>(*embedded, "aboutProductName");
+        return name->y() + name->contentsRect().top() - icon->y() - icon->height();
+    };
+    const int initialGap = wordmarkGap();
+    const auto& metric =
+        snow_shot::presentation::styles::ThemeManager::instance().themeColorScheme().metricAlias;
+    require(initialGap == metric.padding,
+            "About keeps the wordmark close to the application icon on first show");
     titleBarRendersTheEditionSvg(*titleBar);
+    require(wordmarkGap() == initialGap, "changing themes preserves the initial wordmark spacing");
     AboutPageWidget standalone;
+    standalone.resize(200, 540);
+    standalone.show();
+    flushEvents();
 
     struct Case {
         const char* locale;
@@ -240,8 +256,17 @@ void brandingRetranslatesWithoutChangingIdentifiers() {
         for (AboutPageWidget* page : {embedded, &standalone}) {
             require(page->accessibleName() == expectedAbout,
                     "existing standalone and embedded About pages retranslate their product name");
-            require(child<QLabel>(*page, "aboutProductName")->text() == product,
-                    "About displays the exact edition name");
+            auto* name = child<QLabel>(*page, "aboutProductName");
+            const auto scheme =
+                snow_shot::presentation::styles::ThemeManager::instance().themeColorScheme();
+            const auto wordmark = name->pixmap();
+            const auto expected = expectedWordmark(
+                scheme.map.colorText, name->contentsRect().height(), name->devicePixelRatioF());
+            require(name->accessibleName() == product && !wordmark.isNull() &&
+                        wordmark.toImage() == expected.toImage() &&
+                        wordmark.deviceIndependentSize().toSize().width() <=
+                            name->contentsRect().width(),
+                    "About uses the edition SVG from the title bar and exposes the product name");
             auto* logo = child<QLabel>(*page, "aboutLogo");
             require(
                 logo->accessibleName() == expectedLogo && !logo->pixmap().isNull(),
@@ -251,28 +276,6 @@ void brandingRetranslatesWithoutChangingIdentifiers() {
         }
         require(card->currentRoute() == QStringLiteral("/about"),
                 "language changes preserve the stable About route");
-
-        bool inspected = false;
-        QTimer::singleShot(0, qApp, [&] {
-            auto* dialog = qobject_cast<QMessageBox*>(QApplication::activeModalWidget());
-            require(dialog != nullptr, "update confirmation opens its testable Qt dialog");
-            const char* source =
-                edition::isMini
-                    ? "%1 will close and restart to install the update. Continue?"
-                    : "Snow Shot will close and restart to install the update. Continue?";
-            const QString translated =
-                translatedText("snow_shot::app::ApplicationController", source);
-            require(!translated.isEmpty(), "update confirmation branding exists in every catalog");
-            const QString expected = edition::isMini ? translated.arg(product) : translated;
-            require(dialog->text() == expected && dialog->text().contains(product),
-                    "update confirmation names the selected product in every language");
-            require(dialog->defaultButton() == dialog->button(QMessageBox::Cancel),
-                    "update confirmation preserves its cancel default");
-            inspected = true;
-            dialog->button(QMessageBox::Cancel)->click();
-        });
-        require(!snow_shot::app::confirmRestartAndUpdate(&window) && inspected,
-                "branding inspection cancels without applying an update");
 
         QCoreApplication::removeTranslator(&translator);
         flushEvents();

@@ -3,6 +3,7 @@
 
 #include "snow_shot/presentation/screenshottypes.h"
 
+#include <QObject>
 #include <QVector>
 
 #include <functional>
@@ -27,10 +28,8 @@ class ScreenshotOverlayPool final {
                           ScreenshotOverlayPoolCallbacks callbacks);
 
     void prewarmDisplayPool(ScreenshotDisplaySession& displaySession, int displayCount);
-    void clearOverlayCanvases(const ScreenshotDisplaySession& displaySession) const;
     void clearDisplays(ScreenshotDisplaySession& displaySession) const;
     void destroyDisplayPool(ScreenshotDisplaySession& displaySession) const;
-    void resetForNewCapture(ScreenshotDisplaySession& displaySession) const;
     [[nodiscard]] ScreenshotOverlayWindow* ensureOverlay(ScreenshotOverlayWindow* overlay) const;
 
   private:
@@ -42,6 +41,7 @@ class ScreenshotOverlayPool final {
     SnowCanvasRuntime& m_canvasRuntime;
     snow_shot::presentation::WindowShortcutManager& m_shortcutManager;
     ScreenshotOverlayPoolCallbacks m_callbacks;
+    QObject m_windowLifetime;
 };
 
 #endif // SNOW_SHOT_PRESENTATION_SCREENSHOTOVERLAYPOOL_H

@@ -5,7 +5,6 @@ use std::sync::Arc;
 use crate::{Frame, PixelFormat, StitchAxis, StitchError};
 
 pub const CANVAS_TILE_SPAN: u32 = 256;
-pub const CANVAS_TILE_ROWS: u32 = CANVAS_TILE_SPAN;
 
 // Active scrolling can replace the trailing band repeatedly. Keep only a small
 // owner-local working set, never tiles leased by immutable snapshots.
@@ -60,7 +59,8 @@ impl Clone for TiledCanvas {
 }
 
 impl TiledCanvas {
-    pub fn new(frame: Frame) -> Result<Self, StitchError> {
+    #[cfg(test)]
+    fn new(frame: Frame) -> Result<Self, StitchError> {
         Self::new_for_axis(frame, StitchAxis::Vertical)
     }
 
@@ -186,9 +186,9 @@ impl TiledCanvas {
             match self.axis {
                 StitchAxis::Vertical => {
                     let row_bytes = frame.width() as usize * channels;
-                    output.copy_from_slice(
-                        &source[cursor as usize * row_bytes..(cursor + span) as usize * row_bytes],
-                    );
+                    let rows =
+                        &source[cursor as usize * row_bytes..(cursor + span) as usize * row_bytes];
+                    output.copy_from_slice(rows);
                 }
                 StitchAxis::Horizontal => {
                     let span_bytes = span as usize * channels;
@@ -206,6 +206,29 @@ impl TiledCanvas {
             cursor += span;
         }
         Ok(tiles)
+    }
+
+    /// Whether the current canvas already contains the complete repaint overlap.
+    /// Walk from the bottom so the cost is independent of the accumulated height.
+    pub(crate) fn tail_matches_rows(&self, frame: &Frame, start: u32, end: u32) -> bool {
+        if self.axis != StitchAxis::Vertical || self.validate_axis_range(frame, start, end).is_err()
+        {
+            return false;
+        }
+        let stride = self.cross_extent as usize * self.channels();
+        let mut remaining = &frame.pixels()[start as usize * stride..end as usize * stride];
+        for tile in self.tiles.iter().rev() {
+            if remaining.is_empty() {
+                break;
+            }
+            let count = remaining.len().min(tile.pixels.len());
+            let (prefix, suffix) = remaining.split_at(remaining.len() - count);
+            if !tile.pixels.ends_with(suffix) {
+                return false;
+            }
+            remaining = prefix;
+        }
+        remaining.is_empty()
     }
 
     pub fn append_axis(&mut self, frame: &Frame, start: u32, end: u32) -> Result<(), StitchError> {
@@ -495,98 +518,6 @@ impl TiledCanvas {
             end,
         ))
     }
-
-    pub fn append_rows(&mut self, frame: &Frame, top: u32, bottom: u32) -> Result<(), StitchError> {
-        self.require_vertical()?;
-        self.append_axis(frame, top, bottom)
-    }
-
-    pub fn prepend_rows(
-        &mut self,
-        frame: &Frame,
-        top: u32,
-        bottom: u32,
-    ) -> Result<(), StitchError> {
-        self.require_vertical()?;
-        self.prepend_axis(frame, top, bottom)
-    }
-
-    pub fn truncate_bottom(&mut self, new_height: u32) -> Result<(), StitchError> {
-        self.require_vertical()?;
-        self.truncate_end(new_height)
-    }
-
-    pub fn truncate_top(&mut self, rows: u32) -> Result<(), StitchError> {
-        self.require_vertical()?;
-        self.truncate_start(rows)
-    }
-
-    pub fn copy_rows(
-        &self,
-        top: u32,
-        rows: u32,
-        destination: &mut [u8],
-    ) -> Result<(), StitchError> {
-        self.require_vertical()?;
-        let bottom = top.checked_add(rows).ok_or(StitchError::Arithmetic {
-            operation: "calculating canvas row range",
-        })?;
-        if rows == 0 || bottom > self.extent {
-            return Err(StitchError::InvalidFrame {
-                message: format!(
-                    "canvas row range {top}..{bottom} is outside image height {}",
-                    self.extent
-                ),
-            });
-        }
-        let required = (rows as usize)
-            .checked_mul(self.cross_extent as usize)
-            .and_then(|pixels| pixels.checked_mul(self.channels()))
-            .ok_or(StitchError::Arithmetic {
-                operation: "calculating canvas row destination size",
-            })?;
-        if destination.len() < required {
-            return Err(StitchError::InvalidFrame {
-                message: format!(
-                    "canvas row destination needs {required} bytes, got {}",
-                    destination.len()
-                ),
-            });
-        }
-        self.copy_axis(top, bottom, &mut destination[..required])
-    }
-
-    pub fn materialize_rows(&self, top: u32, bottom: u32) -> Result<Frame, StitchError> {
-        self.require_vertical()?;
-        self.materialize_axis(top, bottom)
-    }
-
-    pub fn render_scaled_rows(
-        &self,
-        top: u32,
-        rows: u32,
-        width: u32,
-        height: u32,
-    ) -> Result<Frame, StitchError> {
-        let bottom = top.checked_add(rows).ok_or(StitchError::Arithmetic {
-            operation: "calculating scaled row range",
-        })?;
-        self.snapshot(top, bottom)?.render_scaled(width, height)
-    }
-
-    pub fn snapshot(&self, top: u32, bottom: u32) -> Result<TiledCanvasSnapshot, StitchError> {
-        self.require_vertical()?;
-        self.snapshot_axis(top, bottom)
-    }
-
-    fn require_vertical(&self) -> Result<(), StitchError> {
-        if self.axis != StitchAxis::Vertical {
-            return Err(StitchError::InvalidOptions {
-                message: "row operation requires a vertical canvas".to_owned(),
-            });
-        }
-        Ok(())
-    }
 }
 
 impl TiledCanvasSnapshot {
@@ -627,17 +558,6 @@ impl TiledCanvasSnapshot {
             start: start - origin,
             end: end - origin,
         }
-    }
-
-    pub fn from_frame(frame: Frame) -> Self {
-        Self::from_frame_for_axis(frame, StitchAxis::Vertical)
-    }
-
-    pub fn from_frame_for_axis(frame: Frame, axis: StitchAxis) -> Self {
-        let canvas = TiledCanvas::new_for_axis(frame, axis).expect("valid frame creates canvas");
-        canvas
-            .snapshot_axis(0, canvas.extent)
-            .expect("non-empty frame creates snapshot")
     }
 
     pub const fn axis(&self) -> StitchAxis {
@@ -977,6 +897,22 @@ mod tests {
     }
 
     #[test]
+    fn wide_vertical_tiles_match_the_source_across_copy_boundaries() {
+        let rows: Vec<_> = (0..519).collect();
+        let source = axis_values_frame(StitchAxis::Vertical, 1411, &rows);
+        let pool = rayon::ThreadPoolBuilder::new()
+            .num_threads(2)
+            .build()
+            .unwrap();
+        pool.install(|| {
+            let mut canvas = TiledCanvas::new(source.crop(0, 17, 1411, 29).unwrap()).unwrap();
+            canvas.append_axis(&source, 46, 519).unwrap();
+            canvas.prepend_axis(&source, 0, 17).unwrap();
+            assert_eq!(canvas.materialize().unwrap(), source);
+        });
+    }
+
+    #[test]
     fn irregular_tile_growth_and_reversals_preserve_pixels_and_indexed_snapshots() {
         for axis in [StitchAxis::Vertical, StitchAxis::Horizontal] {
             for growth in [1, 64] {
@@ -1137,34 +1073,58 @@ mod tests {
     }
 
     #[test]
-    fn active_canvas_copies_rows_and_preserves_extra_destination_bytes() {
+    fn tail_comparison_crosses_tiles_and_checks_every_channel() {
+        let rows: Vec<_> = (0..CANVAS_TILE_SPAN * 3 + 11).collect();
+        let frame = axis_values_frame(StitchAxis::Vertical, 3, &rows);
+        let canvas = TiledCanvas::new_from_frame(&frame, StitchAxis::Vertical).unwrap();
+        let end = frame.height();
+        let start = CANVAS_TILE_SPAN - 1;
+        assert!(canvas.tail_matches_rows(&frame, start, end));
+        let mut altered = frame.clone();
+        altered.pixels_mut()[(start as usize * 3) * 4 + 3] ^= 1;
+        assert!(!canvas.tail_matches_rows(&altered, start, end));
+        assert!(canvas.tail_matches_rows(&altered, start + 1, end));
+    }
+
+    #[test]
+    fn active_canvas_copies_an_exact_axis_range_across_tiles() {
         for format in [PixelFormat::Gray8, PixelFormat::Rgb8, PixelFormat::Rgba8] {
-            let width = 17;
-            let height = CANVAS_TILE_SPAN * 3 + 29;
-            let channels = format.channels() as usize;
-            let source = Frame::new(
-                width,
-                height,
-                format,
-                (0..width as usize * height as usize * channels)
-                    .map(|index| (index.wrapping_mul(37) ^ (index >> 7)) as u8)
-                    .collect(),
-            )
-            .unwrap();
-            let mut canvas = TiledCanvas::new_from_frame(&source, StitchAxis::Vertical).unwrap();
-            canvas.truncate_start(37).unwrap();
-            let row_bytes = width as usize * channels;
-            let mut output = vec![0xcd; row_bytes * 17 + 11];
-            canvas.copy_rows(245, 17, &mut output).unwrap();
-            assert_eq!(
-                &output[..row_bytes * 17],
-                source.crop(0, 37 + 245, width, 17).unwrap().pixels()
-            );
-            assert_eq!(&output[row_bytes * 17..], &[0xcd; 11]);
-            assert!(canvas.copy_rows(0, 0, &mut []).is_err());
-            assert!(canvas.copy_rows(u32::MAX, 1, &mut []).is_err());
-            assert!(canvas.copy_rows(canvas.extent(), 1, &mut []).is_err());
-            assert!(canvas.copy_rows(0, 1, &mut vec![0; row_bytes - 1]).is_err());
+            for axis in [StitchAxis::Vertical, StitchAxis::Horizontal] {
+                let extent = CANVAS_TILE_SPAN * 3 + 29;
+                let (width, height) = match axis {
+                    StitchAxis::Vertical => (17, extent),
+                    StitchAxis::Horizontal => (extent, 17),
+                };
+                let length = width as usize * height as usize * format.channels() as usize;
+                let source = Frame::new(
+                    width,
+                    height,
+                    format,
+                    (0..length)
+                        .map(|index| (index.wrapping_mul(37) ^ (index >> 7)) as u8)
+                        .collect(),
+                )
+                .unwrap();
+                let mut canvas = TiledCanvas::new_from_frame(&source, axis).unwrap();
+                let trim = 37;
+                canvas.truncate_start(trim).unwrap();
+                let start = CANVAS_TILE_SPAN - trim - 5;
+                let end = start + 11;
+                let expected = match axis {
+                    StitchAxis::Vertical => source.crop(0, trim + start, width, end - start),
+                    StitchAxis::Horizontal => source.crop(trim + start, 0, end - start, height),
+                }
+                .unwrap();
+                let mut output = vec![0xcd; expected.pixels().len()];
+                canvas.copy_axis(start, end, &mut output).unwrap();
+                assert_eq!(output, expected.pixels());
+                assert!(canvas.copy_axis(0, 0, &mut []).is_err());
+                assert!(canvas.copy_axis(u32::MAX, 1, &mut []).is_err());
+                assert!(canvas.copy_axis(0, canvas.extent() + 1, &mut []).is_err());
+                assert!(canvas.copy_axis(start, end, &mut output[1..]).is_err());
+                output.push(0);
+                assert!(canvas.copy_axis(start, end, &mut output).is_err());
+            }
         }
     }
 
@@ -1476,18 +1436,18 @@ mod tests {
 
     #[test]
     fn vertical_snapshot_copies_strided_rows_across_tiles() {
-        let values: Vec<u8> = (0..=CANVAS_TILE_ROWS)
+        let values: Vec<u8> = (0..=CANVAS_TILE_SPAN)
             .map(|row| (row % 251) as u8)
             .collect();
         let canvas = TiledCanvas::new(rows(&values)).unwrap();
-        let snapshot = canvas.snapshot_axis(1, CANVAS_TILE_ROWS + 1).unwrap();
+        let snapshot = canvas.snapshot_axis(1, CANVAS_TILE_SPAN + 1).unwrap();
         let stride = 8_usize;
         let mut output = vec![0xee; stride * 3];
         snapshot
-            .copy_rows_strided(CANVAS_TILE_ROWS - 3, 3, stride, &mut output)
+            .copy_rows_strided(CANVAS_TILE_SPAN - 3, 3, stride, &mut output)
             .unwrap();
         for row in 0..3_usize {
-            let expected = values[CANVAS_TILE_ROWS as usize - 2 + row];
+            let expected = values[CANVAS_TILE_SPAN as usize - 2 + row];
             assert_eq!(
                 &output[row * stride..row * stride + 4],
                 &[expected, 0, 0, 255]
@@ -1498,17 +1458,17 @@ mod tests {
 
     #[test]
     fn vertical_snapshot_copies_packed_rows_across_tiles() {
-        let values: Vec<u8> = (0..=CANVAS_TILE_ROWS)
+        let values: Vec<u8> = (0..=CANVAS_TILE_SPAN)
             .map(|row| (row % 251) as u8)
             .collect();
         let canvas = TiledCanvas::new(rows(&values)).unwrap();
-        let snapshot = canvas.snapshot_axis(1, CANVAS_TILE_ROWS + 1).unwrap();
+        let snapshot = canvas.snapshot_axis(1, CANVAS_TILE_SPAN + 1).unwrap();
         let mut output = vec![0; snapshot.width() as usize * 4 * 3];
         snapshot
-            .copy_rows(CANVAS_TILE_ROWS - 3, 3, &mut output)
+            .copy_rows(CANVAS_TILE_SPAN - 3, 3, &mut output)
             .unwrap();
         for row in 0..3_usize {
-            let expected = values[CANVAS_TILE_ROWS as usize - 2 + row];
+            let expected = values[CANVAS_TILE_SPAN as usize - 2 + row];
             assert_eq!(&output[row * 4..row * 4 + 4], &[expected, 0, 0, 255]);
         }
     }

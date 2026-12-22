@@ -20,22 +20,24 @@ class ImageStitchingSettingsStore final {
 
     [[nodiscard]] ImageStitchingSettings read() const {
         ImageStitchingSettings result;
-        const QString direction =
+        const QString layoutType =
             m_configuration.value(QStringLiteral("collage/direction")).toString();
-        if (direction == QStringLiteral("custom"))
-            result.direction = ImageStitchingDirection::Custom;
-        else if (direction == QStringLiteral("horizontal"))
-            result.direction = ImageStitchingDirection::Horizontal;
+        result.layoutType = imageStitchingLayoutTypeFromKey(layoutType);
         result.sizing = m_configuration.value(QStringLiteral("collage/sizing_mode")).toString() ==
                                 QStringLiteral("original")
                             ? ImageStitchingSizing::Original
                             : ImageStitchingSizing::Uniform;
         result.border = m_configuration.value(QStringLiteral("collage/border_px")).toInt();
         result.spacing = m_configuration.value(QStringLiteral("collage/spacing_px")).toInt();
-        result.rows = m_configuration.value(QStringLiteral("collage/rows")).toInt();
-        result.columns = m_configuration.value(QStringLiteral("collage/columns")).toInt();
-        result.customGridInitialized =
-            m_configuration.value(QStringLiteral("collage/custom_grid_initialized")).toBool();
+        if (m_configuration.value(QStringLiteral("collage/custom_style")).toString() ==
+            QStringLiteral("masonry"))
+            result.custom.style = ImageStitchingLayoutStyle::Masonry;
+        if (m_configuration.value(QStringLiteral("collage/custom_direction")).toString() ==
+            QStringLiteral("horizontal"))
+            result.custom.direction = ImageStitchingLayoutDirection::Horizontal;
+        const int count = m_configuration.value(QStringLiteral("collage/custom_count")).toInt();
+        if (count > 0)
+            result.custom.count = count;
         result.background = storage::colorFromRgbaString(
             m_configuration.value(QStringLiteral("collage/background_color")).toString());
         if (!result.background.isValid())
@@ -52,17 +54,7 @@ class ImageStitchingSettingsStore final {
         for (const QString& field : fields) {
             QJsonValue value;
             if (field == QStringLiteral("direction")) {
-                switch (settings.direction) {
-                case ImageStitchingDirection::Vertical:
-                    value = QStringLiteral("vertical");
-                    break;
-                case ImageStitchingDirection::Horizontal:
-                    value = QStringLiteral("horizontal");
-                    break;
-                case ImageStitchingDirection::Custom:
-                    value = QStringLiteral("custom");
-                    break;
-                }
+                value = imageStitchingLayoutTypeKey(settings.layoutType);
             } else if (field == QStringLiteral("sizing_mode"))
                 value = settings.sizing == ImageStitchingSizing::Uniform
                             ? QStringLiteral("uniform")
@@ -71,12 +63,16 @@ class ImageStitchingSettingsStore final {
                 value = settings.border;
             else if (field == QStringLiteral("spacing_px"))
                 value = settings.spacing;
-            else if (field == QStringLiteral("rows"))
-                value = settings.rows;
-            else if (field == QStringLiteral("columns"))
-                value = settings.columns;
-            else if (field == QStringLiteral("custom_grid_initialized"))
-                value = settings.customGridInitialized;
+            else if (field == QStringLiteral("custom_style"))
+                value = settings.custom.style == ImageStitchingLayoutStyle::Masonry
+                            ? QStringLiteral("masonry")
+                            : QStringLiteral("grid");
+            else if (field == QStringLiteral("custom_direction"))
+                value = settings.custom.direction == ImageStitchingLayoutDirection::Horizontal
+                            ? QStringLiteral("horizontal")
+                            : QStringLiteral("vertical");
+            else if (field == QStringLiteral("custom_count"))
+                value = settings.custom.count.value_or(0);
             else if (field == QStringLiteral("background_color"))
                 value = storage::colorToRgbaString(settings.background);
             else
@@ -135,6 +131,7 @@ class ImageStitchingSettingsStore final {
             value(QStringLiteral("export_mode")).toString() == QStringLiteral("per_page")
                 ? ImageStitchingPdfExportMode::PerPage
                 : ImageStitchingPdfExportMode::Combined;
+        result.imageQuality = value(QStringLiteral("image_quality")).toInt(result.imageQuality);
         // Individual values can be valid while a hand-edited configuration or edits from
         // independent windows produce an unusable combination. Start with a usable form.
         return validateImageStitchingPdfSettings(result).isEmpty() ? result
@@ -244,7 +241,9 @@ class ImageStitchingSettingsStore final {
                 value = settings.exportMode == ImageStitchingPdfExportMode::Combined
                             ? QStringLiteral("combined")
                             : QStringLiteral("per_page");
-            } else if (field == QStringLiteral("custom_width_mm"))
+            } else if (field == QStringLiteral("image_quality"))
+                value = settings.imageQuality;
+            else if (field == QStringLiteral("custom_width_mm"))
                 value = settings.customWidthMm;
             else if (field == QStringLiteral("custom_height_mm"))
                 value = settings.customHeightMm;

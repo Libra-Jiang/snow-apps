@@ -2,10 +2,12 @@
 #define SNOW_SHOT_PRESENTATION_SETTINGS_SETTINGSCATALOG_H
 
 #include "icon_core.h"
+#include "snow_shot/mouseoperations.h"
 #include "snow_shot/presentation/globalshortcuttypes.h"
 #include "snow_shot/presentation/globalmousetypes.h"
 #include "snow_shot/presentation/translatabletext.h"
 
+#include "snow_shot/storage/exporttasks.h"
 #include <QMetaType>
 #include <QHash>
 #include <QString>
@@ -70,12 +72,12 @@ enum class SettingsSelectBinding {
     PinTextFont,
     ApplicationPriority,
     ApplicationQoS,
+    PowerQoS,
     MemoryOptimizationPolicy,
     ContextMenuMode,
     Proxy,
     UpdateMode,
     OcrModelType,
-    OcrDetectorResizePolicy,
     OcrTextDetectionProcessing,
     ScreenshotApiMode,
     ScreenRecordingApiMode,
@@ -93,16 +95,21 @@ enum class SettingsSelectBinding {
     PinMouseWheelZoomMode,
     PinTextSelectionOnRecognitionResults,
     PinDuplicateContentAction,
+    PinImageScalingEffect,
+    FloatingToolbarDropBehavior,
     PinDoubleClickAction,
     PinMiddleClickAction,
     ScreenRecordingClarity,
+    ScreenRecordingAudioQuality,
     ScreenRecordingFrameRate,
     AnimatedImageClarity,
     AnimatedImageFrameRate,
     ScreenRecordingEncoder,
     ScreenRecordingEncodingPreset,
+    ScreenRecordingExportEncodingPreset,
     ScreenshotImageFormat,
     ScreenshotCompressionLevel,
+    HistoryRetentionMode,
     HistoryCompressionLevel,
     PinnedHistoryCompressionLevel,
     ScreenshotPdfPageSize,
@@ -115,11 +122,13 @@ enum class SettingsSelectBinding {
     TranslationSecondaryTargetLanguage,
     TranslationService,
     ScreenshotSelectionResizeMode,
+    ScreenshotHiDpiImageScaling,
     SkinDisplayMode,
     SkinPosition,
     ToolbarSkinPosition,
     TrayMenuSkinPosition,
     FullscreenWindowFilter,
+    RadialMenuButtonSize,
 };
 
 struct SettingsSelectDefinition {
@@ -129,7 +138,6 @@ struct SettingsSelectDefinition {
 };
 
 enum class SettingsSwitchBinding {
-    HistoryEnabled,
     PinnedHistoryEnabled,
     HistoryKeepPermanently,
     PinnedHistoryKeepPermanently,
@@ -138,25 +146,26 @@ enum class SettingsSwitchBinding {
     OcrHardwareAcceleration,
     ScreenshotAreaTypeHint,
     ShowGuidesByDefault,
+    AdaptiveGuideColors,
     ShowEditSelectionToolbar,
     TrayEnabled,
     TrayUseSystemIconColor,
     FloatingToolbarEnabled,
     ScreenshotQuickSelectionModification,
-    ScreenshotShowCursor,
     ScreenshotCaptureUiInScrollingScreenshot,
-    ScreenshotShutterSoundNotification,
-    ScreenshotSoundNotification,
+    ScreenshotPlayShutterSoundOnExport,
+    SilentExecutionMinimalMode,
     ScreenshotConfirmBeforeExitingViaShortcut,
     ScreenshotAutoRecognizeQrCode,
     ScreenshotRestoreOriginalScreenColors,
     ScreenshotCopyImageFileToClipboard,
-    ScreenshotCopyAfterPinningToScreen,
+    ScreenshotKeepAnnotationsEditableAfterPinningToScreen,
     ScreenshotShowSaveResult,
     SaveRecognitionResultAsImage,
     ShowOriginalImagePreview,
     ShowTextHighlighting,
     PinAutomaticTextRecognition,
+    PinRectangularTextSelectionWhenDisplayed,
     PinQuickAnnotationForSelectedText,
     PinAutoResizeWindow,
     PinShowWindowButtons,
@@ -180,18 +189,19 @@ enum class SettingsSwitchBinding {
     ScreenRecordingNotifyAfterExportCompletes,
     ScreenRecordingDeleteFilesOnRecordingClose,
     DisableShortcutsOnFocusedFullscreen,
+    ContextMenuMerge,
     McpEnabled,
     AutoStartAtBoot,
     LaunchAsAdministrator,
-    AnnotationModeWhenOpeningForEditing,
     DrawingAutomaticallySelectNewlyCreatedElements,
     DrawingDeleteTextAfterCursor,
     DrawingRememberLastUsedTool,
+    DrawingSyncToolColors,
     DrawingAlwaysShowFirstToolbarGroupButton,
 };
 
 struct SettingsSwitchDefinition {
-    SettingsSwitchBinding binding = SettingsSwitchBinding::HistoryEnabled;
+    SettingsSwitchBinding binding = SettingsSwitchBinding::HistoryKeepPermanently;
 };
 
 enum class SettingsIntegerBinding {
@@ -211,14 +221,37 @@ enum class SettingsMultiSelectBinding {
     DrawingAutomaticSelectionExcludedTools,
     DrawingQuickSelectionDisabledTools,
     TrayMenuOptions,
-    ScreenshotAutoSaveAfterExecution,
+    ContextMenuOptions,
+    FullscreenDisableScope,
+    ScreenshotShowCursor,
+    ScreenshotShutterSoundNotification,
+    SilentExecutionScenarios,
+    SilentExecutionExcludedActions,
+    PinIgnoredExportImageProcessing,
+    FirstExportTask,
+    LastExportTask = static_cast<int>(FirstExportTask) +
+        static_cast<int>(storage::exportTaskRows.size()) - 1,
 };
+
+constexpr SettingsMultiSelectBinding exportTaskBinding(storage::ExportTrigger trigger) {
+    return static_cast<SettingsMultiSelectBinding>(
+        int(SettingsMultiSelectBinding::FirstExportTask) + int(trigger));
+}
+
+constexpr std::optional<storage::ExportTrigger>
+exportTriggerForBinding(SettingsMultiSelectBinding binding) {
+    const int index = int(binding) - int(SettingsMultiSelectBinding::FirstExportTask);
+    if (index < 0 || index >= int(storage::exportTaskRows.size()))
+        return std::nullopt;
+    return static_cast<storage::ExportTrigger>(index);
+}
 
 struct SettingsMultiSelectDefinition {
     SettingsMultiSelectBinding binding =
         SettingsMultiSelectBinding::DrawingQuickSelectionDisabledTools;
     QVector<SettingsOptionDefinition> options;
     TranslatableText placeholder = {};
+    bool fitPopupToContents = false;
 };
 
 struct SettingsIntegerDefinition {
@@ -237,6 +270,7 @@ enum class SettingsSliderBinding {
     SkinMaskOpacity,
     PinMouseWheelOpacityStep,
     PinMouseWheelZoomStep,
+    PinBorderWidth,
 };
 
 struct SettingsSliderDefinition {
@@ -252,6 +286,7 @@ enum class SettingsColorBinding {
     SelectionMaskColor,
     CursorGuideLineColor,
     SelectionCenterGuideLineColor,
+    SelectionGridGuideLineColor,
     MonitorCenterGuideLineColor,
     ColorPickerCenterGuideLineColor,
     PinBorderColor,
@@ -270,6 +305,7 @@ struct SettingsColorDefinition {
 enum class SettingsColorPaletteBinding {
     StrokeColors,
     FillColors,
+    HighlightColors,
 };
 
 struct SettingsColorPaletteDefinition {
@@ -350,6 +386,14 @@ struct SettingsShortcutActionDefinition {
     bool showInTrayMenu = true;
 };
 
+struct ShortcutToolPresentation {
+    TranslatableText label;
+    std::function<adqt::icons::IconRef()> iconFactory;
+    SettingsShortcutAdjustment adjustment = SettingsShortcutAdjustment::None;
+
+    [[nodiscard]] QString title(int screenshotDelaySeconds) const;
+};
+
 enum class SettingsLocalShortcutScope {
     Screenshot,
     Drawing,
@@ -366,13 +410,12 @@ struct SettingsLocalShortcutDefinition {
 };
 
 enum class SettingsActionBinding {
-    OpenLoginItemSettings,
     RestartAsAdministrator,
     ClearCaptureHistory,
     ClearPinnedHistory,
     ClearThumbnailCache,
     ClearRecordingTemp,
-    CopyTodayLog,
+    ExportLogs,
     ExportConfiguration,
     ImportConfiguration,
 };
@@ -425,12 +468,19 @@ enum class SettingsCustomRenderer {
     ScreenshotToolbarEditor,
     RecordingToolbarEditor,
     PinnedToolbarEditor,
+    ImageEditingToolbarEditor,
     FloatingToolbarEditor,
+    RadialMenuEditor,
     TrayMenuOptions,
+    CloudSettingsSync,
 };
 
 struct SettingsGlobalMouseActionDefinition {
     SettingsGlobalMouseAction action = SettingsGlobalMouseAction::ScreenshotCopy;
+};
+
+struct SettingsMouseOperationDefinition {
+    mouse::Action action;
 };
 
 struct SettingsCustomDefinition {
@@ -470,14 +520,13 @@ struct TrayCommandManifest {
                                               int screenshotDelaySeconds = 3) const;
 };
 
-using SettingsItemPayload =
-    std::variant<SettingsSelectDefinition, SettingsSwitchDefinition, SettingsIntegerDefinition,
-                 SettingsMultiSelectDefinition, SettingsSliderDefinition, SettingsColorDefinition,
-                 SettingsColorPaletteDefinition, SettingsRadioDefinition,
-                 SettingsFilePathDefinition, SettingsDirectoryPathDefinition,
-                 SettingsTextDefinition, SettingsShortcutActionDefinition,
-                 SettingsLocalShortcutDefinition, SettingsActionDefinition,
-                 SettingsCustomDefinition, SettingsGlobalMouseActionDefinition>;
+using SettingsItemPayload = std::variant<
+    SettingsSelectDefinition, SettingsSwitchDefinition, SettingsIntegerDefinition,
+    SettingsMultiSelectDefinition, SettingsSliderDefinition, SettingsColorDefinition,
+    SettingsColorPaletteDefinition, SettingsRadioDefinition, SettingsFilePathDefinition,
+    SettingsDirectoryPathDefinition, SettingsTextDefinition, SettingsShortcutActionDefinition,
+    SettingsLocalShortcutDefinition, SettingsActionDefinition, SettingsCustomDefinition,
+    SettingsGlobalMouseActionDefinition, SettingsMouseOperationDefinition>;
 
 struct SettingsItemDefinition {
     // Item IDs are globally stable within a registry. They are used as the
@@ -496,6 +545,8 @@ enum class SettingsSectionReset {
     None,
     ScreenshotShortcuts,
     GlobalMouse,
+    ScreenshotMouse,
+    PinnedMouse,
     OtherShortcuts,
     GlobalPinToScreenShortcuts,
     GeneralSettings,
@@ -504,6 +555,7 @@ enum class SettingsSectionReset {
     PinnedHistoryPolicy,
     ScreenshotSettings,
     ScreenshotOutput,
+    ExportTasks,
     ScreenshotInterfaceSettings,
     TextRecognitionInterfaceSettings,
     TextRecognitionBehavior,
@@ -518,11 +570,14 @@ enum class SettingsSectionReset {
     PinToScreen,
     PinToScreenBehavior,
     PinTextStyle,
+    PinImageRendering,
     Tray,
     FloatingToolbar,
+    RadialMenu,
     ScreenRecording,
     ScreenRecordingOutput,
     GlobalShortcuts,
+    SilentExecution,
     SystemGeneral,
     ScreenshotCapture,
     ScreenRecordingCapture,
@@ -540,6 +595,7 @@ enum class SettingsSectionReset {
     ScreenRecordingEncoding,
     Language,
     PinToScreenToolbar,
+    ImageEditingActionToolbar,
     ScreenshotActionToolbar,
     ScreenRecordingActionToolbar,
     ScreenRecordingInteraction,
@@ -563,6 +619,7 @@ struct SettingsSectionDefinition {
 };
 
 enum class SettingsPageKind {
+    Account,
     GeneratedSettings,
     ScreenshotHistory,
     PinnedWindowManagement,
@@ -648,6 +705,7 @@ class SettingsCatalog final {
 [[nodiscard]] SettingsCatalog buildBuiltInSettingsCatalog();
 [[nodiscard]] TrayCommandManifest buildBuiltInTrayCommandManifest();
 [[nodiscard]] const TrayCommandManifest& builtInTrayCommandManifest();
+[[nodiscard]] const ShortcutToolPresentation* builtInShortcutTool(GlobalShortcutAction action);
 [[nodiscard]] QString generatedObjectName(const QString& prefix, const QString& stableId);
 
 } // namespace snow_shot::presentation::settings

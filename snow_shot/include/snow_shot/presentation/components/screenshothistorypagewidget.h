@@ -1,6 +1,7 @@
 #ifndef SNOW_SHOT_PRESENTATION_COMPONENTS_SCREENSHOTHISTORYPAGEWIDGET_H
 #define SNOW_SHOT_PRESENTATION_COMPONENTS_SCREENSHOTHISTORYPAGEWIDGET_H
 
+#include "snow_shot/presentation/historybatchexportrequest.h"
 #include "snow_shot/presentation/styles/themecolorscheme.h"
 #include "snow_shot/storage/capturehistorytypes.h"
 #include "snow_shot/presentation/screenshotclipboardservice.h"
@@ -38,8 +39,20 @@ class QResizeEvent;
 class QShowEvent;
 class QHideEvent;
 class QVBoxLayout;
+namespace snow_shot::presentation::components {
+class HistoryEntryGrid;
+class HistoryEntryViewport;
+namespace history_page {
+enum class EntryActionId;
+class PreviewModel;
+} // namespace history_page
+} // namespace snow_shot::presentation::components
+namespace snow_shot::storage {
+enum class HistoryViewMode;
+}
 namespace adqt::widgets {
 class AdButton;
+class AdContextMenu;
 class AdImageViewer;
 class AdImageListModel;
 class AdDateRangePicker;
@@ -47,6 +60,8 @@ class AdPagination;
 class AdPopconfirm;
 class AdScrollArea;
 class AdImageLoader;
+class AdModal;
+class AdSegmented;
 class AdSelect;
 } // namespace adqt::widgets
 
@@ -58,7 +73,6 @@ class ScreenshotHistoryPageDataSource : public QObject {
     ~ScreenshotHistoryPageDataSource() override = default;
 
     // Cancels page-facing work submitted by the current request generation.
-    // Cache-maintenance work is intentionally independent and is not canceled.
     virtual void cancelPending() {}
 
     [[nodiscard]] virtual QVector<snow_shot::storage::CaptureHistoryRecord> records() const = 0;
@@ -97,16 +111,21 @@ class ScreenshotHistoryPageWidget final : public QWidget {
 
     void refresh();
     void setActive(bool active);
+    void setBatchExportBusy(bool busy);
     [[nodiscard]] bool isActive() const;
     void applyTheme(const snow_shot::presentation::styles::ThemeColorScheme& scheme);
     void retranslateUi();
 
   signals:
+    void imageDragRequested(QObject* gesture,
+                            const snow_shot::presentation::HistoryExportEntries& entries);
     void editRequested(const QString& recordId);
     void pinRequested(const QString& recordId);
     void stitchImagesRequested(const QVector<snow_shot::storage::CaptureHistoryRecord>& records);
+    void batchExportRequested(const snow_shot::presentation::HistoryBatchExportRequest& request);
     void splitRequested(const snow_shot::storage::CaptureHistoryRecord& record);
     void imageEditingRequested(const snow_shot::storage::CaptureHistoryRecord& record);
+    void imageCompressionRequested(const snow_shot::storage::CaptureHistoryRecord& record);
 
   protected:
     void changeEvent(QEvent* event) override;
@@ -117,17 +136,30 @@ class ScreenshotHistoryPageWidget final : public QWidget {
   private:
     void updateSkinBackgrounds();
     void rebuildFilteredRecords(bool resetPage);
-    void rebuildEntries();
-    void rebuildPreview();
+    void rebuildPage();
+    void rebuildEntries(bool updateRetained = true);
+    void rebuildPreview(bool recordsOrModeChanged = false);
+    void requestImageDrag(QObject* gesture, const QString& recordId);
+    [[nodiscard]] const snow_shot::storage::CaptureHistoryRecord*
+    filteredRecord(const QString& id) const;
+    void setViewMode(snow_shot::storage::HistoryViewMode mode);
+    adqt::widgets::AdContextMenu* createGridMenu(QWidget* tile, const QString& id);
+    void runEntryAction(snow_shot::presentation::components::history_page::EntryActionId action,
+                        const QString& id, QWidget* anchor = nullptr);
+    void requestGridEntryDeletion(const QString& id);
+    void updateEntryDeletePrompt();
     void updateHeader();
     void updateSelectionBar();
     void updateBatchActions();
+    [[nodiscard]] QVector<snow_shot::storage::CaptureHistoryRecord> selectedRecords() const;
+    void updateEntrySelection();
     void clearSelection();
     void selectCurrentPage();
     void requestDeleteSelected();
     void handleEntrySelectionChanged(const QString& entryId, bool selected);
     void requestDeleteAll();
     void removeEntry(const QString& entryId);
+    void requestEntryDeletion(QWidget* anchor);
     void handleHistoryChanged();
     void handleDisplayAssetsReady(quint64 generation,
                                   const QVector<ScreenshotHistoryAssetResolution>& resolutions);
@@ -142,6 +174,7 @@ class ScreenshotHistoryPageWidget final : public QWidget {
     QLabel* m_countLabel = nullptr;
     adqt::widgets::AdSelect* m_sourceFilter = nullptr;
     adqt::widgets::AdDateRangePicker* m_dateRangeFilter = nullptr;
+    adqt::widgets::AdSegmented* m_viewSwitch = nullptr;
     adqt::widgets::AdButton* m_deleteAllButton = nullptr;
     adqt::widgets::AdButton* m_refreshButton = nullptr;
     adqt::widgets::AdPopconfirm* m_deleteAllConfirmation = nullptr;
@@ -155,33 +188,48 @@ class ScreenshotHistoryPageWidget final : public QWidget {
     adqt::widgets::AdButton* m_batchActionsButton = nullptr;
     QPointer<QAction> m_batchStitchAction;
     QPointer<QAction> m_batchPinAction;
+    QPointer<QAction> m_batchCopyFilesAction;
+    QPointer<QAction> m_batchSaveAction;
     adqt::widgets::AdButton* m_deselectAllButton = nullptr;
     adqt::widgets::AdPopconfirm* m_deleteSelectedConfirmation = nullptr;
+    adqt::widgets::AdPopconfirm* m_entryDeleteConfirmation = nullptr;
+    QPointer<adqt::widgets::AdModal> m_gridDeleteConfirmation;
     adqt::widgets::AdScrollArea* m_scrollArea = nullptr;
     QWidget* m_entriesHost = nullptr;
     QVBoxLayout* m_entriesLayout = nullptr;
+    snow_shot::presentation::components::HistoryEntryViewport* m_entryViewport = nullptr;
+    snow_shot::presentation::components::HistoryEntryGrid* m_entryGrid = nullptr;
     QLabel* m_emptyIcon = nullptr;
     QLabel* m_emptyTitle = nullptr;
     QLabel* m_emptyDescription = nullptr;
     adqt::widgets::AdPagination* m_pagination = nullptr;
     QVector<snow_shot::storage::CaptureHistoryRecord> m_records;
     QVector<snow_shot::storage::CaptureHistoryRecord> m_filteredRecords;
+    struct RecordPosition {
+        int recordIndex;
+        int previewRow;
+    };
+    QHash<QString, RecordPosition> m_recordPositions;
     QPointer<ScreenshotHistoryPageDataSource> m_dataSource;
-    QHash<QString, QWidget*> m_entryWidgetsById;
-    QVector<QString> m_entryLayoutIds;
+    snow_shot::storage::HistoryViewMode m_viewMode;
+    QVector<QString> m_pageRecordIds;
     QSet<QString> m_selectedRecordIds;
     QHash<QString, std::optional<snow_shot::storage::CaptureHistoryAssetSet>> m_resolvedAssets;
     snow_shot::presentation::styles::ThemeColorScheme m_colorScheme;
     qreal m_backgroundOpacity = 1.0;
     bool m_active = false;
+    bool m_batchExportBusy = false;
     bool m_dirty = true;
     bool m_refreshQueued = false;
     adqt::widgets::AdImageViewer* m_previewViewer = nullptr;
-    adqt::widgets::AdImageListModel* m_previewModel = nullptr;
-    QHash<QString, int> m_previewRows;
+    snow_shot::presentation::components::history_page::PreviewModel* m_previewModel = nullptr;
+    QString m_previewResultText;
+    QString m_previewDisplayText;
+    QString m_previewCoverText;
     bool m_updatingPagination = false;
     quint64 m_assetGeneration = 0;
     quint64 m_resultGeneration = 0;
+    QSet<QString> m_pendingAssetIds;
     QSet<QString> m_pendingResultRecordIds;
     int m_emptyStateMinimumHeight = 0;
 };
@@ -189,12 +237,6 @@ class ScreenshotHistoryPageWidget final : public QWidget {
 // Diagnostics for the dedicated history executor. These counters include both
 // running and queued work and are intentionally read-only to callers.
 [[nodiscard]] int screenshotHistoryPendingJobCount();
-[[nodiscard]] int screenshotHistoryPendingPersistenceJobCount();
-[[nodiscard]] int screenshotHistoryQueuedPersistenceJobCount();
-[[nodiscard]] quint64 screenshotHistorySubmittedPersistenceJobCount();
-[[nodiscard]] quint64 screenshotHistoryCompletedPersistenceJobCount();
-[[nodiscard]] quint64 screenshotHistorySkippedPersistenceJobCount();
-[[nodiscard]] qint64 screenshotHistoryRetainedPersistenceBytes();
 [[nodiscard]] adqt::widgets::AdImageLoader*
 createScreenshotHistoryImageLoader(const snow_shot::storage::CaptureHistoryRecord& record,
                                    ScreenshotHistoryPageDataSource* dataSource, QObject* parent);

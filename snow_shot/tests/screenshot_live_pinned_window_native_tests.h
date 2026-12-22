@@ -265,11 +265,12 @@ std::shared_ptr<Source> initializeSource(const snow_shot::presentation::LiveWind
         QString error;
     };
     const auto initialization = std::make_shared<Initialization>();
-    source->initialize([initialization](bool initialized, const QString& message) {
-        initialization->success = initialized;
-        initialization->error = message;
-        initialization->finished = true;
-    });
+    source->initialize(
+        [initialization](bool initialized, const snow_shot::CaptureFailure& message) {
+            initialization->success = initialized;
+            initialization->error = message.detail;
+            initialization->finished = true;
+        });
     live_pinned_tests::wait([&] { return initialization->finished; },
                             "native pinned source initializes");
     if (!initialization->success)
@@ -312,19 +313,23 @@ void resizeHitRegions(ScreenshotPinnedWindow& window) {
                              inner.topRight(),    QPoint(inner.right(), inner.center().y()),
                              inner.bottomRight(), QPoint(inner.center().x(), inner.bottom()),
                              inner.bottomLeft(),  QPoint(inner.left(), inner.center().y())};
-    const LRESULT hits[] = {HTTOPLEFT,     HTTOP,    HTTOPRIGHT,   HTRIGHT,
-                            HTBOTTOMRIGHT, HTBOTTOM, HTBOTTOMLEFT, HTLEFT};
+    const Qt::CursorShape cursors[] = {
+        Qt::SizeFDiagCursor, Qt::SizeVerCursor, Qt::SizeBDiagCursor, Qt::SizeHorCursor,
+        Qt::SizeFDiagCursor, Qt::SizeVerCursor, Qt::SizeBDiagCursor, Qt::SizeHorCursor};
     setPinnedWindowHovered(window, false);
     for (int index = 0; index < 8; ++index) {
         const QPoint point = points[index];
         const LPARAM position = MAKELPARAM(point.x(), point.y());
-        require(SendMessageW(shellHwnd, WM_NCHITTEST, 0, position) == hits[index] &&
-                    SendMessageW(host, WM_NCHITTEST, 0, position) == hits[index],
+        require(hasNativeClientCursor(window, point, cursors[index]) &&
+                    SendMessageW(host, WM_NCHITTEST, 0, position) == HTCLIENT,
                 "native live content exposes every resize handle beyond the painted border");
-        SendMessageW(host, WM_NCLBUTTONDOWN, hits[index], position);
+        sendClientMouse(window, QEvent::MouseButtonPress, Qt::LeftButton, Qt::LeftButton, point);
+        sendClientMouse(window, QEvent::MouseMove, Qt::NoButton, Qt::LeftButton,
+                        point + QPoint(QApplication::startDragDistance() * 2, 0));
         require(ScreenshotPinnedWindowTestAccess::interactionActive(window),
                 "pressing a native content resize band starts the shell's interaction");
-        ScreenshotPinnedWindowTestAccess::endControlled(window, true);
+        SendMessageW(shellHwnd, WM_CANCELMODE, 0, 0);
+        sendClientMouse(window, QEvent::MouseButtonRelease, Qt::LeftButton, Qt::NoButton, point);
         require(window.currentNativeGeometry() == original && nativeGeometry(host) == content,
                 "cancelling a native content resize preserves both surfaces' geometry");
         setPinnedWindowHovered(window, false);
@@ -381,14 +386,14 @@ void resizeWithNativePointer(ScreenshotPinnedWindow& window) {
         button.mi.dwFlags = MOUSEEVENTF_LEFTDOWN;
         require(SendInput(1, &button, sizeof(button)) == 1,
                 "press the native live resize band through Windows input");
-        const bool started = waitForPointer([&] {
-            return ScreenshotPinnedWindowTestAccess::interactionActive(window) &&
-                   GetCapture() == shellHwnd && GetActiveWindow() == shellHwnd;
-        });
+        const bool started = waitForPointer(
+            [&] { return ScreenshotPinnedWindowTestAccess::resizePressPending(window); });
         const QPoint end = start + QPoint(direction.x() * 32, direction.y() * 24);
         const bool moved = SetCursorPos(end.x(), end.y()) != FALSE;
         const bool resized = waitForPointer([&] {
-            return window.currentNativeGeometry().size() != before.size() &&
+            return ScreenshotPinnedWindowTestAccess::interactionActive(window) &&
+                   GetActiveWindow() == shellHwnd &&
+                   window.currentNativeGeometry().size() != before.size() &&
                    ScreenshotPinnedWindowTestAccess::nativeController(window)
                            .targetGeometry()
                            .size() != before.size() &&
@@ -493,13 +498,15 @@ void run() {
             "native live pin shell integration requires the Windows platform");
     const live_pinned_tests::ClipboardRestorer restoreClipboard;
     const snow_shot::storage::ScreenshotSettings settings;
-    const auto previousAutoSave = settings.autoSaveAfterExecutionActions();
+    const auto previousAutoSave =
+        settings.exportTasks(snow_shot::storage::ExportTrigger::PinnedCopy);
     const bool previousCopyFile = settings.copyImageFileToClipboard();
     const auto restoreSettings = qScopeGuard([&] {
-        static_cast<void>(settings.setAutoSaveAfterExecutionActions(previousAutoSave));
+        static_cast<void>(settings.setExportTasks(snow_shot::storage::ExportTrigger::PinnedCopy,
+                                                  previousAutoSave));
         static_cast<void>(settings.setCopyImageFileToClipboard(previousCopyFile));
     });
-    require(settings.setAutoSaveAfterExecutionActions({}) &&
+    require(settings.setExportTasks(snow_shot::storage::ExportTrigger::PinnedCopy, {}) &&
                 settings.setCopyImageFileToClipboard(false),
             "native shell fixture copies image pixels without automatic file saving");
 
@@ -526,9 +533,7 @@ void run() {
         "native shell fixture resolves exactly one real source top-level window");
     const QRect selection(hit - QPoint(64, 40), QSize(128, 80));
     auto source = initializeSource(*target, selection);
-    const auto initialFrame = source->initialFrame();
-    require(colorMatches(initialFrame, fixture.color),
-            "native pin initialization receives actual unedited source pixels");
+    require(source->initialFrame().isNull(), "DWM pin startup needs only source geometry");
     int stopped = 0;
     QObject::connect(source.get(), &Source::stopped, [&] { ++stopped; });
     ScreenshotPinnedWindow window;
@@ -552,19 +557,28 @@ void run() {
         window.closeLiveWindow();
         return;
     }
+    QImage initialFrame;
+    bool snapshotReady = false;
+    source->requestFrame([&](const QImage& image, const snow_shot::CaptureFailure&) {
+        initialFrame = image;
+        snapshotReady = true;
+    });
+    live_pinned_tests::wait([&] { return snapshotReady; },
+                            "capture the native reference after DWM attaches");
+    require(colorMatches(initialFrame, fixture.color) && owner(shell(window)) == host,
+            "on-demand capture reads the source underneath the live pin");
     ScreenshotPinnedWindowTestAccess::shadowState(window, true, true);
     QCoreApplication::processEvents();
     DwmFlush();
-    const QImage shellPixels = capturePresentedPixels(Access::contentGeometry(window));
+    const QRect content = Access::contentGeometry(window);
+    const QImage shellPixels = capturePresentedPixels(content.adjusted(-1, 0, 0, 0));
     auto* border = window.findChild<QWidget*>(QStringLiteral("screenshotPinnedBorder"));
     require(GetWindow(initialShell, GW_HWNDNEXT) == host,
             "native content stays immediately below the Qt decoration and input layer");
     requireColorNear(shellPixels.pixelColor(0, shellPixels.height() / 2),
                      border->property("borderColor").value<QColor>(), 2,
-                     "native live content must be composited underneath the Qt border");
-    const int rim = qCeil(window.devicePixelRatioF());
-    const QRect interior = shellPixels.rect().adjusted(rim, rim, -rim, -rim);
-    requirePinnedPixels(shellPixels.copy(interior), initialFrame.copy(interior), 0,
+                     "the Qt border touches the outside edge of the native live content");
+    requirePinnedPixels(shellPixels.copy(QRect(QPoint(1, 0), content.size())), initialFrame, 0,
                         "live native content alignment");
     ScreenshotPinnedWindowTestAccess::shadowState(window, false, false);
     QCoreApplication::processEvents();

@@ -13,7 +13,6 @@
 #include <QRectF>
 #include <QSizeF>
 #include <QString>
-#include <QStringList>
 #include <QTransform>
 #include <QVector>
 
@@ -23,7 +22,11 @@
 
 namespace snow_shot::presentation {
 
-enum class ImageStitchingDirection { Vertical, Horizontal, Custom };
+enum class ImageStitchingLayoutType { Vertical, Horizontal, Free, Custom };
+[[nodiscard]] QString imageStitchingLayoutTypeKey(ImageStitchingLayoutType layoutType);
+[[nodiscard]] ImageStitchingLayoutType imageStitchingLayoutTypeFromKey(QStringView key);
+enum class ImageStitchingLayoutStyle { Grid, Masonry };
+enum class ImageStitchingLayoutDirection { Vertical, Horizontal };
 enum class ImageStitchingSizing { Original, Uniform };
 enum class ImageStitchingOutputType { StaticImage, PdfDocument };
 enum class ImageStitchingPdfPaperSize { A3, A4, A5, B5, Letter, Legal, Custom, ImageSize };
@@ -55,6 +58,7 @@ struct ImageStitchingPdfSettings final {
     qreal marginLeftMm = 10;
     qreal marginRightMm = 10;
     ImageStitchingPdfExportMode exportMode = ImageStitchingPdfExportMode::Combined;
+    int imageQuality = 100;
 
     // Treat two NaNs as the same incomplete field so UI refreshes do not emit repeatedly.
     friend bool operator==(const ImageStitchingPdfSettings&, const ImageStitchingPdfSettings&);
@@ -83,15 +87,36 @@ validateImageStitchingPdfSettings(const ImageStitchingPdfSettings& settings);
 calculateImageStitchingPdfPageLayout(QSize transformedPixels,
                                      const ImageStitchingPdfSettings& settings);
 
+struct ImageStitchingCustomLayout final {
+    ImageStitchingLayoutStyle style = ImageStitchingLayoutStyle::Grid;
+    ImageStitchingLayoutDirection direction = ImageStitchingLayoutDirection::Vertical;
+    // Unset displays 1 while waiting for the first nonempty import batch.
+    std::optional<int> count;
+
+    friend bool operator==(const ImageStitchingCustomLayout&,
+                           const ImageStitchingCustomLayout&) = default;
+};
+
 struct ImageStitchingSettings final {
-    ImageStitchingDirection direction = ImageStitchingDirection::Vertical;
+    ImageStitchingLayoutType layoutType = ImageStitchingLayoutType::Vertical;
     ImageStitchingSizing sizing = ImageStitchingSizing::Uniform;
     int border = 0;
     int spacing = 0;
     QColor background = Qt::white;
-    int rows = 1;
-    int columns = 1;
-    bool customGridInitialized = false;
+    ImageStitchingCustomLayout custom;
+
+    [[nodiscard]] bool isMasonry() const {
+        return layoutType == ImageStitchingLayoutType::Custom &&
+               custom.style == ImageStitchingLayoutStyle::Masonry;
+    }
+    [[nodiscard]] bool usesColumnWidth() const {
+        return layoutType == ImageStitchingLayoutType::Vertical ||
+               (layoutType == ImageStitchingLayoutType::Custom &&
+                custom.direction == ImageStitchingLayoutDirection::Vertical);
+    }
+    [[nodiscard]] bool usesFirstImageSize() const {
+        return isMasonry() || sizing == ImageStitchingSizing::Uniform;
+    }
 
     friend bool operator==(const ImageStitchingSettings&, const ImageStitchingSettings&) = default;
 };
@@ -118,6 +143,14 @@ struct ImageStitchingStaticPlacement final {
                            const ImageStitchingStaticPlacement&) = default;
 };
 
+struct ImageStitchingFreePlacement final {
+    QPointF centerPixels;
+    // An unset scale follows the sizing mode. A manual scale is output pixels per source pixel.
+    std::optional<qreal> pixelsPerPixel;
+    friend bool operator==(const ImageStitchingFreePlacement&,
+                           const ImageStitchingFreePlacement&) = default;
+};
+
 struct ImageStitchingItem final {
     quint64 id = 0;
     quint64 revision = 0;
@@ -130,6 +163,7 @@ struct ImageStitchingItem final {
     std::shared_ptr<ImageStitchingImageMetadata> metadata;
     ImageStitchingPdfPlacement pdfPlacement{};
     ImageStitchingStaticPlacement staticPlacement{};
+    std::optional<ImageStitchingFreePlacement> freePlacement{};
 };
 
 struct ImageStitchingPdfCell final {
@@ -162,11 +196,12 @@ calculateImageStitchingPdfComposedPage(const QVector<ImageStitchingItem>& items,
 
 struct ImageStitchingLayout final {
     QSize size;
-    // Automatic bounds continue to determine output size and layout independently of placement.
     QVector<QRect> rects;
     QString error;
     QVector<QRect> clipRects;
     QVector<QRect> imageRects;
+    // Add the origin to an output-relative raster rectangle to recover its layout coordinates.
+    QPointF origin{};
 
     [[nodiscard]] bool isValid() const {
         return size.isValid() && !size.isEmpty() && !rects.isEmpty() && error.isEmpty();
@@ -174,6 +209,8 @@ struct ImageStitchingLayout final {
 };
 
 [[nodiscard]] QSize transformedSize(const ImageStitchingItem& item);
+// Fit within the collage preview bounds, normalize to sRGB when profiled, and use a pixel DPR of 1.
+[[nodiscard]] QImage prepareImageStitchingPreview(const QImage& image, const QImage& supplied = {});
 [[nodiscard]] QImage transformedPreview(const ImageStitchingItem& item);
 // Quantize once in output pixels so the preview and row exporter use identical placement.
 [[nodiscard]] QRect resolveImageStitchingStaticImageRect(const ImageStitchingItem& item,
@@ -192,6 +229,7 @@ class ImageStitchingDocument final : public QObject {
 
     [[nodiscard]] const QVector<ImageStitchingItem>& items() const;
     [[nodiscard]] int indexOf(quint64 id) const;
+    [[nodiscard]] qint64 previewBytes() const;
     // Changes only when the ordered image collection or one of its transforms changes.
     [[nodiscard]] quint64 contentRevision() const;
     [[nodiscard]] ImageStitchingSettings settings() const;
@@ -204,6 +242,11 @@ class ImageStitchingDocument final : public QObject {
     [[nodiscard]] ImageStitchingLayout layout() const;
     [[nodiscard]] QString lastError() const;
 
+    // The import queue can append several images for one request. Delay the default
+    // Custom count until all accepted images are known, even if Custom is selected mid-batch.
+    [[nodiscard]] bool importInProgress() const;
+    void beginImportBatch();
+    void endImportBatch(bool cancelled = false);
     quint64 append(QImage image, QString label, QImage preview = {});
     bool replace(quint64 id, QImage image, QString label, QImage preview = {});
     bool remove(quint64 id);
@@ -216,6 +259,7 @@ class ImageStitchingDocument final : public QObject {
     bool flip(quint64 id, bool horizontal);
     bool resetTransform(quint64 id);
     bool setPdfPlacement(quint64 id, const ImageStitchingPdfPlacement& placement);
+    bool setFreePlacement(quint64 id, const ImageStitchingFreePlacement& placement);
     bool setStaticPlacement(quint64 id, const ImageStitchingStaticPlacement& placement);
     [[nodiscard]] quint64 selectedId() const;
     void select(quint64 id);
@@ -225,7 +269,7 @@ class ImageStitchingDocument final : public QObject {
     void selectionChanged();
     void pdfPlacementChanged(quint64 id);
     void staticPlacementChanged(quint64 id);
-    void customGridAdjusted(const QStringList& fields);
+    void customCountInitialized();
 
   private:
     struct Impl;
@@ -242,6 +286,11 @@ prepareImageStitchingRows(const QVector<ImageStitchingItem>& items,
 // Full image materialization is deliberately bounded and intended for small verification fixtures.
 [[nodiscard]] QImage materializeImageStitchingRows(const ScreenshotImageRowSource& rows,
                                                    qsizetype maximumBytes = 16 * 1024 * 1024);
+
+// Render an editable raster whose pixels retain their shared memory reservation.
+[[nodiscard]] QImage renderImageStitchingResult(const QVector<ImageStitchingItem>& items,
+                                                const ImageStitchingSettings& settings,
+                                                std::function<bool()> cancelled);
 
 // Reserve native clipboard additions before asking the existing clipboard workflow to prepare
 // its PNG and native bitmap representations. Keep this owner until publication finishes.
@@ -269,6 +318,11 @@ struct ImageStitchingResourceUsage final {
 // A single imported image is limited to 64 million pixels. Rendering reserves room for two
 // four-byte rasters; use the same admission policy before capturing or importing live pins.
 [[nodiscard]] qint64 imageStitchingImageImportBytes(QSize size, QString* error = nullptr);
+
+// Reserve the output before rendering and tie its charge to the shared QImage storage.
+[[nodiscard]] QImage retainImageStitchingRaster(QSize size, qint64 bytes,
+                                                const std::function<QImage()>& render,
+                                                QString* error = nullptr);
 
 // Admit pixels and painting scratch before capture() allocates its four-byte raster. The returned
 // immutable image owns the pixel reservation, including while queued or held by an export worker.

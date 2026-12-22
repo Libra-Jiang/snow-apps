@@ -54,8 +54,6 @@ struct Fixture final {
             require(decoded && decoded->isFormattedText(), "decode quick-annotation formatted pin");
             config.recognitionResults = {};
             config.canvasSourceRect = QRectF(QPointF(), QSizeF(decoded->image.size()));
-            config.contentCanvasRect = config.canvasSourceRect;
-            config.surfaceCanvasRect = config.canvasSourceRect;
             config.imageSource =
                 ScreenshotImageSource::fromImage(decoded->image, config.canvasSourceRect);
             config.initialWindowSize = decoded->image.size();
@@ -68,10 +66,11 @@ struct Fixture final {
         }
         if (masked) {
             const auto size = config.canvasSourceRect.size().toSize();
-            config.resultStyle.cornerRadius = 12;
-            config.resultStyle.region =
-                QRegion(QRect(QPoint(), size))
-                    .subtracted(QRect(0, 0, size.width() / 2, size.height()));
+            ScreenshotResultStyle style;
+            style.cornerRadius = 12;
+            style.region = QRegion(QRect(QPoint(), size))
+                               .subtracted(QRect(0, 0, size.width() / 2, size.height()));
+            composePinBackground(config, style);
         }
         session = Access::hiddenSelectionOffscreen(window, config);
         content = window.findChild<ScreenshotRecognitionWindow*>(
@@ -142,21 +141,24 @@ struct Fixture final {
         auto* value = toolbar();
         return value && value->isVisible();
     }
-    adqt::widgets::AdButton* button(Tool tool) {
-        const QString names[] = {QStringLiteral("highlight"), QStringLiteral("wavy_underline"),
-                                 QStringLiteral("underline"), QStringLiteral("strikethrough")};
+    adqt::widgets::AdButton* button(const QString& key) {
         require(toolbar() != nullptr, "selection materializes the quick annotation toolbar");
         for (auto* popover : toolbar()->findChildren<adqt::widgets::AdPopover*>()) {
             auto* root = popover->contentWidget();
             if (root && root->objectName() == QStringLiteral("quickTextAnnotationToolbar")) {
                 auto* value = root->findChild<adqt::widgets::AdButton*>(
-                    QStringLiteral("quickTextAnnotation_%1").arg(names[static_cast<int>(tool)]));
+                    QStringLiteral("quickTextAnnotation_%1").arg(key));
                 require(value != nullptr, "quick annotation button exists on the visible popover");
                 return value;
             }
         }
         require(false, "quick annotation main popover exists");
         return nullptr;
+    }
+    adqt::widgets::AdButton* button(Tool tool) {
+        const QString names[] = {QStringLiteral("highlight"), QStringLiteral("wavy_underline"),
+                                 QStringLiteral("underline"), QStringLiteral("strikethrough")};
+        return button(names[static_cast<int>(tool)]);
     }
     void click(Tool tool) {
         button(tool)->click();
@@ -243,6 +245,48 @@ void onDemandToolbarLifetime() {
                 "hiding the pin retires its toolbar immediately");
         QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
         require(!hidden, "a hidden pin releases its quick toolbar");
+    }
+}
+
+void copyingRetiresToolbarUntilReselection() {
+    SettingsGuard settings;
+    for (int kind : {0, 1, 2}) {
+        for (int action : {0, 1, 2}) {
+            Fixture fixture(kind);
+            fixture.drag();
+            fixture.click(Tool::Underline);
+            auto expected = fixture.content->textSelectionClipboardMimeData();
+            require(expected && !expected->text().isEmpty(), "selected text is ready to copy");
+            const auto ranges = fixture.selection().ranges;
+            const auto annotations = Access::quickTextAnnotations(fixture.window).serialize();
+            QPointer<ScreenshotQuickTextAnnotationToolbar> retired = fixture.toolbar();
+            QApplication::clipboard()->setText(QStringLiteral("clipboard sentinel"));
+            if (action == 0) {
+                fixture.keyTarget()->setFocus();
+                sendShortcut(*fixture.keyTarget(), Qt::Key_C, Qt::ControlModifier);
+            } else if (action == 1) {
+                fixture.button(QStringLiteral("copy"))->click();
+            } else {
+                Access::copyCurrentViewport(fixture.window);
+            }
+            const auto* actual = QApplication::clipboard()->mimeData();
+            require(actual && actual->text() == expected->text() &&
+                        actual->html() == expected->html(),
+                    "copy shortcut, quick button and viewport action preserve selected text MIME");
+            require(fixture.toolbar() == nullptr && retired && !retired->isVisible() &&
+                        fixture.selection().ranges == ranges &&
+                        Access::quickTextAnnotations(fixture.window).serialize() == annotations,
+                    "copying retires quick tools without clearing the selection or annotations");
+            fixture.window.move(fixture.window.pos() + QPoint(5, 5));
+            QApplication::processEvents();
+            require(!fixture.toolbarVisible(), "geometry changes do not reopen copied text tools");
+            QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+            require(!retired, "copying safely releases the toolbar after its callback returns");
+            fixture.content->clearTextSelection();
+            fixture.drag();
+            require(fixture.toolbarVisible() && fixture.has(Tool::Underline),
+                    "reselecting the same copied passage restores its annotated tools");
+        }
     }
 }
 
@@ -479,6 +523,39 @@ void geometryUpdatesPreserveStylesAndDraftEditsClearInk() {
     }
 }
 
+void croppedSelectionAnchorsToolbarToVisibleText() {
+    SettingsGuard settings;
+    for (int kind : {0, 1, 2}) {
+        Fixture fixture(kind);
+        const QRectF full = Access::visibleCrop(fixture.window);
+        const QRectF crop = full.adjusted(full.width() / 2, full.height() / 3, 0, 0);
+        require(Access::crop(fixture.window, crop), "crop through selectable text");
+        fixture.drag(17, 20, 1);
+        fixture.selectAll();
+        require(fixture.toolbarVisible(), "selecting text in the crop shows the quick toolbar");
+
+        auto* canvas = fixture.window.findChild<SnowCanvasWidget*>();
+        const QRect selected = canvas->canvasToViewTransform()
+                                   .mapRect(fixture.selection().canvasBounds)
+                                   .toAlignedRect()
+                                   .translated(canvas->pos());
+        const QRect visible = selected.intersected(fixture.content->geometry());
+        require(!visible.isEmpty() && visible != selected,
+                "the selection spans visible and cropped-out text");
+        const auto* anchor = fixture.window.findChild<QWidget*>(
+            QStringLiteral("quickTextAnnotationSelectionAnchor"));
+        require(anchor && anchor->geometry() == visible,
+                "the toolbar anchors to the visible part of the selected text");
+        const QRectF margin(full.topLeft(), fixture.selection().canvasBounds.topLeft());
+        require(Access::crop(fixture.window, margin) && !fixture.selection().empty() &&
+                    !fixture.toolbarVisible(),
+                "cropping all selected text out of view hides the toolbar");
+        require(Access::crop(fixture.window, crop) && fixture.toolbarVisible() &&
+                    anchor->geometry() == visible,
+                "bringing selected text back into view restores its toolbar anchor");
+    }
+}
+
 void transformsAndCommittedCrop() {
     SettingsGuard settings;
     for (int kind : {0, 1, 2}) {
@@ -508,8 +585,13 @@ void transformsAndCommittedCrop() {
     }
 }
 
-void nativeExportsPreserveTextAnnotations() {
+void nativeExportsFollowTextAnnotationPolicy() {
     SettingsGuard settings;
+    const snow_shot::storage::TextRecognitionSettings recognitionSettings;
+    const auto previous = recognitionSettings.saveRecognitionResultAsImage();
+    const auto restore = qScopeGuard(
+        [&] { static_cast<void>(recognitionSettings.setSaveRecognitionResultAsImage(previous)); });
+    require(recognitionSettings.setSaveRecognitionResultAsImage(true), "enable recognition output");
     for (const int kind : {0, 2}) {
         for (const int variant : {0, 1, 2}) {
             Fixture fixture(kind, kind == 2 ? 2.0 : 1.0);
@@ -535,14 +617,10 @@ void nativeExportsPreserveTextAnnotations() {
             }
             const int opacity = variant == 1 ? 60 : 100;
             Access::setGeneralOpacity(fixture.window, opacity);
+            const auto standard =
+                pinnedExportSnapshotPixels(Access::imageOutput(fixture.window), fixture.window);
             fixture.session->activate(ScreenshotRecognitionSessionController::Mode::Text);
             QApplication::processEvents();
-            auto* canvas = fixture.window.findChild<SnowCanvasWidget*>();
-            auto* view = fixture.content->findChild<QGraphicsView*>(
-                kind == 0 ? QStringLiteral("snowShotOcrTextLayer")
-                          : QStringLiteral("screenshotClipboardText"));
-            require(view && view->isVisible() && canvas,
-                    "native annotation export uses the visible canvas text page");
             snow_shot::presentation::ImageEditingSource source;
             source.image = Access::displayImage(fixture.window);
             source.canvasRect = fixture.window.persistenceSnapshot().contentCanvasRect;
@@ -564,25 +642,12 @@ void nativeExportsPreserveTextAnnotations() {
                 } else {
                     Access::renderer(fixture.window).clearOcrFilteredImage();
                 }
-                // Build the reference from pristine pixels, then add one vector pass in the
-                // visible viewport's coordinates. Apply opacity only to the final composition.
-                QImage expected = fixture.content->printViewportSnapshot(
-                    source.image, source.canvasRect, filtered, filteredRect);
-                QWidget* viewport = view->viewport();
-                const QPoint offset = viewport->mapFromGlobal(canvas->mapToGlobal(QPoint()));
-                const auto mapping =
-                    canvas->canvasToViewTransform() *
-                    QTransform::fromTranslate(offset.x(), offset.y()) *
-                    QTransform::fromScale(qreal(expected.width()) / viewport->width(),
-                                          qreal(expected.height()) / viewport->height());
-                {
-                    QPainter painter(&expected);
-                    paintScreenshotTextAnnotations(painter, marks, mapping);
-                }
-                expected = ScreenshotResultCompositor::compose(expected, {}, 1.0, opacity / 100.0);
+                const QImage expected =
+                    pinnedExportSnapshotPixels(Access::imageOutput(fixture.window), fixture.window);
+                require(kind == 0 ? expected != standard : expected == standard,
+                        "on-image OCR uses recognition pixels and other views use the composite");
 
-                // A completed Copy Viewport result must not be reused as the recognition
-                // backdrop, or semitransparent marks will be painted twice.
+                // Warming the independent viewport cache must not alter the image output.
                 auto cached = Access::printArtifact(fixture.window);
                 QImage complete;
                 require(cached && cached->requestImage(
@@ -601,8 +666,7 @@ void nativeExportsPreserveTextAnnotations() {
                                              "finish annotated recognition printing");
                 require(!printed.isNull() &&
                             printed == ScreenshotPrintService::opaqueImage(expected),
-                        "Print preserves each text mark once after OCR filtering, transforms, crop "
-                        "and opacity");
+                        "Print matches the saved image with rotation, crop and opacity");
                 ScreenshotAirDropService sharing([&](QWidget*, QString path, auto completion) {
                     shared = QImage(path);
                     completion({ScreenshotAirDropService::Status::Shared, {}});
@@ -611,10 +675,9 @@ void nativeExportsPreserveTextAnnotations() {
                 translation_tests::waitUntil(
                     [&] { return !Access::airDropPending(fixture.window); },
                     "finish annotated recognition sharing");
-                require(
-                    !shared.isNull() && shared.convertToFormat(QImage::Format_ARGB32) ==
-                                            expected.convertToFormat(QImage::Format_ARGB32),
-                    "AirDrop preserves text marks and final alpha in the same viewport as Print");
+                require(!shared.isNull() && shared.convertToFormat(QImage::Format_ARGB32) ==
+                                                expected.convertToFormat(QImage::Format_ARGB32),
+                        "AirDrop matches the saved image and its alpha");
             }
         }
     }
@@ -700,12 +763,14 @@ void run() {
     QApplication::setFont(QFont(QStringLiteral("Segoe UI")));
 #endif
     onDemandToolbarLifetime();
+    copyingRetiresToolbarUntilReselection();
     immediateSelectionAndStyleRules();
     settingsRenderingAndPersistence();
     onePopoverAcrossPinsAndDisplayedTextScope();
     geometryUpdatesPreserveStylesAndDraftEditsClearInk();
+    croppedSelectionAnchorsToolbarToVisibleText();
     transformsAndCommittedCrop();
-    nativeExportsPreserveTextAnnotations();
+    nativeExportsFollowTextAnnotationPolicy();
     croppedMasksSurviveImageEditingTransfer();
     sourceFingerprintsAreDeferredUntilAnnotation();
 }

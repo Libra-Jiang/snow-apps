@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "snow_shot/presentation/imageeditingdocument.h"
 #include "snow_shot/presentation/screenshotexportartifact.h"
-#include "snow_draw_engine_qt/snow_canvas_widget.h"
+#include "snow_draw_qt/snow_canvas_widget.h"
 
 #include <QApplication>
 #include <QElapsedTimer>
@@ -101,10 +101,12 @@ void styledPinExportsCompleteReconstruction(
             auto source = pending;
             if (closed) {
                 snow_shot::storage::PinnedWindowRecord record;
-                record.image = ready.image;
-                record.contentCanvasRect = ready.canvasRect;
+                record.image = ScreenshotResultCompositor::compose(ready.image, style);
+                const auto layout =
+                    ScreenshotResultCompositor::layoutForContent(ready.image.size(), style);
+                record.canvasSourceRect = record.contentCanvasRect = record.surfaceCanvasRect =
+                    QRectF(layout.outputRect).translated(ready.canvasRect.topLeft());
                 record.canvasSession = ready.canvasSession;
-                record.resultStyle = encodeScreenshotResultStyle(style);
                 source = readImageEditingPinned(std::move(record), preparation);
             } else
                 source.resultStyle = style;

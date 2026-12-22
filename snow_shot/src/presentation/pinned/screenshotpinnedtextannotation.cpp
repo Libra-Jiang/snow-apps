@@ -7,7 +7,7 @@
 #include "snow_shot/presentation/screenshotrecognitionsessioncontroller.h"
 #include "snow_shot/presentation/screenshottextannotationgeometry.h"
 #include "snow_shot/storage/settingsadapters.h"
-#include "snow_draw_engine_qt/snow_canvas_widget.h"
+#include "snow_draw_qt/snow_canvas_widget.h"
 #include <QApplication>
 #include <QScopedValueRollback>
 #include <QTextDocument>
@@ -119,8 +119,19 @@ void ScreenshotPinnedWindow::synchronizeTextAnnotations(bool bindEmptySource) {
                                                     !m_editController->editMode());
 }
 
-ScreenshotTextAnnotationRenderSnapshot ScreenshotPinnedWindow::textAnnotationSnapshot() const {
-    return m_textAnnotationSnapshot;
+ScreenshotTextAnnotationRenderSnapshot
+ScreenshotPinnedWindow::textAnnotationSnapshot(const QTransform& displayedToExportCanvas) const {
+    if (displayedToExportCanvas.isIdentity() || m_textAnnotationSnapshot.empty())
+        return m_textAnnotationSnapshot;
+    auto snapshot = m_textAnnotationSnapshot;
+    for (auto& item : snapshot.items) {
+        if (item.stroke)
+            item.sourceToCanvas *= displayedToExportCanvas;
+        else
+            item.path = displayedToExportCanvas.map(item.path);
+    }
+    snapshot.bounds = displayedToExportCanvas.mapRect(snapshot.bounds);
+    return snapshot;
 }
 
 void ScreenshotPinnedWindow::textAnnotationsChanged() {
@@ -193,6 +204,8 @@ void ScreenshotPinnedWindow::synchronizeQuickTextAnnotationToolbar() {
                     m_quickTextAnnotationSelectionSuperseded = true;
                     destroyQuickTextAnnotationToolbar();
                 });
+        connect(m_quickTextAnnotationToolbar, &ScreenshotQuickTextAnnotationToolbar::copyClicked,
+                this, [this] { static_cast<void>(copyHiddenTextSelection()); });
         connect(m_quickTextAnnotationToolbar, &ScreenshotQuickTextAnnotationToolbar::toolClicked,
                 this, [this](ScreenshotTextAnnotationTool tool) {
                     // Selection and empty pins need only source identity/revision. Serialize
@@ -224,7 +237,16 @@ void ScreenshotPinnedWindow::synchronizeQuickTextAnnotationToolbar() {
         ++m_quickTextAnnotationSelectionRevision;
     }
     const QRectF localBounds = m_canvas->canvasToViewTransform().mapRect(selection.canvasBounds);
-    const QRect alignedBounds = localBounds.toAlignedRect();
+    QRect alignedBounds = localBounds.toAlignedRect();
+    if (m_cropRect) {
+        const QRect viewport = m_recognitionContent->geometry().translated(-m_canvas->pos());
+        alignedBounds = alignedBounds.intersected(viewport);
+        if (alignedBounds.isEmpty()) {
+            m_quickTextAnnotationToolbar->clearSelection();
+            m_quickTextAnnotationModelRevision = ~quint64(0);
+            return;
+        }
+    }
     const QRect globalBounds(m_canvas->mapToGlobal(alignedBounds.topLeft()), alignedBounds.size());
     if (selectionChanged || m_quickTextAnnotationModelRevision != m_textAnnotations.revision()) {
         ScreenshotQuickTextAnnotationToolbar::States states;

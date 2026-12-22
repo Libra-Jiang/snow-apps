@@ -3,7 +3,7 @@
 
 #include "pinnedplacementgeometry.h"
 #include <QObject>
-#include <QKeyCombination>
+#include "snow_shot/shortcuts/shortcutbinding.h"
 #include <QPointer>
 #include <QRectF>
 #include <QScreen>
@@ -37,9 +37,14 @@ using PinnedPlacement = storage::PinnedWindowPlacement;
 [[nodiscard]] PinnedPlacement recoverPinnedPlacement(PinnedPlacement placement,
                                                      const QScreen& screen);
 
+#ifdef Q_OS_MACOS
+[[nodiscard]] QRegion updateCocoaPinnedInputMask(const QRegion& previous, const QImage& image,
+                                                 const QRegion& dirty, qreal scale);
+#endif
+
 class PinnedWindowPlatform : public QObject {
   public:
-    enum class Role { Image, Auxiliary };
+    enum class Role { Image, Auxiliary, Companion };
     enum class GeometryUpdate { PreserveContents, DiscardContents };
     explicit PinnedWindowPlatform(QWidget* window, Role role);
     ~PinnedWindowPlatform() override;
@@ -50,15 +55,14 @@ class PinnedWindowPlatform : public QObject {
                    GeometryUpdate update = GeometryUpdate::PreserveContents) = 0;
     [[nodiscard]] virtual std::optional<PinnedPlacement> placement() const = 0;
     [[nodiscard]] virtual bool setInputTransparent(bool transparent) = 0;
+    virtual void setTransparentPixelInput(bool) {}
+    virtual void updateTransparentPixelInput() {}
     [[nodiscard]] virtual bool setStaysOnTop(bool) {
         return false;
     }
     [[nodiscard]] virtual bool activate() = 0;
-    virtual bool handleNativeEvent(const QByteArray&, void*, qintptr*) {
-        return false;
-    }
     virtual void setResizeInteractionState(const bool*) {}
-    virtual void setMoveKeyCombinations(const QList<QKeyCombination>&) {}
+    virtual void setMoveShortcuts(const snow_shot::shortcuts::ShortcutBindingList&) {}
     virtual void setSystemMoveActive(bool) {}
     [[nodiscard]] virtual bool startSystemMove() {
         return false;

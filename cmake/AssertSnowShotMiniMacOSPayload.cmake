@@ -30,8 +30,9 @@ if(SNOW_SHOT_MINI_STATIC)
     file(GLOB _mini_dynamic_files
         "${SNOW_SHOT_MINI_APP}/Contents/Frameworks/*"
         "${SNOW_SHOT_MINI_APP}/Contents/PlugIns/*")
+    list(REMOVE_ITEM _mini_dynamic_files "${SNOW_SHOT_MINI_APP}/Contents/Frameworks/Sparkle.framework")
     if(_mini_dynamic_files)
-        message(FATAL_ERROR "Static Mini macOS must not bundle dynamic frameworks or plugins")
+        message(FATAL_ERROR "Static Mini macOS may only bundle the Sparkle framework")
     endif()
 endif()
 
@@ -48,10 +49,11 @@ endif()
 # Inspect directories too, so unused model or Full resource folders cannot be
 # carried forward by a reused staging directory even when they are empty.
 set(_mini_resources "${SNOW_SHOT_MINI_APP}/Contents/Resources")
-set(_mini_allowed_resources assets snow-shot.icns
+set(_mini_allowed_resources assets snow-shot.icns Assets.car
     en.lproj en.lproj/InfoPlist.strings
     zh-Hans.lproj zh-Hans.lproj/InfoPlist.strings
     zh-Hant.lproj zh-Hant.lproj/InfoPlist.strings
+    ru.lproj ru.lproj/InfoPlist.strings
     snow-shot-mini snow-shot-mini/licenses)
 foreach(_mini_asset IN LISTS _mini_expected_assets)
     list(APPEND _mini_allowed_resources "assets/${_mini_asset}")

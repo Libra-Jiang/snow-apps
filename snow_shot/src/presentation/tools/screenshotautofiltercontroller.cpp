@@ -1,6 +1,6 @@
-#include "snow_draw_engine_qt/snow_canvas_image.h"
+#include "snow_draw_qt/snow_canvas_image.h"
 #include "snow_shot/presentation/screenshotautofiltercontroller.h"
-#include "snow_draw_engine_qt/snow_canvas_widget.h"
+#include "snow_draw_qt/snow_canvas_widget.h"
 #include "snow_visual_region_detector.h"
 #include <QCoreApplication>
 #include <QDebug>
@@ -15,7 +15,7 @@ constexpr const char* kCategories[] = {"text", "text_in_box", "image",     "avat
                                        "icon", "message_box", "text_block"};
 QString detectionError() {
     return QCoreApplication::translate("ScreenshotAutoFilterController",
-                                       "Region identification failed. Try auto filter again");
+                                       "Region identification failed. Try auto mosaic again");
 }
 ScreenshotExportJobHandle detect(QObject* receiver, QImage image,
                                  ScreenshotAutoFilterController::Completion completion) {
@@ -309,8 +309,7 @@ void ScreenshotAutoFilterController::finish(quint64 session, quint64 generation,
         return;
     }
     if (!error.isEmpty() || pixels.isEmpty()) {
-        const QString message =
-            error.isEmpty() ? tr("Region identification failed. Try auto filter again") : error;
+        const QString message = error.isEmpty() ? detectionError() : error;
         if (active()) {
             emit detectionFailed(message);
         } else {

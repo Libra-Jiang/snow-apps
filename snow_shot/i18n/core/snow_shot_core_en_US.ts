@@ -4,6 +4,10 @@
     <context>
         <name>AboutPageWidget</name>
         <message>
+            <source>%1 / %2 MB</source>
+            <translation>%1 / %2 MB</translation>
+        </message>
+        <message>
             <source>%1 logo</source>
             <translation>%1 logo</translation>
         </message>
@@ -12,12 +16,8 @@
             <translation>%1 · %2</translation>
         </message>
         <message>
-            <source>%1 · Make expression clearer</source>
-            <translation>%1 · Make expression clearer</translation>
-        </message>
-        <message>
-            <source>, excellent work</source>
-            <translation>, excellent work</translation>
+            <source>%1%</source>
+            <translation>%1%</translation>
         </message>
         <message>
             <source>About %1</source>
@@ -32,30 +32,20 @@
             <translation>Automatic updates are unavailable for this copy</translation>
         </message>
         <message>
-            <source>Built for daily work, and growing with the community</source>
-            <translation>Built for daily work, and growing with the community</translation>
+            <source>Cancel</source>
+            <translation>Cancel</translation>
         </message>
         <message>
             <source>Cancel download</source>
             <translation>Cancel download</translation>
         </message>
         <message>
-            <source>Capture, annotate, recognize text, and record your screen,
-so every moment on screen can be expressed clearly and shared easily</source>
-            <translation>Capture, annotate, recognize text, and record your screen,
-so every moment on screen can be expressed clearly and shared easily</translation>
-        </message>
-        <message>
             <source>Changelog</source>
             <translation>Changelog</translation>
         </message>
         <message>
-            <source>Check for a newer version of %1</source>
-            <translation>Check for a newer version of %1</translation>
-        </message>
-        <message>
-            <source>Check for a newer version of Snow Shot</source>
-            <translation>Check for a newer version of Snow Shot</translation>
+            <source>Check</source>
+            <translation>Check</translation>
         </message>
         <message>
             <source>Check for updates</source>
@@ -86,28 +76,20 @@ so every moment on screen can be expressed clearly and shared easily</translatio
             <translation>Could not open the link. Open %1 in your browser</translation>
         </message>
         <message>
-            <source>Current version</source>
-            <translation>Current version</translation>
-        </message>
-        <message>
             <source>Current version: %1</source>
             <translation>Current version: %1</translation>
         </message>
         <message>
-            <source>Discover more features and ways to use it</source>
-            <translation>Discover more features and ways to use it</translation>
+            <source>Details</source>
+            <translation>Details</translation>
         </message>
         <message>
             <source>Discussion and support · group no. %1</source>
             <translation>Discussion and support · group no. %1</translation>
         </message>
         <message>
-            <source>Download from GitHub</source>
-            <translation>Download from GitHub</translation>
-        </message>
-        <message>
-            <source>Download from Gitee</source>
-            <translation>Download from Gitee</translation>
+            <source>Download</source>
+            <translation>Download</translation>
         </message>
         <message>
             <source>Download update</source>
@@ -122,24 +104,16 @@ so every moment on screen can be expressed clearly and shared easily</translatio
             <translation>Downloading update…</translation>
         </message>
         <message>
-            <source>Easy annotation</source>
-            <translation>Easy annotation</translation>
+            <source>Downloading…</source>
+            <translation>Downloading…</translation>
         </message>
         <message>
-            <source>Elegant screenshots</source>
-            <translation>Elegant screenshots</translation>
-        </message>
-        <message>
-            <source>Feedback and suggestions</source>
-            <translation>Feedback and suggestions</translation>
+            <source>Feedback</source>
+            <translation>Feedback</translation>
         </message>
         <message>
             <source>Free and open-source software. Distributed without any warranty</source>
             <translation>Free and open-source software. Distributed without any warranty</translation>
-        </message>
-        <message>
-            <source>Free · open source</source>
-            <translation>Free · open source</translation>
         </message>
         <message>
             <source>GNU General Public License v3.0 or later</source>
@@ -150,12 +124,8 @@ so every moment on screen can be expressed clearly and shared easily</translatio
             <translation>GitHub</translation>
         </message>
         <message>
-            <source>Make every moment clear</source>
-            <translation>Make every moment clear</translation>
-        </message>
-        <message>
-            <source>Make the next experience better</source>
-            <translation>Make the next experience better</translation>
+            <source>Microsoft Store</source>
+            <translation>Microsoft Store</translation>
         </message>
         <message>
             <source>Official website</source>
@@ -164,10 +134,6 @@ so every moment on screen can be expressed clearly and shared easily</translatio
         <message>
             <source>Open Microsoft Store</source>
             <translation>Open Microsoft Store</translation>
-        </message>
-        <message>
-            <source>Pin to screen</source>
-            <translation>Pin to screen</translation>
         </message>
         <message>
             <source>Preparing to restart and update…</source>
@@ -182,56 +148,40 @@ so every moment on screen can be expressed clearly and shared easily</translatio
             <translation>Privacy policy</translation>
         </message>
         <message>
-            <source>QQ group 3</source>
-            <translation>QQ group 3</translation>
+            <source>QQ group 4</source>
+            <translation>QQ group 4</translation>
         </message>
         <message>
             <source>Ready to install %1</source>
             <translation>Ready to install %1</translation>
         </message>
         <message>
+            <source>Restart</source>
+            <translation>Restart</translation>
+        </message>
+        <message>
             <source>Restart and update</source>
             <translation>Restart and update</translation>
-        </message>
-        <message>
-            <source>Screen recording</source>
-            <translation>Screen recording</translation>
-        </message>
-        <message>
-            <source>Screenshot capture</source>
-            <translation>Screenshot capture</translation>
-        </message>
-        <message>
-            <source>Screenshot history</source>
-            <translation>Screenshot history</translation>
-        </message>
-        <message>
-            <source>Screenshot selection, annotation tools, and recognized text</source>
-            <translation>Screenshot selection, annotation tools, and recognized text</translation>
-        </message>
-        <message>
-            <source>Snow Shot</source>
-            <translation>Snow Shot</translation>
         </message>
         <message>
             <source>Snow Shot logo</source>
             <translation>Snow Shot logo</translation>
         </message>
         <message>
-            <source>Snow Shot · make expression clearer</source>
-            <translation>Snow Shot · make expression clearer</translation>
-        </message>
-        <message>
-            <source>Text recognition</source>
-            <translation>Text recognition</translation>
-        </message>
-        <message>
-            <source>Turn pixels into usable text</source>
-            <translation>Turn pixels into usable text</translation>
+            <source>Software updates</source>
+            <translation>Software updates</translation>
         </message>
         <message>
             <source>Unavailable</source>
             <translation>Unavailable</translation>
+        </message>
+        <message>
+            <source>Update %1 is ready. It will install after you quit and be available on your next launch</source>
+            <translation>Update %1 is ready. It will install after you quit and be available on your next launch</translation>
+        </message>
+        <message>
+            <source>Update %1 will install when you quit</source>
+            <translation>Update %1 will install when you quit</translation>
         </message>
         <message>
             <source>Update available: %1</source>
@@ -242,20 +192,28 @@ so every moment on screen can be expressed clearly and shared easily</translatio
             <translation>Update download progress</translation>
         </message>
         <message>
-            <source>Update failed: %1</source>
-            <translation>Update failed: %1</translation>
+            <source>Update failed</source>
+            <translation>Update failed</translation>
         </message>
         <message>
             <source>Updates are managed by Microsoft Store</source>
             <translation>Updates are managed by Microsoft Store</translation>
         </message>
         <message>
+            <source>User agreement</source>
+            <translation>User agreement</translation>
+        </message>
+        <message>
             <source>Verifying update…</source>
             <translation>Verifying update…</translation>
         </message>
         <message>
-            <source>View the source and improve it together</source>
-            <translation>View the source and improve it together</translation>
+            <source>Version</source>
+            <translation>Version</translation>
+        </message>
+        <message>
+            <source>View update details</source>
+            <translation>View update details</translation>
         </message>
         <message>
             <source>You are up to date</source>
@@ -308,6 +266,10 @@ so every moment on screen can be expressed clearly and shared easily</translatio
             <translation>Opacity: %1%</translation>
         </message>
         <message>
+            <source>Release to resume capture</source>
+            <translation>Release to resume capture</translation>
+        </message>
+        <message>
             <source>Rendering preview</source>
             <translation>Rendering preview</translation>
         </message>
@@ -319,6 +281,10 @@ so every moment on screen can be expressed clearly and shared easily</translatio
             <source>Scale: %1%</source>
             <translation>Scale: %1%</translation>
         </message>
+        <message>
+            <source>Thinking…</source>
+            <translation>Thinking…</translation>
+        </message>
     </context>
     <context>
         <name>ConfirmationSkipButton</name>
@@ -329,6 +295,10 @@ so every moment on screen can be expressed clearly and shared easily</translatio
     </context>
     <context>
         <name>DiagnosticsService</name>
+        <message>
+            <source>A diagnostics file could not be read</source>
+            <translation>A diagnostics file could not be read</translation>
+        </message>
         <message>
             <source>A log file could not be read</source>
             <translation>A log file could not be read</translation>
@@ -366,6 +336,14 @@ so every moment on screen can be expressed clearly and shared easily</translatio
             <translation>The local crash database could not be initialized</translation>
         </message>
         <message>
+            <source>The log archive could not be saved</source>
+            <translation>The log archive could not be saved</translation>
+        </message>
+        <message>
+            <source>The log archive directory could not be created</source>
+            <translation>The log archive directory could not be created</translation>
+        </message>
+        <message>
             <source>The log directory is not writable</source>
             <translation>The log directory is not writable</translation>
         </message>
@@ -384,6 +362,10 @@ so every moment on screen can be expressed clearly and shared easily</translatio
         <message>
             <source>The preferred log directory is unavailable; a fallback is in use</source>
             <translation>The preferred log directory is unavailable; a fallback is in use</translation>
+        </message>
+        <message>
+            <source>There is not enough space for a log archive</source>
+            <translation>There is not enough space for a log archive</translation>
         </message>
         <message>
             <source>There is not enough space for a log snapshot</source>
@@ -420,6 +402,14 @@ so every moment on screen can be expressed clearly and shared easily</translatio
             <translation>Customize toolbar</translation>
         </message>
         <message>
+            <source>Edit selected images</source>
+            <translation>Edit selected images</translation>
+        </message>
+        <message>
+            <source>Full-screen canvas</source>
+            <translation>Full-screen canvas</translation>
+        </message>
+        <message>
             <source>Hide during screenshots</source>
             <translation>Hide during screenshots</translation>
         </message>
@@ -448,8 +438,20 @@ so every moment on screen can be expressed clearly and shared easily</translatio
             <translation>Screenshot</translation>
         </message>
         <message>
+            <source>Screenshot history</source>
+            <translation>Screenshot history</translation>
+        </message>
+        <message>
             <source>Show toolbar</source>
             <translation>Show toolbar</translation>
+        </message>
+        <message>
+            <source>Split selected images</source>
+            <translation>Split selected images</translation>
+        </message>
+        <message>
+            <source>Stitch selected images</source>
+            <translation>Stitch selected images</translation>
         </message>
         <message>
             <source>Toolbar mode</source>
@@ -504,24 +506,20 @@ so every moment on screen can be expressed clearly and shared easily</translatio
             <translation>%1 cannot be used as an annotation shortcut, try another key</translation>
         </message>
         <message>
-            <source>%1 is already assigned to another annotation tool, try another key</source>
-            <translation>%1 is already assigned to another annotation tool, try another key</translation>
+            <source>%1 is already assigned</source>
+            <translation>%1 is already assigned</translation>
         </message>
         <message>
-            <source>%1 is already assigned to another pinned window action, try another key</source>
-            <translation>%1 is already assigned to another pinned window action, try another key</translation>
+            <source>%1 is assigned to %2</source>
+            <translation>%1 is assigned to %2</translation>
         </message>
         <message>
-            <source>%1 is already assigned to another recording action, try another key</source>
-            <translation>%1 is already assigned to another recording action, try another key</translation>
+            <source>Add shortcut</source>
+            <translation>Add shortcut</translation>
         </message>
         <message>
-            <source>%1 is already assigned to another shortcut, try another key</source>
-            <translation>%1 is already assigned to another shortcut, try another key</translation>
-        </message>
-        <message>
-            <source>Add key configuration</source>
-            <translation>Add key configuration</translation>
+            <source>Could not remove this binding</source>
+            <translation>Could not remove this binding</translation>
         </message>
         <message>
             <source>Global shortcuts are not supported on this platform</source>
@@ -552,8 +550,16 @@ so every moment on screen can be expressed clearly and shared easily</translatio
             <translation>Invalid screenshot shortcut</translation>
         </message>
         <message>
-            <source>Please press a key</source>
-            <translation>Please press a key</translation>
+            <source>Press a letter or digit</source>
+            <translation>Press a letter or digit</translation>
+        </message>
+        <message>
+            <source>Press a shortcut</source>
+            <translation>Press a shortcut</translation>
+        </message>
+        <message>
+            <source>This context menu access key is already assigned</source>
+            <translation>This context menu access key is already assigned</translation>
         </message>
         <message>
             <source>This key cannot be registered as a global shortcut, try another key</source>
@@ -576,20 +582,12 @@ so every moment on screen can be expressed clearly and shared easily</translatio
             <translation>This key cannot be used as an annotation shortcut, try another key</translation>
         </message>
         <message>
-            <source>This key is already assigned to another annotation tool, try another key</source>
-            <translation>This key is already assigned to another annotation tool, try another key</translation>
+            <source>This shortcut is already assigned</source>
+            <translation>This shortcut is already assigned</translation>
         </message>
         <message>
-            <source>This key is already assigned to another pinned window action, try another key</source>
-            <translation>This key is already assigned to another pinned window action, try another key</translation>
-        </message>
-        <message>
-            <source>This key is already assigned to another recording action, try another key</source>
-            <translation>This key is already assigned to another recording action, try another key</translation>
-        </message>
-        <message>
-            <source>This key is already assigned to another shortcut, try another key</source>
-            <translation>This key is already assigned to another shortcut, try another key</translation>
+            <source>Unbind</source>
+            <translation>Unbind</translation>
         </message>
         <message>
             <source>Unsupported key</source>
@@ -626,6 +624,10 @@ so every moment on screen can be expressed clearly and shared easily</translatio
     <context>
         <name>ShortcutDisplayService</name>
         <message>
+            <source>%1 (unavailable)</source>
+            <translation>%1 (unavailable)</translation>
+        </message>
+        <message>
             <source>Enter</source>
             <translation>Enter</translation>
         </message>
@@ -647,6 +649,14 @@ so every moment on screen can be expressed clearly and shared easily</translatio
     </context>
     <context>
         <name>SnowShotApiClient</name>
+        <message>
+            <source>Document recognition request timed out</source>
+            <translation>Document recognition request timed out</translation>
+        </message>
+        <message>
+            <source>Document recognition response is too large</source>
+            <translation>Document recognition response is too large</translation>
+        </message>
         <message>
             <source>Image conversion failed</source>
             <translation>Image conversion failed</translation>
@@ -682,6 +692,10 @@ so every moment on screen can be expressed clearly and shared easily</translatio
         <message>
             <source>Invalid LaTeX recognition response</source>
             <translation>Invalid LaTeX recognition response</translation>
+        </message>
+        <message>
+            <source>Invalid document recognition response</source>
+            <translation>Invalid document recognition response</translation>
         </message>
         <message>
             <source>Invalid model stream response</source>
@@ -720,6 +734,18 @@ so every moment on screen can be expressed clearly and shared easily</translatio
             <translation>No translation services are available</translation>
         </message>
         <message>
+            <source>Paid calls are paused because your account has an outstanding balance. Settle the balance in Account to continue</source>
+            <translation>Paid calls are paused because your account has an outstanding balance. Settle the balance in Account to continue</translation>
+        </message>
+        <message>
+            <source>Sign in to your Snow Shot account to use Expert Model</source>
+            <translation>Sign in to your Snow Shot account to use Expert Model</translation>
+        </message>
+        <message>
+            <source>Sign in to your Snow Shot account to use this service</source>
+            <translation>Sign in to your Snow Shot account to use this service</translation>
+        </message>
+        <message>
             <source>Table recognition failed</source>
             <translation>Table recognition failed</translation>
         </message>
@@ -734,6 +760,10 @@ so every moment on screen can be expressed clearly and shared easily</translatio
         <message>
             <source>Table recognition returned no table</source>
             <translation>Table recognition returned no table</translation>
+        </message>
+        <message>
+            <source>The document image could not be encoded</source>
+            <translation>The document image could not be encoded</translation>
         </message>
         <message>
             <source>The image could not be prepared for conversion</source>
@@ -752,6 +782,10 @@ so every moment on screen can be expressed clearly and shared easily</translatio
             <translation>The image is too large to recognize. Select a smaller area</translation>
         </message>
         <message>
+            <source>The image is too large. Select a smaller area.</source>
+            <translation>The image is too large. Select a smaller area.</translation>
+        </message>
+        <message>
             <source>The model response is too large</source>
             <translation>The model response is too large</translation>
         </message>
@@ -768,12 +802,20 @@ so every moment on screen can be expressed clearly and shared easily</translatio
             <translation>The model service changed. Retry to load its models</translation>
         </message>
         <message>
+            <source>The service has reached its usage limit. Try again later</source>
+            <translation>The service has reached its usage limit. Try again later</translation>
+        </message>
+        <message>
             <source>The text is too large to translate</source>
             <translation>The text is too large to translate</translation>
         </message>
         <message>
             <source>The translation response is too large</source>
             <translation>The translation response is too large</translation>
+        </message>
+        <message>
+            <source>This request requires payment. Check your balance in Account</source>
+            <translation>This request requires payment. Check your balance in Account</translation>
         </message>
         <message>
             <source>This service does not support the selected language combination</source>
@@ -798,6 +840,26 @@ so every moment on screen can be expressed clearly and shared easily</translatio
         <message>
             <source>Translation stream ended unexpectedly</source>
             <translation>Translation stream ended unexpectedly</translation>
+        </message>
+        <message>
+            <source>Your Snow Shot session is no longer valid. Sign in again</source>
+            <translation>Your Snow Shot session is no longer valid. Sign in again</translation>
+        </message>
+        <message>
+            <source>Your available credits cannot cover this request. Purchase credits in Account</source>
+            <translation>Your available credits cannot cover this request. Purchase credits in Account</translation>
+        </message>
+        <message>
+            <source>Your credits are reserved by other calls that are still running. Wait for them to finish and try again</source>
+            <translation>Your credits are reserved by other calls that are still running. Wait for them to finish and try again</translation>
+        </message>
+        <message>
+            <source>Your credits cannot cover this Expert Model request. Purchase credits from Account to continue</source>
+            <translation>Your credits cannot cover this Expert Model request. Purchase credits from Account to continue</translation>
+        </message>
+        <message>
+            <source>Your daily free allowance is exhausted. Try again after it resets</source>
+            <translation>Your daily free allowance is exhausted. Try again after it resets</translation>
         </message>
     </context>
     <context>
@@ -845,10 +907,6 @@ so every moment on screen can be expressed clearly and shared easily</translatio
             <translation>%1 %2 is available. Open About for update options</translation>
         </message>
         <message>
-            <source>%1 will close and restart to install the update. Continue?</source>
-            <translation>%1 will close and restart to install the update. Continue?</translation>
-        </message>
-        <message>
             <source>An update is ready. Open About to restart and update %1</source>
             <translation>An update is ready. Open About to restart and update %1</translation>
         </message>
@@ -857,20 +915,8 @@ so every moment on screen can be expressed clearly and shared easily</translatio
             <translation>An update is ready. Open About to restart and update Snow Shot</translation>
         </message>
         <message>
-            <source>Cancel</source>
-            <translation>Cancel</translation>
-        </message>
-        <message>
-            <source>Could not open the selected file: %1</source>
-            <translation>Could not open the selected file: %1</translation>
-        </message>
-        <message>
             <source>Could not pin selected files to screen</source>
             <translation>Could not pin selected files to screen</translation>
-        </message>
-        <message>
-            <source>Feature unavailable</source>
-            <translation>Feature unavailable</translation>
         </message>
         <message>
             <source>Finish capturing, recording, exporting, recognizing text, or updating before changing storage</source>
@@ -881,10 +927,6 @@ so every moment on screen can be expressed clearly and shared easily</translatio
             <translation>Finish capturing, recording, or exporting before updating</translation>
         </message>
         <message>
-            <source>Restart and update</source>
-            <translation>Restart and update</translation>
-        </message>
-        <message>
             <source>Restart failed</source>
             <translation>Restart failed</translation>
         </message>
@@ -893,16 +935,23 @@ so every moment on screen can be expressed clearly and shared easily</translatio
             <translation>Snow Shot %1 is available. Open About for update options</translation>
         </message>
         <message>
-            <source>Snow Shot will close and restart to install the update. Continue?</source>
-            <translation>Snow Shot will close and restart to install the update. Continue?</translation>
-        </message>
-        <message>
             <source>The selected file path is invalid</source>
             <translation>The selected file path is invalid</translation>
         </message>
         <message>
             <source>Your settings could not be saved. Please retry before updating</source>
             <translation>Your settings could not be saved. Please retry before updating</translation>
+        </message>
+    </context>
+    <context>
+        <name>snow_shot::presentation::RadialMenuPopup</name>
+        <message>
+            <source>Cancel</source>
+            <translation>Cancel</translation>
+        </message>
+        <message>
+            <source>Wheel menu</source>
+            <translation>Wheel menu</translation>
         </message>
     </context>
     <context>

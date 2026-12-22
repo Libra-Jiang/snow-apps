@@ -33,7 +33,8 @@ class ScreenshotFloatingToolPaletteWindow : public QWidget {
 
   public:
     explicit ScreenshotFloatingToolPaletteWindow(const ScreenshotToolPalette::Options& options,
-                                                 QWidget* parent = nullptr);
+                                                 QWidget* parent = nullptr,
+                                                 bool attachToMacOwner = true);
     ~ScreenshotFloatingToolPaletteWindow() override;
 
     ScreenshotToolPalette* palette() const;
@@ -46,7 +47,12 @@ class ScreenshotFloatingToolPaletteWindow : public QWidget {
                              const QRect& physicalBounds = QRect(),
                              bool preservePhysicalSize = false);
     void setStyleToolbarAboveMain(bool above);
+    [[nodiscard]] bool styleToolbarAboveMain() const {
+        return m_styleToolbarAboveMain;
+    }
     void prepareForDisplay();
+    // End a capture without rebuilding a reusable hidden raster window.
+    void releasePresentationBuffers();
     // Retire the platform window and backing store while keeping the reusable
     // widget and palette graph alive.
     void releaseNativeSurface();
@@ -102,6 +108,7 @@ class ScreenshotFloatingToolPaletteWindow : public QWidget {
     static void applyTransientOwnerWindow(QWidget* window, QWidget* owner);
 
   private:
+    void prepareForSurfaceRelease();
     void updatePaletteGeometryForVisibleContent();
     void refreshPaletteWindow(bool forceRepaint = false);
     bool handleNativeHitTest(void* message, qintptr* result) const;
@@ -126,7 +133,7 @@ class ScreenshotFloatingToolPaletteWindow : public QWidget {
     void moveContentDuringDrag(const QPoint& position);
     void applyContentGeometry(const QPoint& position, const QSize& windowSize);
     void finishPaletteDrag(bool emitFinished);
-    bool handleToolbarWheel(QWheelEvent* event);
+    bool handleToolbarWheel(QWheelEvent* event, const QWidget* receiver);
     void applyWindowAttributes();
     void updateWindowMask();
     void registerMaterializedScope(QWidget* scope);

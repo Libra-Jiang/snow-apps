@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #include "snow_shot/presentation/imagesplitwindow.h"
+#include "snow_shot/presentation/components/windowconfirmation.h"
 #include "snow_shot/presentation/collagedocument.h"
 #include "snow_shot/presentation/components/imagespliteditorwidget.h"
 #include "snow_shot/presentation/components/icons/snowshoticons.h"
@@ -59,6 +60,7 @@ QString splitText(const char* source) {
     QT_TRANSLATE_NOOP("ImageSplitWindow", "The image and current split edits will be discarded"),
     QT_TRANSLATE_NOOP("ImageSplitWindow", "Discard"),
     QT_TRANSLATE_NOOP("ImageSplitWindow", "Loading image…"),
+    QT_TRANSLATE_NOOP("ImageSplitWindow", "Finding split lines…"),
     QT_TRANSLATE_NOOP("ImageSplitWindow", "Saving images: %1 of %2"),
     QT_TRANSLATE_NOOP("ImageSplitWindow", "Saved %1 images to %2"),
     QT_TRANSLATE_NOOP("ImageSplitWindow", "Saved %1 of %2 images to %3. %4"),
@@ -103,6 +105,7 @@ const char* selectedFileErrorSource(platform::SelectedFileError error) {
 struct LoadedImage final {
     QImage image;
     QImage preview;
+    std::optional<ImageSplitPreparedLayout> prepared;
     std::shared_ptr<ImageStitchingImportReservation> reservation;
     const char* errorSource = nullptr;
     QString originalFileName;
@@ -154,7 +157,8 @@ ScreenshotExportTaskResult prepareImage(QImage image, const std::shared_ptr<Load
     if (image.isNull())
         return loadingFailure(loaded, ScreenshotExportFailureStage::Source,
                               "The image could not be read or is no longer available");
-    if (!reserveImage(image.size(), loaded, image.sizeInBytes()))
+    if (!reserveImage(image.size(), loaded, image.sizeInBytes(),
+                      image.sizeInBytes() + imageSplitAnalysisMaximumWorkingBytes))
         return loadingFailure(loaded, ScreenshotExportFailureStage::Source,
                               "The image is too large or there is not enough memory to load it");
     // The document and canvas use physical pixel coordinates. Retain native pixels and metadata;
@@ -166,6 +170,16 @@ ScreenshotExportTaskResult prepareImage(QImage image, const std::shared_ptr<Load
     if (loaded->preview.isNull())
         return loadingFailure(loaded, ScreenshotExportFailureStage::Source,
                               "The image could not be read or is no longer available");
+    ImageSplitSettings settings;
+    if (loaded->initialDirection)
+        settings.direction = *loaded->initialDirection;
+    loaded->prepared = prepareImageSplitLayout(
+        image, settings, [&cancellation] { return cancellation.isCancellationRequested(); });
+    if (!loaded->prepared)
+        return ScreenshotExportTaskResult::failure(ScreenshotExportFailureStage::Cancelled, {});
+    if (loaded->prepared->layout.errors.contains(QStringLiteral("image")))
+        return loadingFailure(loaded, ScreenshotExportFailureStage::Source,
+                              "Image processing failed. Try again");
     loaded->image = std::move(image);
     const qint64 retained =
         loaded->image.sizeInBytes() + (loaded->preview.constBits() == loaded->image.constBits()
@@ -175,6 +189,31 @@ ScreenshotExportTaskResult prepareImage(QImage image, const std::shared_ptr<Load
         return loadingFailure(loaded, ScreenshotExportFailureStage::Source,
                               "The image is too large or there is not enough memory to load it");
     return {};
+}
+ScreenshotExportCoordinator::Work readSplitFile(const QString& path,
+                                                const ImageSplitWindowServices& services,
+                                                const std::shared_ptr<LoadedImage>& loaded) {
+    return [path, loaded,
+            reader = services.readFile](const ScreenshotExportCancellation& cancellation) {
+        const auto cancelled = [&cancellation] { return cancellation.isCancellationRequested(); };
+        QImage image;
+        if (reader) {
+            image = reader(path, cancelled).value_or(QImage());
+        } else {
+            QString error;
+            loaded->reservation = reserveImageStitchingImport(0, &error);
+            if (loaded->reservation)
+                image = readImageImportFile(path, std::nullopt, cancelled,
+                                            [loaded, &error](qint64 bytes) {
+                                                return loaded->reservation->resize(bytes, &error);
+                                            });
+            if (image.isNull() && !error.isEmpty())
+                return loadingFailure(
+                    loaded, ScreenshotExportFailureStage::Source,
+                    "The image is too large or there is not enough memory to load it");
+        }
+        return prepareImage(std::move(image), loaded, cancellation);
+    };
 }
 } // namespace
 
@@ -187,7 +226,8 @@ struct ImageSplitWindow::Impl final {
         LoadError,
         ExportError,
         DropError,
-        StitchError
+        StitchError,
+        FindingLines
     };
     ImageSplitWindow& q;
     ImageSplitWindowServices services;
@@ -201,6 +241,19 @@ struct ImageSplitWindow::Impl final {
     QPointer<QFileDialog> fileDialog;
     QPointer<AdMessageHandle> message;
     ScreenshotExportJobHandle job;
+    ScreenshotExportJobHandle splitJob;
+    struct SplitRequest final {
+        ImageSplitSettings settings;
+        quint64 revision;
+        qint64 sourceKey;
+        quint64 generation;
+    };
+    std::optional<SplitRequest> pendingSplit;
+    std::optional<SplitRequest> activeSplit;
+    quint64 splitGeneration = 0;
+    enum class OutputAction { None, Save, Pdf };
+    OutputAction pendingOutput = OutputAction::None;
+    QTimer* splitStatusTimer;
     std::shared_ptr<ScreenshotExportArtifact> artifact;
     std::shared_ptr<ImageStitchingImportReservation> imageReservation;
     QString sourceName;
@@ -225,9 +278,20 @@ struct ImageSplitWindow::Impl final {
 
     Impl(ImageSplitWindow& owner, ImageSplitWindowServices ports)
         : q(owner), services(std::move(ports)), document(new ImageSplitDocument(&q)),
-          editor(new components::ImageSplitEditorWidget(document)), modal(new AdModal(&q)),
-          save(new AdButton), stitch(new AdButton), cancel(new AdButton),
-          progressTimer(new QTimer(&q)) {
+          editor(new components::ImageSplitEditorWidget(document)),
+          modal(new AdModal(&q, AdModal::WindowTitleBar::Platform)), save(new AdButton),
+          stitch(new AdButton), cancel(new AdButton), progressTimer(new QTimer(&q)) {
+        splitStatusTimer = new QTimer(&q);
+        splitStatusTimer->setSingleShot(true);
+        splitStatusTimer->setInterval(150);
+        QObject::connect(splitStatusTimer, &QTimer::timeout, &q, [this] {
+            if (editor->calculating() && !unavailable()) {
+                status = Status::FindingLines;
+                showStatus();
+            }
+        });
+        editor->setSettingsCommitter(
+            [this](const ImageSplitSettings& settings) { requestSettings(settings); });
         progressTimer->setInterval(100);
         QObject::connect(progressTimer, &QTimer::timeout, &q, [this] {
             if (!exporting || !progress)
@@ -260,7 +324,7 @@ struct ImageSplitWindow::Impl final {
         layout->setContentsMargins(0, 0, 0, 0);
         layout->setSpacing(
             styles::ThemeManager::instance().themeColorScheme().metricAlias.marginXS);
-        layout->addWidget(editor->outputDescriptionWidget(), 1);
+        layout->addWidget(editor->outputDescriptionWidget(), 1, Qt::AlignVCenter);
         editor->outputDescriptionWidget()->show();
         cancel->setObjectName(QStringLiteral("imageSplitCancel"));
         save->setObjectName(QStringLiteral("imageSplitSaveAll"));
@@ -269,7 +333,7 @@ struct ImageSplitWindow::Impl final {
         save->setAccentRole(AdButton::AccentRole::Primary);
         for (auto* button : {cancel, stitch, save}) {
             button->setFocusPolicy(Qt::StrongFocus);
-            layout->addWidget(button);
+            layout->addWidget(button, 0, Qt::AlignVCenter);
         }
         modal->setFooterWidget(footer);
         QObject::connect(save, &AdButton::clicked, &q, &ImageSplitWindow::saveAll);
@@ -278,8 +342,7 @@ struct ImageSplitWindow::Impl final {
         QObject::connect(modal, &AdModal::closeRequested, &q,
                          [this](AdModal::CloseReason) { q.requestClose(); });
         QObject::connect(modal, &AdModal::finished, &q, [this](AdModal::DialogCode) {
-            closing = true;
-            cancelWork();
+            endSession();
             emit q.closed();
         });
         QObject::connect(editor, &components::ImageSplitEditorWidget::reloadRequested, &q,
@@ -294,10 +357,7 @@ struct ImageSplitWindow::Impl final {
         pasteShortcuts = new WindowShortcutManager(&q);
         WindowShortcutManager::Binding binding;
         binding.id = QStringLiteral("imageSplitPaste");
-        for (const auto& sequence : QKeySequence::keyBindings(QKeySequence::Paste)) {
-            if (sequence.count() == 1)
-                binding.keyCombinations.append(sequence[0]);
-        }
+        binding.shortcuts = snow_shot::shortcuts::standardShortcuts(QKeySequence::Paste);
         binding.priority = WindowShortcutManager::StandardPriority::WindowCommand;
         binding.canActivate = [this](const auto& context) {
             const auto* receiver = qobject_cast<QWidget*>(context.receiver);
@@ -319,6 +379,8 @@ struct ImageSplitWindow::Impl final {
     }
     void updateActions() {
         // Busy blocks activation while retaining the primary button's loading appearance.
+        // A valid draft stays actionable during calculation: focus loss can start a worker
+        // during a footer mouse press, and the release must still deliver its output request.
         save->setEnabled(exporting || (!unavailable() && editor->configurationValid()));
         save->setBusy(exporting);
         stitch->setEnabled(!unavailable() && services.stitchToPdf && editor->configurationValid());
@@ -352,6 +414,9 @@ struct ImageSplitWindow::Impl final {
         switch (status) {
         case Status::Loading:
             content = splitText("Loading image…");
+            break;
+        case Status::FindingLines:
+            content = splitText("Finding split lines…");
             break;
         case Status::Saving:
             content = splitText("Saving images: %1 of %2").arg(completed).arg(total);
@@ -388,7 +453,8 @@ struct ImageSplitWindow::Impl final {
         AdMessage::Request request;
         request.key = QStringLiteral("imageSplitStatus");
         request.content = content;
-        if (status == Status::Loading || status == Status::Saving) {
+        if (status == Status::Loading || status == Status::Saving ||
+            status == Status::FindingLines) {
             request.durationMs = 0;
             message = AdMessageService::loading(std::move(request), editor->window());
         } else if (status == Status::Saved) {
@@ -405,7 +471,7 @@ struct ImageSplitWindow::Impl final {
             if (screen) {
                 modal->setWindowScreen(screen);
                 const auto available = screen->availableGeometry().size() - QSize(40, 40);
-                modal->setWindowPreferredSize(QSize(1200, 800).boundedTo(available));
+                modal->setWindowPreferredSize(QSize(1100, 660).boundedTo(available));
                 modal->setWindowMinimumSize(QSize(900, 600).boundedTo(available));
             }
         }
@@ -446,13 +512,10 @@ struct ImageSplitWindow::Impl final {
             services.confirm(editor->window(), replace, std::move(done));
             return;
         }
-        auto* dialog = new AdModal(&q);
+        auto* dialog = modal_window::createConfirmation(&q, editor->window());
         confirmation = dialog;
         dialog->setObjectName(QStringLiteral("imageSplitConfirmation"));
-        dialog->setMode(AdModal::Mode::Window);
-        dialog->setOwnerWindow(editor->window());
-        dialog->setWindowModality(Qt::WindowModal);
-        dialog->setPreset(AdModal::Preset::Confirm);
+
         translateConfirmation();
         dialog->setAcceptAccentRole(replace ? AdButton::AccentRole::Primary
                                             : AdButton::AccentRole::Danger);
@@ -460,10 +523,158 @@ struct ImageSplitWindow::Impl final {
                          [done = std::move(done)](AdModal::DialogCode code) mutable {
                              done(code == AdModal::DialogCode::Accepted);
                          });
-        QObject::connect(dialog, &AdModal::finished, dialog, &QObject::deleteLater);
         dialog->present();
     }
-    void cancelWork() {
+    void clearSplitStatus() {
+        splitStatusTimer->stop();
+        if (status == Status::FindingLines) {
+            status = Status::None;
+            showStatus();
+        }
+    }
+    void cancelSplit() {
+        ++splitGeneration;
+        pendingSplit.reset();
+        pendingOutput = OutputAction::None;
+        splitJob.cancel();
+        editor->setCalculating(false);
+        clearSplitStatus();
+    }
+    void finishSplit(const SplitRequest& request,
+                     const std::shared_ptr<std::optional<ImageSplitPreparedLayout>>& prepared,
+                     ScreenshotExportTaskResult result) {
+        activeSplit.reset();
+        splitJob = {};
+        if (!closing && request.generation == splitGeneration) {
+            editor->setCalculating(false);
+            clearSplitStatus();
+            const auto action = std::exchange(pendingOutput, OutputAction::None);
+            // Stale failures must not erase a newer draft or report an old image's error.
+            const bool current = request.sourceKey == document->image().cacheKey() &&
+                                 request.revision == document->revision() &&
+                                 editor->matchesDraft(request.settings);
+            if (current && result.succeeded() && *prepared && (*prepared)->layout.isValid() &&
+                (*prepared)->settings == request.settings) {
+                if (document->setPreparedSettings(**prepared, request.revision))
+                    requestOutput(action);
+            } else if (current && result.failureStage != ScreenshotExportFailureStage::Cancelled) {
+                editor->restoreCommittedSettings();
+                loadingErrorSource = "Image processing failed. Try again";
+                error = splitText(loadingErrorSource);
+                status = Status::LoadError;
+                showStatus();
+            } else if (current) {
+                editor->restoreCommittedSettings();
+            }
+            updateActions();
+        }
+        if (!closing && !importing && pendingSplit)
+            startPendingSplit();
+    }
+    void startPendingSplit() {
+        if (activeSplit || !pendingSplit)
+            return;
+        const auto request = *pendingSplit;
+        pendingSplit.reset();
+        if (request.sourceKey != document->image().cacheKey() ||
+            request.revision != document->revision()) {
+            editor->setCalculating(false);
+            clearSplitStatus();
+            return;
+        }
+        activeSplit = request;
+        auto prepared = std::make_shared<std::optional<ImageSplitPreparedLayout>>();
+        splitJob = ScreenshotExportCoordinator::shared().submit(
+            &q, ScreenshotExportCoordinator::Priority::Foreground,
+            [image = document->image(), reservation = imageReservation, request, prepared,
+             prepare = services.prepareSplit](const ScreenshotExportCancellation& cancellation) {
+                Q_UNUSED(reservation);
+                const auto cancelled = [&cancellation] {
+                    return cancellation.isCancellationRequested();
+                };
+                *prepared = prepare ? prepare(image, request.settings, cancelled)
+                                    : prepareImageSplitLayout(image, request.settings, cancelled);
+                if (cancelled() || !*prepared)
+                    return ScreenshotExportTaskResult::failure(
+                        ScreenshotExportFailureStage::Cancelled, {});
+                return ScreenshotExportTaskResult{};
+            },
+            [this, request, prepared](ScreenshotExportTaskResult result) {
+                finishSplit(request, prepared, std::move(result));
+            },
+            imageSplitAnalysisMaximumWorkingBytes);
+        if (!splitJob.isValid())
+            finishSplit(
+                request, prepared,
+                ScreenshotExportTaskResult::failure(ScreenshotExportFailureStage::Queue, {}));
+    }
+    void requestSettings(const ImageSplitSettings& settings) {
+        if (unavailable())
+            return;
+        const auto same = [&](const std::optional<SplitRequest>& request) {
+            return request && request->generation == splitGeneration &&
+                   request->revision == document->revision() &&
+                   request->sourceKey == document->image().cacheKey() &&
+                   request->settings == settings;
+        };
+        if (same(pendingSplit) || same(activeSplit))
+            return;
+        cancelSplit();
+        error.clear();
+        loadingErrorSource = nullptr;
+        status = Status::None;
+        showStatus();
+        if (settings == document->settings())
+            return;
+        auto previous = document->settings();
+        previous.overlapWidth = settings.overlapWidth;
+        if (previous == settings) {
+            document->setSettings(settings);
+            return;
+        }
+        if (const auto cached = document->cachedLayout(settings)) {
+            document->setPreparedSettings(*cached, document->revision());
+            return;
+        }
+        if (!calculateImageSplitLayout(document->image().size(), settings).isValid())
+            return;
+        pendingSplit = SplitRequest{settings, document->revision(), document->image().cacheKey(),
+                                    splitGeneration};
+        editor->setCalculating(true);
+        splitStatusTimer->start();
+        startPendingSplit();
+    }
+    void requestOutput(OutputAction action) {
+        if (action == OutputAction::None || unavailable() ||
+            (action == OutputAction::Pdf && !services.stitchToPdf))
+            return;
+        pendingOutput = OutputAction::None;
+        if (!editor->commitPendingSettings()) {
+            if (editor->configurationValid() && editor->calculating())
+                pendingOutput = action;
+            return;
+        }
+        if (action == OutputAction::Save) {
+            choose(true);
+            return;
+        }
+        ImageSplitSnapshot snapshot{document->image(), document->layout(), sourceName,
+                                    imageReservation};
+        if (services.stitchToPdf(std::move(snapshot))) {
+            error.clear();
+            status = Status::None;
+        } else {
+            error = splitText("Image stitching is busy. Try again when it finishes");
+            status = Status::StitchError;
+        }
+        showStatus();
+    }
+    void endSession() {
+        if (closing)
+            return;
+        closing = true;
+        cancelSplit();
+        splitJob = {};
         ++generation;
         job.cancel();
         job = {};
@@ -481,8 +692,12 @@ struct ImageSplitWindow::Impl final {
             fileDialog->reject();
         if (confirmation)
             confirmation->reject();
+        if (!document->image().isNull())
+            document->setImage({});
+        imageReservation.reset();
     }
     void beginLoading() {
+        cancelSplit();
         ++generation;
         importing = true;
         error.clear();
@@ -536,11 +751,18 @@ struct ImageSplitWindow::Impl final {
                                                 .toLocalTime()
                                                 .toString(QStringLiteral("yyyyMMdd-HHmmss")))
                                  : stem;
-                ImageSplitSettings initialSettings;
-                if (loaded->initialDirection)
-                    initialSettings.direction = *loaded->initialDirection;
-                document->setImage(loaded->image, loaded->preview, initialSettings);
-                imageReservation = loaded->reservation;
+                if (!loaded->prepared ||
+                    !document->setPreparedImage(std::move(loaded->image),
+                                                std::move(loaded->preview), *loaded->prepared)) {
+                    loadingErrorSource = "Image processing failed. Try again";
+                    error = splitText(loadingErrorSource);
+                    status = Status::LoadError;
+                    showStatus();
+                    updateActions();
+                    emit q.imageLoaded(false);
+                    return;
+                }
+                imageReservation = std::move(loaded->reservation);
                 editor->canvas()->fitToCanvas();
             }
             updateActions();
@@ -599,7 +821,8 @@ struct ImageSplitWindow::Impl final {
         dialog->open();
     }
     void startExport(QString directory) {
-        if (unavailable() || !editor->configurationValid())
+        if (unavailable() || !editor->configurationValid() || editor->calculating() ||
+            !editor->matchesDraft(document->settings()))
             return;
         exporting = true;
         completed = 0;
@@ -681,6 +904,8 @@ ImageSplitWindow::ImageSplitWindow(QObject* parent, ImageSplitWindowServices ser
     : QObject(parent), m_impl(std::make_unique<Impl>(*this, std::move(services))) {}
 ImageSplitWindow::~ImageSplitWindow() {
     shutdown();
+    // The modal's focused editor outlives Impl during QObject child teardown.
+    m_impl->editor->setSettingsCommitter([](const ImageSplitSettings&) {});
 }
 
 void ImageSplitWindow::presentHistory(const storage::CaptureHistoryRecord& record) {
@@ -724,11 +949,13 @@ void ImageSplitWindow::presentPinnedRecord(const QString& recordId) {
     d.present();
     d.beginLoading();
     const auto token = d.generation;
+    const auto preparation = captureScreenshotPinnedRenderPreparation();
     if (d.services.requestPinnedSnapshot) {
         const QPointer<ImageSplitWindow> guard(this);
         d.services.requestPinnedSnapshot(
-            recordId,
-            [guard, recordId, token](std::optional<ScreenshotPinnedImageSnapshot> snapshot) {
+            recordId, preparation.exportOptions,
+            [guard, recordId, token,
+             preparation](std::optional<ScreenshotPinnedImageSnapshot> snapshot) {
                 if (!guard || guard->m_impl->closing || token != guard->m_impl->generation)
                     return;
                 if (snapshot) {
@@ -738,21 +965,21 @@ void ImageSplitWindow::presentPinnedRecord(const QString& recordId) {
                                        std::nullopt, snapshot->renderingBytes},
                                       token);
                 } else {
-                    guard->loadPinnedRecord(recordId, token);
+                    guard->loadPinnedRecord(recordId, token, preparation);
                 }
             });
         return;
     }
-    loadPinnedRecord(recordId, token);
+    loadPinnedRecord(recordId, token, preparation);
 }
 
-void ImageSplitWindow::loadPinnedRecord(const QString& recordId, quint64 token) {
+void ImageSplitWindow::loadPinnedRecord(const QString& recordId, quint64 token,
+                                        const ScreenshotPinnedRenderPreparation& preparation) {
     auto& d = *m_impl;
     auto loaded = std::make_shared<LoadedImage>();
     d.job = ScreenshotExportCoordinator::shared().submit(
         this, ScreenshotExportCoordinator::Priority::Background,
-        [recordId, loaded, preparation = captureScreenshotPinnedRenderPreparation()](
-            const ScreenshotExportCancellation& cancellation) {
+        [recordId, loaded, preparation](const ScreenshotExportCancellation& cancellation) {
             const auto cancelled = [&cancellation] {
                 return cancellation.isCancellationRequested();
             };
@@ -768,7 +995,8 @@ void ImageSplitWindow::loadPinnedRecord(const QString& recordId, quint64 token) 
                         "The image is too large or there is not enough memory to load it";
                 return loaded->reservation != nullptr;
             };
-            auto source = readImageImportPinnedRecord(recordId, cancelled, allocate, preparation);
+            auto source = readImageImportPinnedRecord(recordId, cancelled, allocate, preparation,
+                                                      ScreenshotPinnedRenderMode::SourceResolution);
             loaded->originalFileName = std::move(source.originalFileName);
             loaded->createdUtc = source.createdUtc;
             if (loaded->errorSource)
@@ -803,51 +1031,53 @@ void ImageSplitWindow::loadSource(ImageSplitSource source, quint64 token) {
     auto& d = *m_impl;
     auto loaded = std::make_shared<LoadedImage>();
     loaded->initialDirection = source.initialDirection;
+    loaded->originalFileName = std::move(source.originalFileName);
+    loaded->createdUtc = source.createdUtc;
+    const auto finish = [this, loaded, token](ScreenshotExportTaskResult result) {
+        m_impl->finishLoading(loaded, loaded->originalFileName, loaded->createdUtc, false, token,
+                              std::move(result));
+    };
     if (!source.error.isEmpty() || !source.source.isValid()) {
         if (source.error == imageMemoryError())
             loaded->errorSource = "The image is too large or there is not enough memory to load it";
-        d.finishLoading(loaded, source.originalFileName, source.createdUtc, false, token,
-                        ScreenshotExportTaskResult::failure(ScreenshotExportFailureStage::Source,
-                                                            source.error));
+        finish(ScreenshotExportTaskResult::failure(ScreenshotExportFailureStage::Source,
+                                                   std::move(source.error)));
         return;
     }
     if (!source.outputSize.isEmpty() &&
         !reserveImage(source.outputSize, loaded, 0, source.renderingBytes)) {
-        d.finishLoading(
-            loaded, source.originalFileName, source.createdUtc, false, token,
-            loadingFailure(loaded, ScreenshotExportFailureStage::Source,
-                           "The image is too large or there is not enough memory to load it"));
+        finish(loadingFailure(loaded, ScreenshotExportFailureStage::Source,
+                              "The image is too large or there is not enough memory to load it"));
         return;
     }
-    d.artifact = std::make_shared<ScreenshotExportArtifact>(source.source);
-    if (!d.artifact->requestImage(this, [this, loaded, source,
-                                         token](ScreenshotExportImageResult image) {
-            auto& impl = *m_impl;
-            if (impl.closing || token != impl.generation)
-                return;
-            if (!image.succeeded()) {
-                impl.finishLoading(loaded, source.originalFileName, source.createdUtc, false, token,
-                                   ScreenshotExportTaskResult::failure(
-                                       ScreenshotExportFailureStage::Render, image.error));
-                return;
-            }
-            impl.job = ScreenshotExportCoordinator::shared().submit(
-                this, ScreenshotExportCoordinator::Priority::Background,
-                [pixels = std::move(image.image), loaded](const auto& cancellation) {
-                    return prepareImage(pixels, loaded, cancellation);
-                },
-                [this, loaded, source, token](ScreenshotExportTaskResult result) {
-                    m_impl->finishLoading(loaded, source.originalFileName, source.createdUtc, false,
-                                          token, std::move(result));
-                });
-            if (!impl.job.isValid())
-                impl.finishLoading(loaded, source.originalFileName, source.createdUtc, false, token,
-                                   loadingFailure(loaded, ScreenshotExportFailureStage::Queue,
-                                                  "Image loading could not be started. Try again"));
-        }))
-        d.finishLoading(loaded, source.originalFileName, source.createdUtc, false, token,
-                        loadingFailure(loaded, ScreenshotExportFailureStage::Queue,
-                                       "Image loading could not be started. Try again"));
+    // A loader may deliver immediately. Keep the artifact alive through requestImage itself.
+    const auto rendering = std::make_shared<ScreenshotExportArtifact>(std::move(source.source));
+    d.artifact = rendering;
+    if (!rendering->requestImage(
+            this, [this, loaded, token, finish](ScreenshotExportImageResult image) {
+                auto& impl = *m_impl;
+                if (impl.closing || token != impl.generation)
+                    return;
+                // Preview preparation only needs the rendered pixels. Release the render plan and
+                // its input snapshots before submitting the next job.
+                impl.artifact.reset();
+                if (!image.succeeded()) {
+                    finish(ScreenshotExportTaskResult::failure(ScreenshotExportFailureStage::Render,
+                                                               std::move(image.error)));
+                    return;
+                }
+                impl.job = ScreenshotExportCoordinator::shared().submit(
+                    this, ScreenshotExportCoordinator::Priority::Background,
+                    [pixels = std::move(image.image), loaded](const auto& cancellation) mutable {
+                        return prepareImage(std::move(pixels), loaded, cancellation);
+                    },
+                    finish);
+                if (!impl.job.isValid())
+                    finish(loadingFailure(loaded, ScreenshotExportFailureStage::Queue,
+                                          "Image loading could not be started. Try again"));
+            }))
+        finish(loadingFailure(loaded, ScreenshotExportFailureStage::Queue,
+                              "Image loading could not be started. Try again"));
 }
 
 void ImageSplitWindow::presentImage(QImage image, QString originalFileName, QDateTime createdUtc) {
@@ -868,31 +1098,9 @@ void ImageSplitWindow::replaceFile(const QString& path) {
     d.beginLoading();
     const auto token = d.generation;
     auto loaded = std::make_shared<LoadedImage>();
-    const auto reader = d.services.readFile;
     d.job = ScreenshotExportCoordinator::shared().submit(
         this, ScreenshotExportCoordinator::Priority::Background,
-        [path, loaded, reader](const ScreenshotExportCancellation& cancellation) {
-            const auto cancelled = [&cancellation] {
-                return cancellation.isCancellationRequested();
-            };
-            QImage image;
-            if (reader) {
-                image = reader(path, cancelled).value_or(QImage());
-            } else {
-                QString error;
-                loaded->reservation = reserveImageStitchingImport(0, &error);
-                if (loaded->reservation)
-                    image = readImageImportFile(
-                        path, std::nullopt, cancelled, [loaded, &error](qint64 bytes) {
-                            return loaded->reservation->resize(bytes, &error);
-                        });
-                if (image.isNull() && !error.isEmpty())
-                    return loadingFailure(
-                        loaded, ScreenshotExportFailureStage::Source,
-                        "The image is too large or there is not enough memory to load it");
-            }
-            return prepareImage(std::move(image), loaded, cancellation);
-        },
+        readSplitFile(path, d.services, loaded),
         [this, path, loaded, token](ScreenshotExportTaskResult result) {
             m_impl->finishLoading(loaded, QFileInfo(path).fileName(), {}, true, token,
                                   std::move(result));
@@ -922,22 +1130,32 @@ void ImageSplitWindow::paste() {
         replaceFile(paths.first());
         return;
     }
-    auto loaded = std::make_shared<LoadedImage>();
-    loaded->reservation = reserveImageStitchingImport(0);
-    bool rejected = !loaded->reservation;
+    auto reservation = reserveImageStitchingImport(0);
+    bool rejected = !reservation;
     auto snapshot = ScreenshotClipboardContentReader::snapshotImage(
-        clipboard, editor()->devicePixelRatioF(), [loaded, &rejected](qint64 bytes) {
-            rejected = rejected || !loaded->reservation || !loaded->reservation->resize(bytes);
+        clipboard, editor()->devicePixelRatioF(), [&reservation, &rejected](qint64 bytes) {
+            rejected = rejected || !reservation->resize(bytes);
             return !rejected;
         });
     if (!snapshot && !rejected)
         return;
+    if (rejected)
+        snapshot.reset();
+    loadImageSnapshot(std::move(snapshot), std::move(reservation));
+}
+
+void ImageSplitWindow::loadImageSnapshot(
+    std::optional<ScreenshotClipboardContentSnapshot> snapshot,
+    std::shared_ptr<ImageStitchingImportReservation> reservation) {
+    auto& d = *m_impl;
+    auto loaded = std::make_shared<LoadedImage>();
+    loaded->reservation = std::move(reservation);
     d.beginLoading();
     const auto token = d.generation;
     const auto fail = [this, loaded, token](ScreenshotExportTaskResult result) {
         m_impl->finishLoading(loaded, {}, {}, true, token, std::move(result));
     };
-    if (rejected) {
+    if (!snapshot || !loaded->reservation) {
         fail(loadingFailure(loaded, ScreenshotExportFailureStage::Source,
                             "The image is too large or there is not enough memory to load it"));
         return;
@@ -966,33 +1184,17 @@ void ImageSplitWindow::paste() {
                             "Image loading could not be started. Try again"));
 }
 void ImageSplitWindow::saveAll() {
-    if (!m_impl->unavailable() && m_impl->editor->commitPendingSettings())
-        m_impl->choose(true);
+    m_impl->requestOutput(Impl::OutputAction::Save);
 }
 void ImageSplitWindow::stitchToPdf() {
-    auto& d = *m_impl;
-    if (d.unavailable() || !d.services.stitchToPdf || !d.editor->commitPendingSettings())
-        return;
-    ImageSplitSnapshot snapshot{d.document->image(), d.document->layout(), d.sourceName,
-                                d.imageReservation};
-    if (d.services.stitchToPdf(std::move(snapshot))) {
-        d.error.clear();
-        d.status = Impl::Status::None;
-    } else {
-        d.error = splitText("Image stitching is busy. Try again when it finishes");
-        d.status = Impl::Status::StitchError;
-    }
-    d.showStatus();
+    m_impl->requestOutput(Impl::OutputAction::Pdf);
 }
 void ImageSplitWindow::requestClose() {
     if (m_impl->closing || m_impl->confirming)
         return;
     const auto close = [this](bool accepted) {
-        if (accepted) {
-            m_impl->closing = true;
-            m_impl->cancelWork();
-            m_impl->modal->reject();
-        }
+        if (accepted)
+            shutdown();
     };
     if (m_impl->document->image().isNull())
         close(true);
@@ -1002,12 +1204,11 @@ void ImageSplitWindow::requestClose() {
 void ImageSplitWindow::shutdown() {
     if (!m_impl || m_impl->closing)
         return;
-    m_impl->closing = true;
-    m_impl->cancelWork();
+    m_impl->endSession();
     m_impl->modal->reject();
 }
 bool ImageSplitWindow::busy() const {
-    return m_impl->exporting;
+    return m_impl->exporting || m_impl->editor->calculating();
 }
 bool ImageSplitWindow::loading() const {
     return m_impl->importing;
@@ -1053,6 +1254,51 @@ void ImageSplitWindowCoordinator::presentSource(ImageSplitSource source) {
     if (auto* window = createWindow())
         window->presentSource(std::move(source));
 }
+
+void ImageSplitWindowCoordinator::presentFiles(const QStringList& paths, bool skipUnreadable) {
+    if (m_shutdown)
+        return;
+    for (const auto& path : paths) {
+        if (!skipUnreadable) {
+            auto* window = createWindow();
+            if (!window)
+                break;
+            window->m_impl->present();
+            window->replaceFile(path);
+            continue;
+        }
+        auto loaded = std::make_shared<LoadedImage>();
+        if (!m_fileImports.enqueue(
+                ScreenshotExportCoordinator::Priority::Background,
+                readSplitFile(path, m_services, loaded), [this, path, loaded](auto result) {
+                    if (!result.succeeded())
+                        return;
+                    const QPointer<ImageSplitWindow> window = createWindow();
+                    if (!window)
+                        return;
+                    auto& impl = *window->m_impl;
+                    impl.finishLoading(loaded, QFileInfo(path).fileName(), {}, false,
+                                       impl.generation, std::move(result));
+                    if (window && !window->document()->image().isNull())
+                        impl.present();
+                    else if (window) {
+                        m_windows.removeAll(window);
+                        window->deleteLater();
+                    }
+                }))
+            break;
+    }
+}
+
+void ImageSplitWindowCoordinator::presentDroppedImage(
+    ScreenshotClipboardContentSnapshot snapshot,
+    std::shared_ptr<ImageStitchingImportReservation> reservation) {
+    if (auto* window = createWindow()) {
+        window->m_impl->present();
+        window->loadImageSnapshot(std::move(snapshot), std::move(reservation));
+    }
+}
+
 void ImageSplitWindowCoordinator::presentSelectedFiles(
     std::shared_ptr<platform::SelectedFileBackend> backend, platform::SelectedFileTarget target) {
     auto* window = createWindow();
@@ -1128,6 +1374,7 @@ void ImageSplitWindowCoordinator::presentPinnedRecord(const QString& recordId) {
 }
 void ImageSplitWindowCoordinator::shutdown() {
     m_shutdown = true;
+    m_fileImports.cancel();
     const auto active = m_windows;
     for (const auto& window : active)
         if (window)

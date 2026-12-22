@@ -8,7 +8,7 @@
 #include "snowimagecodecbridge.h"
 #include "pinned_animation_fixtures.h"
 #include "pinned_animation_native_fixtures.h"
-#include "snow_draw_engine_qt/snow_canvas_image.h"
+#include "snow_draw_qt/snow_canvas_image.h"
 #include "snow_shot/image/supportedimagefiles.h"
 #include "bmp_import_fixtures.h"
 #include "../../test-support/virtualmemory.h"
@@ -110,6 +110,24 @@ void clipboardImagesTakePriorityOverAccompanyingFiles() {
     }
     require(ScreenshotClipboardContentReader::filePathsForImport(nullptr).isEmpty(),
             "missing clipboard MIME data must not offer file imports");
+
+    class TextOnlyMimeData final : public QMimeData {
+      public:
+        bool hasFormat(const QString& type) const override {
+            if (type == QStringLiteral("text/uri-list"))
+                return false;
+            return QMimeData::hasFormat(type);
+        }
+        QStringList formats() const override {
+            ++formatRequests;
+            return QMimeData::formats();
+        }
+        mutable int formatRequests = 0;
+    } textOnly;
+    textOnly.setText(QStringLiteral("clipboard text"));
+    require(ScreenshotClipboardContentReader::filePathsForImport(&textOnly).isEmpty() &&
+                textOnly.formatRequests == 0,
+            "clipboard file routing must skip image format discovery when no URLs are offered");
 }
 
 void imageFilesDecodeByContent() {
@@ -223,6 +241,29 @@ void tiffFilesAndMimeDataPreservePixels() {
                 snow_shot::image_codec::encodeToDevice(pixels, &buffer, options.format, options,
                                                        &error),
             "encode a TIFF import fixture with straight alpha");
+
+#ifdef Q_OS_MACOS
+    ScreenshotClipboardContentSnapshot native;
+    native.nativeTiff = bytes;
+    const auto nativeReference = ScreenshotClipboardContentReader::decode(native);
+    const auto rasterOnlyBudget = bytes.size() + pixels.width() * pixels.height() * 8;
+    require(!ScreenshotClipboardContentReader::decode(
+                native, {},
+                [rasterOnlyBudget](qint64 requested) { return requested <= rasterOnlyBudget; }),
+            "native TIFF decode must reserve conversion storage beyond a single raster");
+    QList<qint64> reservations;
+    const auto nativeBudgeted =
+        ScreenshotClipboardContentReader::decode(native, {}, [&reservations](qint64 requested) {
+            reservations.append(requested);
+            return true;
+        });
+    require(reservations.size() >= 2 && reservations.first() == bytes.size() &&
+                reservations.last() > rasterOnlyBudget,
+            "native TIFF decode must account for both retained bytes and conversion storage");
+    require(nativeReference && nativeBudgeted && nativeBudgeted->image == nativeReference->image &&
+                nativeBudgeted->image.colorSpace() == nativeReference->image.colorSpace(),
+            "the budgeted native TIFF conversion must preserve pixels and the color profile");
+#endif
 
     QMimeData mime;
     mime.setData(QStringLiteral("image/tiff"), bytes);
@@ -441,6 +482,28 @@ void firstFrameFilesKeepCompositionProfilesAndRevisionChecks() {
     require(files.size() == 1 &&
                 ScreenshotClipboardContentReader::decodeImageFile(files.first()).isNull(),
             "first-frame-only decoding rejects malformed image files");
+
+    const auto largePath = directory.filePath(QStringLiteral("large-still.bmp"));
+    QImage pixels(1024, 1024, QImage::Format_RGB32);
+    const QColor color(28, 91, 187);
+    pixels.fill(color);
+    require(pixels.save(largePath, "BMP"), "write a multi-chunk image fixture");
+    const auto large = ScreenshotClipboardContentReader::snapshotLocalFiles({largePath});
+    require(large.size() == 1 && large.first().size > 2 * 1024 * 1024,
+            "the large fixture must span multiple reads");
+    int readPolls = 0;
+    int admissions = 0;
+    const auto interrupted = ScreenshotClipboardContentReader::decodeImageFile(
+        large.first(), [&] { return admissions > 0 && ++readPolls == 2; },
+        [&](qint64) {
+            ++admissions;
+            return true;
+        });
+    require(interrupted.isNull() && readPolls == 2 && admissions == 1,
+            "cancel a large import between reads before admitting the decoded raster");
+    const auto decoded = ScreenshotClipboardContentReader::decodeImageFile(large.first());
+    require(decoded.size() == pixels.size() && decoded.pixelColor(975, 975) == color,
+            "a multi-chunk import retains pixels after its encoded snapshot is released");
 }
 
 void animationReplacementPreparationIsAtomicAndWorkerSafe() {
@@ -856,7 +919,7 @@ void documentFilesPreserveLiteralAndRenderedContent() {
         }
         require(QFile::remove(path), "remove the external source after import");
         const auto restored = ScreenshotClipboardContentReader::renderOriginalText(
-            content->originalContent, 1.5, Qt::red);
+            content->originalContent, 1.5, {.baseColor = Qt::red});
         require(restored && restored->plainText == content->plainText &&
                     restored->image == content->image,
                 "restoring captured documents preserves rendering without the external file");
@@ -1074,28 +1137,28 @@ void automationAdmissionPrecedesDecodeAndRasterization() {
     text.text = QStringLiteral("A source with a bounded raster");
     const auto layoutBytes = text.text.size() * 34;
     maximum = 0;
-    require(!ScreenshotClipboardContentReader::renderOriginalText(text, 1.0, {},
-                                                                  [&](qint64 bytes) {
-                                                                      maximum =
-                                                                          std::max(maximum, bytes);
-                                                                      return bytes <= layoutBytes;
-                                                                  }) &&
+    const auto admitLayout = [&](qint64 bytes) {
+        maximum = std::max(maximum, bytes);
+        return bytes <= layoutBytes;
+    };
+    require(!ScreenshotClipboardContentReader::renderOriginalText(text, 1.0,
+                                                                  {.allocate = admitLayout}) &&
                 maximum > layoutBytes,
             "text layout and raster allocation have separate admission boundaries");
 
     text.html = QStringLiteral("before <img src=\"data:image/png;base64,%1\"> after")
                     .arg(QString::fromLatin1(encoded.toBase64()));
     maximum = 0;
-    require(ScreenshotClipboardContentReader::renderOriginalText(
-                text, 1.0, {},
-                [&](qint64 bytes) {
-                    maximum = std::max(maximum, bytes);
-                    return true;
-                }).has_value() &&
-                maximum >= 64 * 32 * 8,
-            "embedded data images participate in formatted-text admission");
+    const auto measure = [&](qint64 bytes) {
+        maximum = std::max(maximum, bytes);
+        return true;
+    };
+    require(
+        ScreenshotClipboardContentReader::renderOriginalText(text, 1.0, {.allocate = measure}) &&
+            maximum >= 64 * 32 * 8,
+        "embedded data images participate in formatted-text admission");
     require(!ScreenshotClipboardContentReader::renderOriginalText(
-                text, 1.0, {}, [](qint64 bytes) { return bytes < 64 * 32 * 8; }),
+                text, 1.0, {.allocate = [](qint64 bytes) { return bytes < 64 * 32 * 8; }}),
             "embedded image admission failure does not silently render incomplete HTML");
 }
 
@@ -1594,7 +1657,7 @@ void pinnedTextStylesPreserveFormattingAndSnapshots() {
             style.textColor,
         "unstyled text materializes the captured foreground including alpha");
     const auto restored = ScreenshotClipboardContentReader::renderOriginalText(
-        content->originalContent, 2.0, Qt::red);
+        content->originalContent, 2.0, {.baseColor = Qt::red});
     require(restored && restored->image == content->image &&
                 restored->originalContent.text == snapshot.text,
             "restoring captured text ignores later palette defaults and retains original source");
@@ -1718,7 +1781,7 @@ void intrinsicHtmlWidthPreservesTheEntireRaster() {
                                 documentSize.height(),
                         "the raster must contain the entire selectable document at every DPI");
                 const auto restored = ScreenshotClipboardContentReader::renderOriginalText(
-                    content->originalContent, dpr);
+                    content->originalContent, dpr, {});
                 require(restored && restored->image == content->image,
                         "restoring and exporting intrinsic HTML must preserve its full width");
             }
@@ -1779,8 +1842,8 @@ void intrinsicHtmlWidthRespectsRasterLimits() {
     require(!ScreenshotClipboardContentReader::decode(snapshot, {}, admit) && rejectedRaster,
             "allocation admission must account for the full intrinsic raster width");
     rejectedRaster = false;
-    require(!ScreenshotClipboardContentReader::renderOriginalText(content->originalContent, 1.0, {},
-                                                                  admit) &&
+    require(!ScreenshotClipboardContentReader::renderOriginalText(content->originalContent, 1.0,
+                                                                  {.allocate = admit}) &&
                 rejectedRaster,
             "restoring intrinsic HTML must enforce the same raster admission");
 }
@@ -1907,7 +1970,7 @@ void nativeDibSnapshotDecodesOffClipboard() {
     pixels[0] = 0xff0000ff; // bottom row: blue, red
     pixels[1] = 0xffff0000;
     pixels[2] = 0xff00ff00; // top row: green, white
-    pixels[3] = 0xffffffff;
+    pixels[3] = 0x8064c832;
 
     for (const int maskOrder : {0, 1, 2}) {
         QByteArray payload = bytes;
@@ -1925,10 +1988,10 @@ void nativeDibSnapshotDecodesOffClipboard() {
         require(decoded.has_value() && decoded->image.size() == QSize(2, 2),
                 "native DIB snapshot should decode into an image");
         require(decoded->image.pixelColor(0, 0) == QColor(Qt::green) &&
-                    decoded->image.pixelColor(1, 0) == QColor(Qt::white) &&
+                    decoded->image.pixel(1, 0) == qPremultiply(QRgb(0x8064c832)) &&
                     decoded->image.pixelColor(0, 1) == QColor(Qt::blue) &&
                     decoded->image.pixelColor(1, 1) == QColor(Qt::red),
-                "native DIB snapshot should preserve orientation and channels");
+                "native DIB snapshot should preserve orientation and premultiply alpha");
         if (maskOrder != 0) {
             // Declare the table so truncation is unambiguous: an undeclared
             // partial table is indistinguishable from pixels and trailing data.
@@ -1983,6 +2046,49 @@ void nativeDibMaskColoredPixelsRemainPixels() {
 #include "pinned_color_swatch_content_tests.h"
 } // namespace
 
+void textThumbnailsPreserveLayoutWithBoundedRasters() {
+    for (const bool html : {false, true}) {
+        ScreenshotClipboardOriginalContent content;
+        if (html)
+            content.html =
+                QStringLiteral("<table width='1500'><tr><td>Wide table</td></tr></table>");
+        else
+            content.text = QStringLiteral("A long pinned text line\n").repeated(120);
+        const auto full = ScreenshotClipboardContentReader::renderOriginalText(content, 2.0, {});
+        QSize naturalSize;
+        const auto thumbnail = ScreenshotClipboardContentReader::renderOriginalText(
+            content, 2.0, {.thumbnailSize = QSize(260, 156)}, &naturalSize);
+        require(full && thumbnail && naturalSize == full->image.size() &&
+                    thumbnail->image.width() <= 260 && thumbnail->image.height() <= 156 &&
+                    thumbnail->image.sizeInBytes() < full->image.sizeInBytes() &&
+                    thumbnail->formattedDocument->size() == full->formattedDocument->size(),
+                "text thumbnails preserve layout and natural dimensions with a bounded raster");
+        require(!ScreenshotClipboardContentReader::renderOriginalText(content, 2.0,
+                                                                      {.thumbnailSize = QSize{}}),
+                "invalid thumbnail sizes must never allocate a full raster");
+        for (const bool bounded : {false, true}) {
+            ScreenshotClipboardContentReader::TextRenderOptions options;
+            if (bounded)
+                options.thumbnailSize = QSize(260, 156);
+            bool cancelled = true;
+            int admissions = 0;
+            options.cancelled = [&] { return cancelled; };
+            options.allocate = [&](qint64) {
+                ++admissions;
+                cancelled = true;
+                return true;
+            };
+            require(!ScreenshotClipboardContentReader::renderOriginalText(content, 2.0, options) &&
+                        admissions == 0,
+                    "cancelled previews skip document layout");
+            cancelled = false;
+            require(!ScreenshotClipboardContentReader::renderOriginalText(content, 2.0, options) &&
+                        admissions == 1,
+                    "cancellation during layout admission prevents raster allocation");
+        }
+    }
+}
+
 int main(int argc, char** argv) {
     QApplication application(argc, argv);
     QApplication::setQuitOnLastWindowClosed(false);
@@ -1993,6 +2099,9 @@ int main(int argc, char** argv) {
         "offscreen document tests require proportional and monospace fonts");
     QApplication::setFont(QFont(QStringLiteral("Segoe UI")));
 #endif
+    textThumbnailsPreserveLayoutWithBoundedRasters();
+    if (application.arguments().contains(QStringLiteral("--thumbnail-only")))
+        return EXIT_SUCCESS;
     if (application.arguments().contains(QStringLiteral("--color-swatch-only"))) {
         pinnedColorSwatchContentTests();
         return EXIT_SUCCESS;

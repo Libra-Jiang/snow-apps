@@ -1,7 +1,7 @@
 use std::io::{self, Read, Write};
 
 pub const MAGIC: [u8; 4] = *b"SOCR";
-pub const VERSION: u16 = 7;
+pub const VERSION: u16 = 8;
 pub const MAX_FRAME: usize = 1024 * 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -27,6 +27,8 @@ pub enum Kind {
     DiscardImage = 18,
     ConfigureAcceleration = 19,
     AccelerationReady = 20,
+    GroupParagraphs = 21,
+    ParagraphsComplete = 22,
 }
 
 impl TryFrom<u16> for Kind {
@@ -53,6 +55,8 @@ impl TryFrom<u16> for Kind {
             18 => Ok(Self::DiscardImage),
             19 => Ok(Self::ConfigureAcceleration),
             20 => Ok(Self::AccelerationReady),
+            21 => Ok(Self::GroupParagraphs),
+            22 => Ok(Self::ParagraphsComplete),
             _ => Err(io::Error::new(
                 io::ErrorKind::InvalidData,
                 "unknown OCR protocol message",
@@ -158,9 +162,12 @@ impl<'a> Decoder<'a> {
     pub fn u64(&mut self) -> io::Result<u64> {
         Ok(u64::from_le_bytes(self.take(8)?.try_into().unwrap()))
     }
-    pub fn string(&mut self) -> io::Result<String> {
+    pub fn f32(&mut self) -> io::Result<f32> {
+        Ok(f32::from_le_bytes(self.take(4)?.try_into().unwrap()))
+    }
+    pub fn string(&mut self) -> io::Result<&'a str> {
         let length = self.u32()? as usize;
-        String::from_utf8(self.take(length)?.to_vec()).map_err(|_| {
+        std::str::from_utf8(self.take(length)?).map_err(|_| {
             io::Error::new(
                 io::ErrorKind::InvalidData,
                 "OCR payload string is not UTF-8",
@@ -190,6 +197,17 @@ pub fn put_string(out: &mut Vec<u8>, value: &str) {
 mod tests {
     use super::*;
     use std::io::Cursor;
+
+    #[test]
+    fn decoder_borrows_strings_from_the_request() {
+        let mut payload = Vec::new();
+        put_string(&mut payload, "recognizer.onnx");
+        let mut decoder = Decoder::new(&payload);
+        let path = decoder.string().unwrap();
+        assert!(decoder.done());
+        assert_eq!(path, "recognizer.onnx");
+        assert_eq!(path.as_ptr(), payload[4..].as_ptr());
+    }
 
     #[test]
     fn frame_round_trip() {

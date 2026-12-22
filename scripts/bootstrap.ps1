@@ -217,7 +217,6 @@ if (-not $SkipDependencyInstall) {
           )
         if ($variant -eq "Dynamic") {
             $vcpkgArguments += "--x-feature=full-codecs"
-            if ($Architecture -eq "x64") { $vcpkgArguments += "--x-feature=image-viewer" }
         }
         Invoke-Checked -Command $vcpkgExe -Arguments $vcpkgArguments -WorkingDirectory $repoRoot
     }
@@ -241,7 +240,7 @@ $null = Invoke-Checked -Command $cargo.Source -Arguments @(
 ) -WorkingDirectory (Join-Path $repoRoot "snow-crates")
 $null = Invoke-Checked -Command $cargo.Source -Arguments @(
     "metadata", "--format-version", "1", "--no-deps"
-) -WorkingDirectory (Join-Path $repoRoot "snow_draw_engine_qt")
+) -WorkingDirectory (Join-Path $repoRoot "snow-draw-engine")
 
 $libclangDirectory = Join-Path $toolsRoot "llvm\bin"
 if (-not (Test-Path -LiteralPath (Join-Path $libclangDirectory "libclang.dll"))) {

@@ -4,6 +4,8 @@
 #include "snow_shot/presentation/pinnedwindowgroupmanager.h"
 #include "snow_shot/presentation/settings/settingsregistry.h"
 #include "snow_shot/presentation/systemtraycontroller.h"
+#include "snow_shot/presentation/components/icons/iconrenderutils.h"
+#include "snow_shot/presentation/components/icons/snowshoticons.h"
 #include "../src/presentation/services/systemtraymenuposition.h"
 #include "../src/presentation/capture/screenshotcaptureinputblockers.h"
 #include "snow_shot/presentation/mainwindowskincontroller.h"
@@ -149,7 +151,7 @@ void verifyCaptureDismissesTrayMenus(snow_shot::presentation::SystemTrayControll
         }
         require(QApplication::activePopupWidget() == (submenu ? submenu.data() : menu.data()),
                 "the open tray menu must own popup input before capture");
-        require(snow_shot::presentation::closeCaptureInputBlockers(),
+        require(snow_shot::presentation::prepareCaptureInput(),
                 "capture preparation must dismiss the tray menu and any open submenu");
         require(QApplication::activePopupWidget() == nullptr && !menu->isPopupVisible() &&
                     menu->isRetiring(),
@@ -203,18 +205,45 @@ void verifyTraySkinDestruction(snow_shot::presentation::SystemTrayController& co
             "restore skin opacity");
 }
 
+#ifdef Q_OS_MACOS
+void requireScreenshotMenuPalette(QAction* action, const QPalette& palette) {
+    const auto ref = snow_shot::presentation::icons::custom::twotone::ScreenshotFeature();
+    for (const auto mode : {QIcon::Normal, QIcon::Selected, QIcon::Disabled}) {
+        const QColor ink =
+            mode == QIcon::Disabled   ? palette.color(QPalette::Disabled, QPalette::Text)
+            : mode == QIcon::Selected ? palette.color(QPalette::Active, QPalette::HighlightedText)
+                                      : palette.color(QPalette::Active, QPalette::Text);
+        const QSize size(16, 16);
+        const auto icon = action->icon().pixmap(size, 1.0, mode);
+        const auto expected =
+            snow_shot::presentation::icons::renderTintedIconPixmap(ref, size, 1.0, ink, mode);
+        require(!expected.isNull() && icon.toImage() == expected.toImage(),
+                "the screenshot frame should follow its menu state and retain its purple corner");
+    }
+}
+#endif
+
 void verifyConfiguredTrayMenuOptions(snow_shot::presentation::SystemTrayController& controller) {
     using snow_shot::storage::TraySettings;
     using Action = snow_shot::presentation::GlobalShortcutAction;
+    const auto radialId = QStringLiteral("quick.radial-menu");
     const auto stitchId = QStringLiteral("quick.stitch-selected-images");
     const auto splitId = QStringLiteral("quick.split-selected-images");
+    const auto editId = QStringLiteral("quick.edit-selected-images");
+    const auto compressId = QStringLiteral("quick.compress-selected-images");
+    const auto mouseToggleId = QStringLiteral("quick.toggle-global-mouse");
+    const auto defaults = TraySettings().menuOptions();
+    require(!defaults.contains(radialId), "the wheel menu is opt-in");
+    require(!defaults.contains(mouseToggleId), "the mouse toggle is omitted from default settings");
 #ifdef Q_OS_WIN
     const auto topmostId = QStringLiteral("quick.toggle-window-under-cursor-always-on-top");
     require(!TraySettings().menuOptions().contains(topmostId),
             "window-under-cursor topmost starts unchecked in the tray");
 #endif
     require(!TraySettings().menuOptions().contains(stitchId) &&
-                !TraySettings().menuOptions().contains(splitId),
+                !TraySettings().menuOptions().contains(splitId) &&
+                !TraySettings().menuOptions().contains(editId) &&
+                !TraySettings().menuOptions().contains(compressId),
             "selected-image stitching and splitting start unchecked in the tray");
     auto& appStorage = snow_shot::storage::ApplicationStorage::instance();
     require(snow_shot::storage::ExtendedFeaturesSettings().setTranslationPageEnabled(true),
@@ -237,31 +266,60 @@ void verifyConfiguredTrayMenuOptions(snow_shot::presentation::SystemTrayControll
         persisted.append(value.toString());
     }
     require(persisted == options, "loading saved tray selections must preserve every option");
-    controller.setMenuOptions(persisted);
+    controller.setMenuOptions(defaults);
+    controller.setQuickActionChecked(Action::ToggleGlobalMouse, true);
     QPointer<adqt::widgets::AdContextMenu> menu = controller.createContextMenu();
     QApplication::processEvents();
     QStringList visible;
+    QAction* radial = nullptr;
     QAction* stitching = nullptr;
     QAction* splitting = nullptr;
+    QAction* editing = nullptr;
+    QAction* compression = nullptr;
+    QAction* mouseToggle = nullptr;
     for (auto* action : menu->actions()) {
-        if (!action->isSeparator() && action->isVisible())
-            visible.append(action->data().toString());
+#ifdef Q_OS_MACOS
+        if (action->data().toString() == QStringLiteral("quick.screenshot"))
+            requireScreenshotMenuPalette(action, menu->palette());
+#endif
+        if (action->data().toString() == radialId)
+            radial = action;
         if (action->data().toString() == stitchId)
             stitching = action;
         if (action->data().toString() == splitId)
             splitting = action;
+        if (action->data().toString() == compressId)
+            compression = action;
+        if (action->data().toString() == editId)
+            editing = action;
+        if (action->data().toString() == mouseToggleId)
+            mouseToggle = action;
+    }
+    require(mouseToggle && !mouseToggle->isVisible() && mouseToggle->isCheckable() &&
+                mouseToggle->isChecked() &&
+                mouseToggle->text() == QStringLiteral("Disable global mouse"),
+            "the hidden mouse toggle keeps its manual check state when the menu is built");
+    controller.setQuickActionChecked(Action::ToggleGlobalMouse, false);
+    controller.setMenuOptions(persisted);
+    for (auto* action : menu->actions()) {
+        if (!action->isSeparator() && action->isVisible())
+            visible.append(action->data().toString());
     }
     require(visible == options, "the tray must display every persisted selection, including Exit");
     QVector<Action> imageActions;
     QObject::connect(&controller,
                      &snow_shot::presentation::SystemTrayController::quickActionRequested, menu,
                      [&](Action action) { imageActions.append(action); });
-    require(stitching && stitching->isVisible() && splitting && splitting->isVisible(),
+    require(stitching && stitching->isVisible() && splitting && splitting->isVisible() && editing &&
+                editing->isVisible() && compression && compression->isVisible(),
             "selected stitching and splitting tray entries are visible");
     stitching->trigger();
     splitting->trigger();
-    require(imageActions ==
-                QVector<Action>{Action::StitchSelectedImages, Action::SplitSelectedImages},
+    editing->trigger();
+    compression->trigger();
+    require(imageActions == QVector<Action>{Action::StitchSelectedImages,
+                                            Action::SplitSelectedImages, Action::EditSelectedImages,
+                                            Action::CompressSelectedImages},
             "selected-image tray entries dispatch their own action exactly once");
 #ifdef Q_OS_WIN
     QAction* topmost = nullptr;
@@ -270,11 +328,38 @@ void verifyConfiguredTrayMenuOptions(snow_shot::presentation::SystemTrayControll
             topmost = action;
     }
     require(topmost && topmost->isVisible(), "the topmost action can be enabled in the tray");
+    const auto beforeTopmost = imageActions.size();
     topmost->trigger();
-    require(imageActions.size() == 3 &&
+    require(imageActions.size() == beforeTopmost + 1 &&
                 imageActions.last() == Action::ToggleWindowUnderCursorAlwaysOnTop,
             "the optional topmost tray entry dispatches its own action exactly once");
 #endif
+    require(radial && radial->isVisible() && radial->text() == QStringLiteral("Wheel menu") &&
+                adqt::icons::describeIcon(menu->actionIcon(radial)).key.name ==
+                    QStringLiteral("wheel-menu"),
+            "the configured tray entry displays the wheel menu name and icon");
+    radial->trigger();
+    require(imageActions.last() == Action::RadialMenu,
+            "the wheel menu tray entry dispatches its own command");
+    const auto mouseToggleIndex = visible.indexOf(mouseToggleId);
+    require(mouseToggleIndex > 0 &&
+                visible.at(mouseToggleIndex - 1) == QStringLiteral("quick.toggle-global-hotkeys"),
+            "the optional mouse toggle follows the shortcut toggle");
+    const auto priorRequests = imageActions.size();
+    mouseToggle->trigger();
+    require(mouseToggle->isChecked() && imageActions.size() == priorRequests + 1 &&
+                imageActions.last() == Action::ToggleGlobalMouse,
+            "clicking the checkable mouse toggle dispatches its own action");
+    controller.setQuickActionChecked(Action::ToggleGlobalMouse, false);
+    controller.setQuickActionChecked(Action::ToggleGlobalMouse, true);
+    require(mouseToggle->isChecked() && imageActions.size() == priorRequests + 1,
+            "syncing the manual pause mirrors state without dispatching commands");
+    controller.setMenuOptions(defaults);
+    controller.setMenuOptions(defaults);
+    require(!mouseToggle->isVisible() && !mouseToggle->isChecked() &&
+                imageActions.size() == priorRequests + 2 &&
+                imageActions.last() == Action::ToggleGlobalMouse,
+            "hiding the checked mouse toggle requests a resume exactly once");
     menu->dismissPopup();
     drainMenus();
     require(!menu, "the configured tray session retires after dismissal");
@@ -531,20 +616,6 @@ void verifyTraySkins(snow_shot::presentation::SystemTrayController& controller,
             "restore skin settings");
 }
 
-#ifdef Q_OS_MACOS
-bool containsOpaqueColor(const QImage& image, const QColor& color) {
-    for (int y = 0; y < image.height(); ++y) {
-        for (int x = 0; x < image.width(); ++x) {
-            const QColor pixel = image.pixelColor(x, y);
-            if (pixel.alpha() == 255 && pixel.rgb() == color.rgb()) {
-                return true;
-            }
-        }
-    }
-    return false;
-}
-#endif
-
 bool hasTrayMenu() {
     for (auto* widget : QApplication::topLevelWidgets())
         if (widget->objectName() == QStringLiteral("systemTrayMenu"))
@@ -575,6 +646,14 @@ void verifyLazyGroupMenuRefresh() {
                        menuActionNamed(group, QStringLiteral("systemTrayGroupAction-default")),
                        QStringLiteral("Default"), QStringLiteral("20/20"),
                        "submenu opening snapshots the latest pending counts");
+    const auto groupActions = group->actions();
+    require(groupActions.size() == 5 && groupActions.at(1)->isSeparator() &&
+                groupActions.at(2)->objectName() == QStringLiteral("systemTrayNewGroupAction") &&
+                groupActions.at(3)->objectName() ==
+                    QStringLiteral("systemTrayDeleteEmptyGroupsAction") &&
+                groupActions.at(4)->objectName() ==
+                    QStringLiteral("systemTrayDeleteSpecifiedGroupAction"),
+            "the tray group list is followed by a single separator and its group commands");
     groups.completePendingPin(QStringLiteral("lazy-tray-0"));
     QCoreApplication::processEvents();
     requireGroupAction(
@@ -851,6 +930,9 @@ void verifyTrayClickActions() {
                                    QStringLiteral("show_main_window"),
                                    QStringLiteral("screenshot_copy"),
                                    QStringLiteral("screenshot_fixed"),
+                                   QStringLiteral("pin_clipboard_content"),
+                                   QStringLiteral("restore_last_closed_windows"),
+                                   QStringLiteral("hide_show_all_windows"),
                                    QStringLiteral("open_capture_history"),
                                    QStringLiteral("open_pin_to_screen_management"),
                                    QStringLiteral("open_function_settings")};
@@ -880,6 +962,12 @@ void verifyTrayClickActions() {
             } else if (action == QStringLiteral("screenshot_fixed")) {
                 expected.push_back(
                     snow_shot::presentation::GlobalShortcutAction::ScreenshotPinToScreen);
+            } else if (action == QStringLiteral("pin_clipboard_content")) {
+                expected.push_back(GlobalShortcutAction::PinClipboardContent);
+            } else if (action == QStringLiteral("restore_last_closed_windows")) {
+                expected.push_back(GlobalShortcutAction::RestoreLastClosedWindows);
+            } else if (action == QStringLiteral("hide_show_all_windows")) {
+                expected.push_back(GlobalShortcutAction::HideShowAllWindows);
             } else if (action == QStringLiteral("open_capture_history")) {
                 expected.push_back(GlobalShortcutAction::OpenCaptureHistory);
             } else if (action == QStringLiteral("open_pin_to_screen_management")) {
@@ -1510,14 +1598,7 @@ int main(int argc, char* argv[]) {
     requireActionText(screenshotMenuAction, QStringLiteral("Screenshot"),
                       "Screenshot should use its catalog label");
 #ifdef Q_OS_MACOS
-    const QImage screenshotMenuIcon =
-        screenshotMenuAction->icon().pixmap(QSize(32, 32), QIcon::Normal).toImage();
-    require(containsOpaqueColor(screenshotMenuIcon,
-                                menu->palette().color(QPalette::Active, QPalette::Text)) &&
-                containsOpaqueColor(screenshotMenuIcon, QColor(QStringLiteral("#9254de"))) &&
-                !containsOpaqueColor(screenshotMenuIcon, QColor(QStringLiteral("#1677ff"))),
-            "the native screenshot menu icon must use menu foreground with only its fixed purple "
-            "accent");
+    requireScreenshotMenuPalette(screenshotMenuAction, menu->palette());
 #endif
     requireActionText(delayedScreenshotMenuAction, QStringLiteral("Run after 3 seconds"),
                       "Delayed screenshot should use the canonical shortcut title");
@@ -1934,6 +2015,14 @@ int main(int argc, char* argv[]) {
             "the manager-driven check sync must mirror the enabled state");
     controller.setQuickActionChecked(
         snow_shot::presentation::GlobalShortcutAction::ToggleGlobalShortcuts, true);
+    controller.setMenuOptions({QStringLiteral("quick.screenshot"), QStringLiteral("tray.exit")},
+                              true);
+    require(!shortcutToggleMenuAction->isVisible() && shortcutToggleMenuAction->isChecked() &&
+                quickActions.size() == 2,
+            "a remote tray layout can hide the toggle without changing the local input pause");
+    controller.setMenuOptions(defaultMenuOptions, true);
+    require(shortcutToggleMenuAction->isVisible() && shortcutToggleMenuAction->isChecked(),
+            "restoring the remote toggle reflects the same local pause state");
     controller.setMenuOptions({QStringLiteral("quick.screenshot"), QStringLiteral("tray.exit")});
     const QList<QAction*> compactVisibleActions = visibleActions();
     require(compactVisibleActions.size() == 3 && compactVisibleActions.at(1)->isSeparator() &&
@@ -1975,12 +2064,18 @@ int main(int argc, char* argv[]) {
     for (const auto& entry :
          {std::pair{QStringLiteral("quick.open-pin-to-screen-management"),
                     snow_shot::presentation::GlobalShortcutAction::OpenPinToScreenManagement},
+          std::pair{QStringLiteral("quick.radial-menu"),
+                    snow_shot::presentation::GlobalShortcutAction::RadialMenu},
           std::pair{QStringLiteral("quick.global-canvas"),
                     snow_shot::presentation::GlobalShortcutAction::GlobalCanvas},
           std::pair{QStringLiteral("quick.stitch-selected-images"),
                     snow_shot::presentation::GlobalShortcutAction::StitchSelectedImages},
           std::pair{QStringLiteral("quick.split-selected-images"),
-                    snow_shot::presentation::GlobalShortcutAction::SplitSelectedImages}}) {
+                    snow_shot::presentation::GlobalShortcutAction::SplitSelectedImages},
+          std::pair{QStringLiteral("quick.edit-selected-images"),
+                    snow_shot::presentation::GlobalShortcutAction::EditSelectedImages},
+          std::pair{QStringLiteral("quick.compress-selected-images"),
+                    snow_shot::presentation::GlobalShortcutAction::CompressSelectedImages}}) {
         auto* optionalAction = actionForId(entry.first);
         require(optionalAction != nullptr && !optionalAction->isVisible(),
                 "optional quick actions must start hidden");

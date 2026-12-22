@@ -1,5 +1,6 @@
 #include "snow_shot/presentation/screenshottoolbarlayoutmodel.h"
 #include "snow_shot/presentation/components/storagestatussettingswidget.h"
+#include "snow_shot/presentation/components/settingspagewidget.h"
 #include "snow_shot/presentation/components/formfields.h"
 #include "snow_shot/presentation/components/customaimodelssettingswidget.h"
 #include "snow_shot/presentation/components/settingscustomwidget.h"
@@ -9,10 +10,12 @@
 #include "snow_shot/presentation/settings/settingsruntimesession.h"
 #include "snow_shot/storage/applicationstorage.h"
 #include "snow_shot/presentation/globalshortcutmanager.h"
+#include "snow_shot/presentation/screenshotclipboardservice.h"
 
 #include "antd_icons.h"
 #include "theme/theme_manager.h"
 #include "widgets/alert.h"
+#include "widgets/button.h"
 #include "widgets/descriptions.h"
 #include "widgets/field_group.h"
 #include "widgets/form.h"
@@ -33,6 +36,9 @@
 #include <QClipboard>
 #include <QMimeData>
 #include <QFile>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QDirIterator>
 #include <QElapsedTimer>
 #include <QThread>
 #include <QUrl>
@@ -159,6 +165,7 @@ class FakeSettingsBackend final : public settings::SettingsBackend {
         m_status.writeAvailable = true;
         m_status.effectiveMode = storage::StorageMode::ApplicationData;
         m_status.effectiveDirectory = QStringLiteral("C:/storage-status-widget-tests");
+        m_status.paths.defaultDirectory = m_status.effectiveDirectory;
         m_status.historyUsage.entryCount = 3;
         m_status.appUsage.historyBytes = 1024;
         m_status.appUsage.pinnedWindowBytes = 2048;
@@ -271,12 +278,13 @@ class FakeSettingsBackend final : public settings::SettingsBackend {
     }
     settings::SettingsActionState
     actionState(settings::SettingsActionBinding binding) const override {
-        if (binding == settings::SettingsActionBinding::CopyTodayLog)
+        if (binding == settings::SettingsActionBinding::ExportLogs)
             return {!m_status.diagnostics.exporting, m_status.diagnostics.exporting};
         return {true, false};
     }
-    bool triggerAction(settings::SettingsActionBinding, const QString& = {},
+    bool triggerAction(settings::SettingsActionBinding binding, const QString& = {},
                        bool = false) override {
+        actions.append(binding);
         return true;
     }
     storage::StorageStatus storageStatus() const override {
@@ -305,6 +313,7 @@ class FakeSettingsBackend final : public settings::SettingsBackend {
         emit synchronized();
     }
 
+    QVector<settings::SettingsActionBinding> actions;
     int migrations = 0;
     bool requestedMigration = false;
     QString requestedDirectory;
@@ -377,7 +386,7 @@ void widgetUsesDescriptionsTitleAndThemeSpacing() {
     const adqt::theme::ResolvedTheme theme =
         adqt::theme::ThemeManager::instance().resolve(descriptions);
     const int expectedTitleMargin =
-        std::max(0, qRound(theme.theme.metrics.fontSizeSM * theme.theme.metrics.lineHeightSM));
+        std::max(0, qRound(theme.values.fontSizeSM * theme.values.lineHeightSM));
     require(headerMargins.bottom() - headerMargins.top() == expectedTitleMargin,
             "the overall title bottom margin must follow the theme metric");
     require(expectedTitleMargin > 0, "the theme metric must reserve space below the title");
@@ -418,17 +427,15 @@ void widgetRendersAppUsageBreakdown() {
     QLabel* mode = widget.findChild<QLabel*>(QStringLiteral("settings-status-value-mode"));
     QLabel* error = widget.findChild<QLabel*>(QStringLiteral("settings-status-value-error"));
     require(total != nullptr && history != nullptr && entries != nullptr && pinned != nullptr &&
-                ocr != nullptr && thumbnails != nullptr && recordingTemp != nullptr &&
+                ocr != nullptr && thumbnails == nullptr && recordingTemp != nullptr &&
                 other != nullptr && location != nullptr && mode != nullptr && error != nullptr,
-            "all storage status rows must exist");
+            "storage status keeps active categories and removes the obsolete thumbnail row");
 
     require(total->text() == QStringLiteral("8.00 MiB"), "total usage must be formatted");
     require(history->text() == QStringLiteral("1.00 KiB"), "history usage must be formatted");
     require(entries->text() == QStringLiteral("3"), "entry count must be rendered");
     require(pinned->text() == QStringLiteral("2.00 KiB"), "pinned window usage must be formatted");
     require(ocr->text() == QStringLiteral("5.00 MiB"), "ocr usage must be formatted");
-    require(thumbnails->text() == QStringLiteral("512 B"),
-            "thumbnail cache usage must be formatted");
     require(recordingTemp->text() == QStringLiteral("3.00 MiB"),
             "recording temp usage must be formatted");
     require(other->text() == QStringLiteral("128 B"), "other usage must be formatted");
@@ -835,7 +842,7 @@ void recordingToolbarToolsCanMoveStackHideAndReset() {
     require(
         surface != nullptr && hidden != nullptr && guidance != nullptr &&
             surface->accessibleName() == QStringLiteral("Recording toolbar preview") &&
-            guidance->text().contains(QStringLiteral("Recording duration and Separator component")),
+            guidance->text().contains(QStringLiteral("Recording duration and separator component")),
         "recording editor must explain its two standalone controls");
     const auto buttonFor = [&editor](const QString& id) {
         auto* button = editor->findChild<QAbstractButton*>(
@@ -924,7 +931,7 @@ void recordingToolbarToolsCanMoveStackHideAndReset() {
     require(buttonFor(QStringLiteral("start-stop"))->accessibleName() ==
                     QStringLiteral("Translated: Start / stop recording") &&
                 buttonFor(QStringLiteral("copy"))->toolTip() ==
-                    QStringLiteral("Translated: Copy recording content") &&
+                    QStringLiteral("Translated: Copy recording") &&
                 surface->accessibleName() ==
                     QStringLiteral("Translated: Recording toolbar preview") &&
                 guidance->text().startsWith(QStringLiteral("Translated: ")),
@@ -1092,7 +1099,20 @@ void pinnedToolbarExportToolsCanMoveAndHideByDrop() {
             "pinned toolbar editor test must restore the original layout");
 }
 
-void diagnosticsStateAndCopyFeedback() {
+class LogExportTranslator final : public QTranslator {
+  public:
+    QString translate(const char* context, const char* source, const char*, int) const override {
+        if (QByteArray(context) == "SettingsCatalog") {
+            if (QByteArray(source) == "Export logs")
+                return QStringLiteral("Translated export logs");
+            if (QByteArray(source) == "Copy")
+                return QStringLiteral("Translated copy");
+        }
+        return {};
+    }
+};
+
+void diagnosticsStateAndExportRow() {
     const auto registry = storageStatusRegistry();
     FakeSettingsBackend backend;
     settings::SettingsRuntimeSession session(registry, backend);
@@ -1109,26 +1129,59 @@ void diagnosticsStateAndCopyFeedback() {
     auto* location =
         widget.findChild<QLabel*>(QStringLiteral("settings-status-value-log-location"));
     auto* usage = widget.findChild<QLabel*>(QStringLiteral("settings-status-value-diagnostics"));
-    auto* copy =
-        widget.findChild<QAbstractButton*>(QStringLiteral("settings-storage-copy-today-log"));
+    require(!widget.findChild<QAbstractButton*>(QStringLiteral("settings-storage-copy-today-log")),
+            "the old daily-log button is removed");
     require(location && location->text() == status.diagnostics.directory && location->wordWrap(),
             "log path wraps without shortening");
     require(location->textInteractionFlags().testFlag(Qt::TextSelectableByMouse),
             "log path selectable");
     require(usage && usage->text() == QStringLiteral("2.00 KiB"), "diagnostics bytes visible");
-    require(copy && !copy->isEnabled(), "repeat activation blocked during export");
+    const auto& builtIn = settings::builtInSettingsRegistry();
+    settings::SettingsRuntimeSession pageSession(builtIn, backend);
+    SettingsPageWidget page(builtIn, QStringLiteral("files-history"), pageSession);
+    page.resize(900, 1000);
+    page.show();
+    page.reveal({QStringLiteral("files-history"), QStringLiteral("storage-status"),
+                 QStringLiteral("storage.export-logs")});
+    flushEvents();
+    auto* copy = page.findChild<adqt::widgets::AdButton*>(
+        QStringLiteral("settings-control-storage-export-logs"));
+    auto* clear = page.findChild<adqt::widgets::AdButton*>(
+        QStringLiteral("settings-control-storage-clear-recording-temp"));
+    require(!page.findChild<adqt::widgets::AdButton*>(
+                QStringLiteral("settings-control-storage-clear-thumbnails")),
+            "retired thumbnail cache cleanup stays absent from the settings page");
+    require(copy && clear && copy->text() == QStringLiteral("Copy") && !copy->isEnabled() &&
+                copy->busy(),
+            "standard export row has a Copy button and blocks repeat activation during export");
+    require(copy->mapTo(&page, QPoint()).y() < clear->mapTo(&page, QPoint()).y() &&
+                copy->mapTo(&page, QPoint()).x() + copy->width() ==
+                    clear->mapTo(&page, QPoint()).x() + clear->width(),
+            "export is immediately above cleanup with right-aligned action controls");
     status.diagnostics.exporting = false;
     backend.publish(status);
     flushEvents();
     require(copy->isEnabled(), "copy enabled after completion");
-    emit backend.actionFinished(settings::SettingsActionBinding::CopyTodayLog, true, {});
-    auto* feedback =
-        widget.findChild<QLabel*>(QStringLiteral("settings-storage-log-copy-feedback"));
-    require(feedback && feedback->text() == QStringLiteral("Log file copied"),
-            "async completion reaches widget");
+    copy->click();
+    require(backend.actions == QVector{settings::SettingsActionBinding::ExportLogs},
+            "Copy invokes the log-export action without a confirmation dialog");
+    emit backend.actionFinished(settings::SettingsActionBinding::ExportLogs, true, {});
+    flushEvents();
+    const auto notifications = page.findChildren<adqt::widgets::AdMessageHandle*>();
+    require(std::any_of(notifications.cbegin(), notifications.cend(),
+                        [](const auto* message) {
+                            return message->content() ==
+                                   QStringLiteral("Logs archive copied to the clipboard");
+                        }),
+            "async completion uses the standard success notification");
+    LogExportTranslator translator;
+    require(QCoreApplication::installTranslator(&translator), "export translator installs");
     QEvent language(QEvent::LanguageChange);
-    QCoreApplication::sendEvent(&widget, &language);
-    require(!copy->accessibleName().isEmpty(), "copy action has an accessible translated name");
+    QCoreApplication::sendEvent(&page, &language);
+    require(copy->text() == QStringLiteral("Translated copy") &&
+                copy->accessibleName() == QStringLiteral("Translated export logs"),
+            "export action label and accessible name retranslate on language changes");
+    QCoreApplication::removeTranslator(&translator);
 }
 void copyPublishesStableFileAndPreservesClipboardOnFailure() {
     QTemporaryDir directory;
@@ -1147,7 +1200,7 @@ void copyPublishesStableFileAndPreservesClipboardOnFailure() {
                          ++completions;
                          succeeded = success;
                      });
-    const auto copy = settings::SettingsActionBinding::CopyTodayLog;
+    const auto copy = settings::SettingsActionBinding::ExportLogs;
     require(backend.triggerAction(copy), "copy action starts");
     require(!backend.triggerAction(copy), "concurrent copy rejected");
     QElapsedTimer timer;
@@ -1162,12 +1215,32 @@ void copyPublishesStableFileAndPreservesClipboardOnFailure() {
     QFile snapshot(urls.front().toLocalFile());
     require(snapshot.open(QIODevice::ReadOnly), "copied attachment exists");
     const auto content = snapshot.readAll();
+    require(snapshot.fileName().endsWith(QStringLiteral(".zip")) && content.startsWith("PK"),
+            "clipboard attachment is a ZIP archive");
     snapshot.close();
     diagnostics.record(QtWarningMsg, QStringLiteral("test"), QStringLiteral("after.copy"));
     require(diagnostics.flush(), "later records flushed");
     require(snapshot.open(QIODevice::ReadOnly) && snapshot.readAll() == content,
             "attachment is immutable");
     snapshot.close();
+    require(backend.triggerAction(copy), "superseded export starts");
+    static_cast<void>(ScreenshotClipboardService::reservePublication());
+    timer.restart();
+    while (completions < 2 && timer.elapsed() < 5000) {
+        flushEvents();
+        QThread::msleep(5);
+    }
+    require(completions == 2 && !succeeded && QApplication::clipboard()->mimeData()->urls() == urls,
+            "superseded publication reports failure and preserves the current clipboard");
+    require(diagnostics.flush(), "discarded publication cleanup completes");
+    QDirIterator archives(directory.path(), {QStringLiteral("*.zip")}, QDir::Files,
+                          QDirIterator::Subdirectories);
+    int archiveCount = 0;
+    while (archives.hasNext()) {
+        archives.next();
+        ++archiveCount;
+    }
+    require(archiveCount == 1, "unpublished ZIP is removed while the copied ZIP remains");
     diagnostics.shutdown();
     QTemporaryDir failedDirectory;
     options.directories = {QDir(failedDirectory.path()).canonicalPath()};
@@ -1177,11 +1250,11 @@ void copyPublishesStableFileAndPreservesClipboardOnFailure() {
     blocker.close();
     require(backend.triggerAction(copy), "failing export starts");
     timer.restart();
-    while (completions < 2 && timer.elapsed() < 5000) {
+    while (completions < 3 && timer.elapsed() < 5000) {
         flushEvents();
         QThread::msleep(5);
     }
-    require(completions == 2 && !succeeded, "export failure reported");
+    require(completions == 3 && !succeeded, "export failure reported");
     require(QApplication::clipboard()->mimeData()->urls() == urls,
             "failed export preserves previous clipboard");
     diagnostics.shutdown();
@@ -1241,6 +1314,73 @@ void directoryDialogMatchesApiEditor() {
     storageModal->rejectButton()->click();
     apiModal->rejectButton()->click();
     flushEvents();
+#endif
+}
+
+void restoreDefaultDirectory() {
+#ifdef Q_OS_WIN
+    using namespace adqt::widgets;
+    QTemporaryDir root;
+    const auto registry = storageStatusRegistry();
+    FakeSettingsBackend backend;
+    auto status = backend.storageStatus();
+    status.effectiveMode = storage::StorageMode::Custom;
+    status.effectiveDirectory = root.filePath(QStringLiteral("custom"));
+    status.paths.defaultDirectory = root.filePath(QStringLiteral("default data"));
+    status.paths.executableDirectory = root.filePath(QStringLiteral("bin"));
+    QDir target(status.paths.defaultDirectory);
+    require(root.isValid() && target.mkpath(QStringLiteral("logs")), "create default directory");
+    QFile selector(storage::storageBootstrapPath(target.path(), status.paths.executableDirectory));
+    const auto json =
+        QJsonDocument(QJsonObject{{QStringLiteral("directory"), status.effectiveDirectory}})
+            .toJson();
+    require(selector.open(QIODevice::WriteOnly) && selector.write(json) == json.size(),
+            "create the saved selection for this installation");
+    selector.close();
+    backend.publish(status);
+    settings::SettingsRuntimeSession session(registry, backend);
+    StorageStatusSettingsWidget widget(session);
+    widget.resize(650, 850);
+    widget.show();
+    widget.findChild<AdButton*>(QStringLiteral("settings-storage-directory-choose"))->click();
+    flushEvents();
+    auto* modal = widget.findChild<AdModal*>(QStringLiteral("settings-storage-directory-modal"));
+    auto* body = modal->contentWidget();
+    auto* restore = body->findChild<AdButton*>(QStringLiteral("storage-directory-restore-default"));
+    auto* field = body->findChild<AdFormItem*>(QStringLiteral("storage-directory-field"));
+    auto* path = body->findChild<AdLineEdit*>(QStringLiteral("storage-directory-input"));
+    auto* migrate = body->findChild<AdSwitch*>(QStringLiteral("storage-directory-migrate"));
+    require(restore && restore->isVisible() && restore->isEnabled() &&
+                restore->text() == u"Restore default directory" &&
+                field->labelAccessoryWidget() == restore,
+            "custom storage offers a restore action next to the path label");
+    FieldEvents events;
+    observeField(*body, "directory", events);
+    migrate->setChecked(false);
+    restore->click();
+    require(path->text() == QDir::toNativeSeparators(target.path()) && !migrate->isChecked() &&
+                backend.migrations == 0 && events.edits == 1 && events.commits == 0,
+            "restore only edits the path and retains the user's migration preference");
+    QFile existing(target.filePath(QStringLiteral("config.json")));
+    require(existing.open(QIODevice::WriteOnly), "create a conflicting configuration");
+    existing.close();
+    modal->acceptButton()->click();
+    require(field->errorMessages().join(u' ').contains(u"config.json") &&
+                !widget.findChild<AdModal*>(QStringLiteral("storage-directory-confirmation")),
+            "existing data is named and blocks confirmation");
+    require(existing.remove(), "remove the fixture conflict");
+    modal->acceptButton()->click();
+    flushEvents();
+    auto* confirm = widget.findChild<AdModal*>(QStringLiteral("storage-directory-confirmation"));
+    require(confirm && !backend.migrations, "restoring the default still requires confirmation");
+    confirm->acceptButton()->click();
+    flushEvents();
+    require(backend.migrations == 1 && !backend.requestedMigration && !restore->isVisible() &&
+                QDir::fromNativeSeparators(backend.requestedDirectory) == target.path(),
+            "confirmed restore uses the existing migration flow");
+    emit backend.directoryChangeFinished({true, {}, {}});
+    flushEvents();
+    require(events.commits == 1, "successful restore commits the draft once");
 #endif
 }
 
@@ -1314,6 +1454,8 @@ void directoryDialogLifecycle() {
         modal->contentWidget()->findChild<AdLineEdit*>(QStringLiteral("storage-directory-input"));
     auto* migrate =
         modal->contentWidget()->findChild<AdSwitch*>(QStringLiteral("storage-directory-migrate"));
+    auto* restore = form->findChild<AdButton*>(QStringLiteral("storage-directory-restore-default"));
+    require(restore && !restore->isEnabled(), "restore is disabled at the default location");
     require(field && migrate && migrate->isChecked(), "migration defaults on");
     require(form && directoryItem && migrateItem && path && path->lineEdit() == field &&
                 path->fieldGroup()->controlCount() == 2 &&
@@ -1419,6 +1561,8 @@ void directoryDialogLifecycle() {
     require(progress->text() == QStringLiteral("Translated: Migrating screenshot history — 3/5") &&
                 choose->text() == QStringLiteral("Translated: Choose directory") &&
                 modal->windowTitle() == QStringLiteral("Translated: Storage directory") &&
+                restore->text() == QStringLiteral("Translated: Restore default directory") &&
+                restore->accessibleName() == restore->text() &&
                 directoryItem->label() == QStringLiteral("Translated: Storage directory") &&
                 migrateItem->label() == QStringLiteral("Translated: Migrate existing data") &&
                 path->browseButtonText() == QStringLiteral("Translated: Choose storage directory"),
@@ -1531,6 +1675,13 @@ int main(int argc, char** argv) {
     require(storageDirectory.isValid(), "temporary storage directory should be available");
     static_cast<void>(storage::ApplicationStorage::instance().initialize(
         {storageDirectory.path(), storageDirectory.path(), 8000}));
+    if (application.arguments().contains(QStringLiteral("--storage-status-only"))) {
+        widgetUsesDescriptionsTitleAndThemeSpacing();
+        widgetRendersAppUsageBreakdown();
+        widgetShowsScanningStateAndForwardsRefresh();
+        storage::ApplicationStorage::instance().shutdown();
+        return 0;
+    }
     if (application.arguments().contains(QStringLiteral("--toolbar-editor-only"))) {
         toolbarEditorsUseSeparateDefinitionsAndRetranslate();
         drawingToolbarSeparatorCanMoveAndHideByDrop();
@@ -1541,7 +1692,14 @@ int main(int argc, char** argv) {
         storage::ApplicationStorage::instance().shutdown();
         return 0;
     }
+    if (application.arguments().contains(QStringLiteral("--log-export-only"))) {
+        diagnosticsStateAndExportRow();
+        copyPublishesStableFileAndPreservesClipboardOnFailure();
+        storage::ApplicationStorage::instance().shutdown();
+        return 0;
+    }
     directoryDialogMatchesApiEditor();
+    restoreDefaultDirectory();
     directoryDialogLifecycle();
     if (application.arguments().contains(QStringLiteral("--storage-directory-only"))) {
         storage::ApplicationStorage::instance().shutdown();
@@ -1556,7 +1714,7 @@ int main(int argc, char** argv) {
     recordingToolbarToolsCanMoveStackHideAndReset();
     pinnedToolbarExportToolsCanMoveAndHideByDrop();
     pinnedToolbarSectionResetRefreshesEditor();
-    diagnosticsStateAndCopyFeedback();
+    diagnosticsStateAndExportRow();
     copyPublishesStableFileAndPreservesClipboardOnFailure();
     storage::ApplicationStorage::instance().shutdown();
     return 0;

@@ -10,6 +10,7 @@
 
 #include <QApplication>
 #include <QFile>
+#include <QJsonArray>
 #include <QJsonDocument>
 #include <QTemporaryDir>
 
@@ -243,15 +244,60 @@ void smartSelectionModesPersistAndDisablePendingLookup(const QString& configurat
             "restore default mode");
 }
 
+void sessionModeChangesRetargetLookupWithoutRefreshing() {
+    using snow_shot::SmartSelectionMode;
+    auto& app = storage::ApplicationStorage::instance();
+    require(app.requestSmartSelectionMode(SmartSelectionMode::Window),
+            "failed to configure window-only smart selection");
+    auto sessionMode = app.smartSelectionMode();
+    automaticReply = false;
+    submissions.clear();
+    ScreenshotSelectorCoordinator coordinator(
+        nullptr, {}, [&app] { return app.smartSelectionMode(); },
+        [&sessionMode] { return sessionMode; });
+    int results = 0;
+    QObject::connect(&coordinator, &ScreenshotSelectorCoordinator::initialResultReady, &coordinator,
+                     [&results] { ++results; });
+    require(coordinator.startRefresh({}), "session selector refresh failed");
+    QCoreApplication::sendPostedEvents();
+    const int refreshes = refreshed;
+    const QPoint cursor(10, 20);
+    require(coordinator.requestHitTest(cursor, ScreenshotSelectorHitTestMode::Window) &&
+                submissions.size() == 1 &&
+                submissions.last().query.mode == SNOW_UI_SELECTOR_HIT_TEST_MODE_WINDOW,
+            "the session must initially dispatch a window lookup");
+
+    sessionMode = SmartSelectionMode::WindowSubElement;
+    require(coordinator.requestHitTest(cursor, ScreenshotSelectorHitTestMode::WindowSubElement),
+            "switching the session mode must accept a lookup at the same position");
+    deliver(submissions.first(), SNOW_UI_SELECTOR_INITIAL, SNOW_UI_SELECTOR_COMPLETE);
+    QCoreApplication::sendPostedEvents();
+    require(results == 0 && submissions.size() == 2 &&
+                submissions.last().query.mode == SNOW_UI_SELECTOR_HIT_TEST_MODE_UI_ELEMENT,
+            "switching modes must discard the old result and dispatch an element lookup");
+    deliver(submissions.last(), SNOW_UI_SELECTOR_INITIAL, SNOW_UI_SELECTOR_COMPLETE);
+    QCoreApplication::sendPostedEvents();
+    require(results == 1 && refreshed == refreshes &&
+                app.smartSelectionMode() == SmartSelectionMode::Window,
+            "the element lookup must reuse the selector snapshot and preserve the saved mode");
+
+    coordinator.releaseCache();
+    automaticReply = true;
+    require(app.requestSmartSelectionMode(SmartSelectionMode::WindowSubElement),
+            "failed to restore the default smart selection setting");
+}
+
 void settingsPersistAndResetToUia(const QString& configurationPath) {
     snow_shot::presentation::GlobalShortcutManager shortcuts;
     settings::BuiltInSettingsBackend backend(shortcuts);
     constexpr auto binding = settings::SettingsSelectBinding::WindowElementApi;
-    constexpr auto cursorBinding = settings::SettingsSwitchBinding::ScreenshotShowCursor;
+    constexpr auto cursorBinding = settings::SettingsMultiSelectBinding::ScreenshotShowCursor;
     require(backend.selectValue(binding) == QStringLiteral("uia"),
             "Window Element API must initially select UIA");
-    require(!backend.switchValue(cursorBinding) && backend.applySwitchValue(cursorBinding, true) &&
-                backend.switchValue(cursorBinding),
+    require(backend.multiSelectValue(cursorBinding).isEmpty() &&
+                backend.applyMultiSelectValue(cursorBinding, {QStringLiteral("current_monitor")}) &&
+                backend.multiSelectValue(cursorBinding) ==
+                    QVariantList{QStringLiteral("current_monitor")},
             "the settings backend must apply and read cursor capture");
     require(backend.applySelectValue(binding, QStringLiteral("msaa")) &&
                 backend.selectValue(binding) == QStringLiteral("msaa"),
@@ -267,7 +313,7 @@ void settingsPersistAndResetToUia(const QString& configurationPath) {
             "window element API must survive a configuration reload");
     require(backend.resetSection(settings::SettingsSectionReset::ScreenshotCapture) &&
                 backend.selectValue(binding) == QStringLiteral("uia") &&
-                !backend.switchValue(cursorBinding),
+                backend.multiSelectValue(cursorBinding).isEmpty(),
             "resetting system Screenshot settings must restore UIA and disable cursor capture");
     const auto invalid = storage::ConfigurationSchema::normalize(
         QStringLiteral("screenshot/window_element_api"), QStringLiteral("unknown"));
@@ -287,62 +333,6 @@ void settingsPersistAndResetToUia(const QString& configurationPath) {
     require(repaired.value(QStringLiteral("screenshot/window_element_api")) ==
                 QStringLiteral("uia"),
             "invalid stored API values must fall back to UIA");
-}
-
-void shutterSoundSettingsPersistAndReset(const QString& configurationPath) {
-    snow_shot::presentation::GlobalShortcutManager shortcuts;
-    settings::BuiltInSettingsBackend backend(shortcuts);
-    constexpr auto binding = settings::SettingsSwitchBinding::ScreenshotShutterSoundNotification;
-    require(backend.switchValue(binding), "shutter notification must default to enabled");
-    require(backend.applySwitchValue(binding, false) && !backend.switchValue(binding) &&
-                !storage::ScreenshotSettings().shutterSoundNotification(),
-            "shutter notification must be disabled through the settings backend");
-    require(storage::ApplicationStorage::instance().configuration().flushNow().success,
-            "shutter preference must be flushable");
-    storage::ConfigurationStore reloaded(configurationPath, true, true, 60000);
-    require(!reloaded.value(QStringLiteral("screenshot/shutter_sound_notification")).toBool(),
-            "disabled shutter preference must survive a configuration reload");
-    require(backend.resetSection(settings::SettingsSectionReset::ScreenshotCapture) &&
-                !backend.switchValue(binding),
-            "system screenshot reset must preserve the function shutter preference");
-    require(backend.resetSection(settings::SettingsSectionReset::ScreenshotSettings) &&
-                backend.switchValue(binding),
-            "function screenshot reset must restore shutter notification to enabled");
-    const auto invalid = storage::ConfigurationSchema::normalize(
-        QStringLiteral("screenshot/shutter_sound_notification"), QStringLiteral("enabled"));
-    require(!invalid.valid, "shutter preference must reject nonboolean values");
-}
-
-void screenshotSoundSettingsPersistAndReset(const QString& configurationPath) {
-    snow_shot::presentation::GlobalShortcutManager shortcuts;
-    settings::BuiltInSettingsBackend backend(shortcuts);
-    constexpr auto binding = settings::SettingsSwitchBinding::ScreenshotSoundNotification;
-    constexpr auto shutterBinding =
-        settings::SettingsSwitchBinding::ScreenshotShutterSoundNotification;
-    require(!backend.switchValue(binding) &&
-                !storage::ScreenshotSettings().screenshotSoundNotification(),
-            "screenshot sound notification must default to disabled");
-    require(backend.applySwitchValue(binding, true) && backend.switchValue(binding) &&
-                storage::ScreenshotSettings().screenshotSoundNotification() &&
-                backend.switchValue(shutterBinding),
-            "enabling screenshot sound must preserve the existing shutter preference");
-    require(backend.applySwitchValue(shutterBinding, false) && backend.switchValue(binding),
-            "disabling direct capture sound must preserve screenshot sound");
-    require(storage::ApplicationStorage::instance().configuration().flushNow().success,
-            "screenshot sound preference must be flushable");
-    storage::ConfigurationStore reloaded(configurationPath, true, true, 60000);
-    require(reloaded.value(QStringLiteral("screenshot/screenshot_sound_notification")).toBool() &&
-                !reloaded.value(QStringLiteral("screenshot/shutter_sound_notification")).toBool(),
-            "independent sound preferences must survive a configuration reload");
-    require(backend.resetSection(settings::SettingsSectionReset::ScreenshotCapture) &&
-                backend.switchValue(binding) && !backend.switchValue(shutterBinding),
-            "system screenshot reset must preserve both sound preferences");
-    require(backend.resetSection(settings::SettingsSectionReset::ScreenshotSettings) &&
-                !backend.switchValue(binding) && backend.switchValue(shutterBinding),
-            "screenshot interaction reset must restore both sound defaults");
-    const auto invalid = storage::ConfigurationSchema::normalize(
-        QStringLiteral("screenshot/screenshot_sound_notification"), QStringLiteral("enabled"));
-    require(!invalid.valid, "screenshot sound preference must reject nonboolean values");
 }
 
 void shortcutExitConfirmationSettingsPersistAndReset(const QString& configurationPath) {
@@ -471,43 +461,24 @@ void toolbarLayoutSectionResetsRemainIndependent() {
         backend.toolbarLayout(storage::ScreenshotToolbarLayoutKind::DrawingTools);
     const auto defaultActionLayout =
         backend.toolbarLayout(storage::ScreenshotToolbarLayoutKind::ActionTools);
-    const storage::ScreenshotToolbarLayout expectedDefaultActionLayout{
-        {{QStringLiteral("convert-to-html"), QStringLiteral("convert-to-markdown"),
-          QStringLiteral("latex-recognition"), QStringLiteral("barcode-recognition"),
-          QStringLiteral("table-recognition")},
-         {QStringLiteral("record-screen")},
-         {QStringLiteral("pin-to-screen")},
-         {QStringLiteral("text-recognition")},
-         {QStringLiteral("text-translation")},
-         {QStringLiteral("scrolling-screenshot")},
-         {QStringLiteral("upload-to-cloud"), QStringLiteral("print"), QStringLiteral("quick-save"),
-          QStringLiteral("save-as-file")},
-         {QStringLiteral("separator")},
-         {QStringLiteral("cancel")},
-         {QStringLiteral("copy")}},
-        {}};
-    require(defaultActionLayout == expectedDefaultActionLayout,
-            "the default action layout must include conversions and quick-save");
-    const storage::ScreenshotToolbarLayout drawingLayout{
-        {{QStringLiteral("watermark")}},
-        {QStringLiteral("shape"), QStringLiteral("arrow"), QStringLiteral("line"),
-         QStringLiteral("free-draw"), QStringLiteral("highlighter"), QStringLiteral("spotlight"),
-         QStringLiteral("text"), QStringLiteral("serial-number"), QStringLiteral("filter"),
-         QStringLiteral("eraser")},
-    };
-    // The custom arrangement still lists every default action (including the
-    // conversions and quick-save) so normalization cannot append anything and
-    // the persisted layout compares equal to what was applied.
-    const storage::ScreenshotToolbarLayout actionLayout{
-        {{QStringLiteral("quick-save"), QStringLiteral("save-as-file")}},
-        {QStringLiteral("upload-to-cloud"), QStringLiteral("print"),
-         QStringLiteral("convert-to-html"), QStringLiteral("convert-to-markdown"),
-         QStringLiteral("latex-recognition"), QStringLiteral("barcode-recognition"),
-         QStringLiteral("table-recognition"), QStringLiteral("record-screen"),
-         QStringLiteral("pin-to-screen"), QStringLiteral("text-recognition"),
-         QStringLiteral("text-translation"), QStringLiteral("scrolling-screenshot"),
-         QStringLiteral("separator"), QStringLiteral("cancel"), QStringLiteral("copy")},
-    };
+    // The action list varies by edition and platform. Check the whole layout
+    // against the shipped defaults before exercising independent resets.
+    const auto defaults = storage::ConfigurationSchema::defaultValue(
+                              QStringLiteral("screenshot_toolbar/action_tools_layout"))
+                              .toObject();
+    QJsonArray groups;
+    for (const auto& group : defaultActionLayout.positions)
+        groups.append(QJsonArray::fromStringList(group));
+    require(groups == defaults.value(QStringLiteral("positions")).toArray() &&
+                QJsonArray::fromStringList(defaultActionLayout.hidden) ==
+                    defaults.value(QStringLiteral("hidden")).toArray(),
+            "the default action layout must match the configuration schema");
+    auto drawingLayout = defaultDrawingLayout;
+    auto actionLayout = defaultActionLayout;
+    require(drawingLayout.positions.size() > 3 && actionLayout.positions.size() > 2,
+            "the toolbar fixture requires distinct movable groups");
+    drawingLayout.positions.swapItemsAt(2, 3);
+    actionLayout.positions.swapItemsAt(0, 1);
     require(backend.applyToolbarLayout(storage::ScreenshotToolbarLayoutKind::DrawingTools,
                                        drawingLayout) &&
                 backend.applyToolbarLayout(storage::ScreenshotToolbarLayoutKind::ActionTools,
@@ -519,6 +490,10 @@ void toolbarLayoutSectionResetsRemainIndependent() {
     const auto savedActionLayout =
         backend.toolbarLayout(storage::ScreenshotToolbarLayoutKind::ActionTools);
 
+    require(savedDrawingLayout == drawingLayout && savedActionLayout == actionLayout &&
+                savedDrawingLayout != defaultDrawingLayout &&
+                savedActionLayout != defaultActionLayout,
+            "both custom toolbar arrangements must persist before a reset");
     require(backend.resetSection(settings::SettingsSectionReset::ScreenshotActionToolbar) &&
                 backend.toolbarLayout(storage::ScreenshotToolbarLayoutKind::DrawingTools) ==
                     savedDrawingLayout &&
@@ -545,11 +520,32 @@ void toolbarLayoutSectionResetsRemainIndependent() {
             "Drawing reset must restore only the drawing toolbar layout");
 }
 
-void screenshotGuideSettingsPersistAndReset() {
+void screenshotGuideSettingsPersistAndReset(const QString& configurationPath) {
     snow_shot::presentation::GlobalShortcutManager shortcuts;
     settings::BuiltInSettingsBackend backend(shortcuts);
     const storage::ScreenshotUiSettings ui;
     const storage::ScreenshotShortcutSettings shortcutSettings;
+    constexpr auto adaptiveColors = settings::SettingsSwitchBinding::AdaptiveGuideColors;
+    constexpr auto gridGuide = settings::SettingsColorBinding::SelectionGridGuideLineColor;
+    const QColor gridDefault(0x40, 0x96, 0xff, 0);
+    const QColor gridCustom(12, 34, 56, 78);
+    require(backend.colorValue(gridGuide) == gridDefault &&
+                backend.applyColorValue(gridGuide, gridCustom) &&
+                ui.selectionGridGuideLineColor() == gridCustom,
+            "the grid color must default to transparent blue and accept RGBA changes");
+    require(backend.switchValue(adaptiveColors) && ui.adaptiveGuideColors() &&
+                backend.applySwitchValue(adaptiveColors, false) &&
+                !backend.switchValue(adaptiveColors) && !ui.adaptiveGuideColors(),
+            "adaptive guide colors must default to enabled and save the user's choice");
+    require(storage::ApplicationStorage::instance().configuration().flushNow().success,
+            "guide preferences must be flushable");
+    const storage::ConfigurationStore reloaded(configurationPath, true, true, 60000);
+    require(reloaded.value(QStringLiteral("screenshot_ui/adaptive_guide_colors")) ==
+                QJsonValue(false),
+            "disabled adaptive guide colors must survive a configuration reload");
+    require(reloaded.value(QStringLiteral("screenshot_ui/selection_grid_guide_line_color")) ==
+                QJsonValue(QStringLiteral("#0C22384E")),
+            "selection grid RGBA must survive a configuration reload");
     require(ui.setShowGuidesByDefault(true) && ui.setCursorGuideLineColor(QColor(12, 34, 56, 78)) &&
                 ui.setSelectionCenterGuideLineColor(QColor(22, 33, 44, 55)) &&
                 ui.setMonitorCenterGuideLineColor(QColor(90, 80, 70, 60)) &&
@@ -564,8 +560,10 @@ void screenshotGuideSettingsPersistAndReset() {
             "saved guide preferences and shortcut must remain intact before reset");
 
     require(backend.resetSection(settings::SettingsSectionReset::ScreenshotInterfaceSettings) &&
-                !ui.showGuidesByDefault() && ui.cursorGuideLineColor() == QColor(0, 0, 0) &&
+                backend.switchValue(adaptiveColors) && !ui.showGuidesByDefault() &&
+                ui.cursorGuideLineColor() == QColor(0, 0, 0) &&
                 ui.selectionCenterGuideLineColor() == QColor(0x40, 0x96, 0xff) &&
+                backend.colorValue(gridGuide) == gridDefault &&
                 ui.monitorCenterGuideLineColor() == QColor(255, 0, 0) &&
                 shortcutSettings.toggleGuides().first().portableText == QStringLiteral("Ctrl+G"),
             "screenshot interface reset must restore guide defaults without resetting shortcuts");
@@ -1036,6 +1034,8 @@ void nativeWindowIdentitySurvivesClientCallbacksAndRefinement() {
                                     ScreenshotSelectorHitTestMode::WindowSubElement),
                 "native identity fixture query failed");
         Submission reply = submissions.last();
+        require(!reply.query.window_hit_tested && !reply.query.window_id,
+                "the worker must select the initial target from the frozen snapshot");
         reply.query.mode = SNOW_UI_SELECTOR_HIT_TEST_MODE_UI_ELEMENT;
         reply.query.window_id = hit.value_or(0);
         reply.query.window_hit_tested = static_cast<uint8_t>(hit.has_value());
@@ -1099,6 +1099,16 @@ uint8_t snow_ui_selector_service_refresh_with_displays(SnowUiSelectorService* se
     currentDisplays = QVector<SnowUiSelectorDisplay>(displays, displays + displayCount);
     return started;
 }
+#ifdef Q_OS_MACOS
+uint8_t snow_ui_selector_service_refresh_macos(SnowUiSelectorService* service, uint64_t epoch,
+                                               const uintptr_t* excluded, size_t count,
+                                               const SnowUiSelectorDisplay* displays,
+                                               size_t displayCount, SnowUiSelectorMouseHit, void*) {
+    return snow_ui_selector_service_refresh_with_displays(service, epoch,
+                                                          SNOW_UI_SELECTOR_BACKEND_ACCESSIBILITY,
+                                                          excluded, count, displays, displayCount);
+}
+#endif
 uint8_t snow_ui_selector_service_query(SnowUiSelectorService* service,
                                        const SnowUiSelectorQuery* query) {
     currentMode = query->mode;
@@ -1133,6 +1143,7 @@ int main(int argc, char** argv) {
     if (application.arguments().contains(QStringLiteral("--smart-selection-only"))) {
         smartSelectionModesPersistAndDisablePendingLookup(
             temporary.filePath(QStringLiteral("data/config.json")));
+        sessionModeChangesRetargetLookupWithoutRefreshing();
         applicationStorage.shutdown();
         return 0;
     }
@@ -1142,7 +1153,8 @@ int main(int argc, char** argv) {
         return 0;
     }
     if (application.arguments().contains(QStringLiteral("--guide-settings-only"))) {
-        screenshotGuideSettingsPersistAndReset();
+        screenshotGuideSettingsPersistAndReset(
+            temporary.filePath(QStringLiteral("data/config.json")));
         applicationStorage.shutdown();
         return 0;
     }
@@ -1171,18 +1183,17 @@ int main(int argc, char** argv) {
     if (!selectorOnly) {
         smartSelectionModesPersistAndDisablePendingLookup(
             temporary.filePath(QStringLiteral("data/config.json")));
+        sessionModeChangesRetargetLookupWithoutRefreshing();
         recordingApiModePersistsAndResets(temporary.filePath(QStringLiteral("data/config.json")));
         settingsPersistAndResetToUia(temporary.filePath(QStringLiteral("data/config.json")));
-        shutterSoundSettingsPersistAndReset(temporary.filePath(QStringLiteral("data/config.json")));
-        screenshotSoundSettingsPersistAndReset(
-            temporary.filePath(QStringLiteral("data/config.json")));
         shortcutExitConfirmationSettingsPersistAndReset(
             temporary.filePath(QStringLiteral("data/config.json")));
         autoRecognizeQrCodeSettingsPersistAndReset(
             temporary.filePath(QStringLiteral("data/config.json")));
         ownUiCapturePreferencesPersistAndReset();
         toolbarLayoutSectionResetsRemainIndependent();
-        screenshotGuideSettingsPersistAndReset();
+        screenshotGuideSettingsPersistAndReset(
+            temporary.filePath(QStringLiteral("data/config.json")));
     }
 #ifndef Q_OS_MACOS
     changedApiRefreshesServiceAndRejectsOldResults();

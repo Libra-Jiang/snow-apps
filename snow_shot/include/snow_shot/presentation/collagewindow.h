@@ -13,10 +13,13 @@
 #include <optional>
 
 class ScreenshotExportArtifact;
+class ScreenshotExportSource;
 class QWidget;
 namespace adqt::widgets {
 class AdModal;
 }
+struct ScreenshotClipboardContentSnapshot;
+
 namespace snow_shot::presentation::components {
 class ImageStitchingEditorWidget;
 }
@@ -31,6 +34,7 @@ struct ImageStitchingWindowServices final {
                                       Completion)>;
     Export copy;
     Export save;
+    std::function<void(ScreenshotExportSource)> openImageEditing;
     std::function<void(QWidget*, bool clear, std::function<void(bool)>)> confirm;
     std::function<std::optional<QImage>(const storage::CaptureHistoryRecord&)> readHistory;
     ScreenshotPinnedImageSnapshotRequest requestPinnedSnapshot;
@@ -53,7 +57,7 @@ class ImageStitchingWindow final : public QObject {
     void presentPinnedRecords(const QStringList& recordIds);
     void presentPinnedWindows(const QVector<ScreenshotPinnedImageSnapshot>& snapshots);
     [[nodiscard]] bool presentSplitImagesAsPdf(ImageSplitSnapshot snapshot);
-    void addFiles(const QStringList& paths);
+    void addFiles(const QStringList& paths, bool skipUnreadable = false);
     void paste();
     void addSelectedFiles(std::shared_ptr<platform::SelectedFileBackend> backend,
                           platform::SelectedFileTarget target);
@@ -63,9 +67,11 @@ class ImageStitchingWindow final : public QObject {
     void copy();
     void save();
     void shutdown();
+    [[nodiscard]] bool isOpen() const;
     [[nodiscard]] bool busy() const;
     [[nodiscard]] bool loading() const;
     [[nodiscard]] ImageStitchingDocument* document() const;
+    // Null until a presentation or a command needs the UI.
     [[nodiscard]] components::ImageStitchingEditorWidget* editor() const;
     [[nodiscard]] adqt::widgets::AdModal* modal() const;
 
@@ -76,6 +82,10 @@ class ImageStitchingWindow final : public QObject {
     void pdfExportFinished(const ImageStitchingPdfExportResult& result);
 
   private:
+    friend class ImageStitchingWindowCoordinator;
+    void addImageSnapshot(ScreenshotClipboardContentSnapshot snapshot,
+                          std::shared_ptr<ImageStitchingImportReservation> reservation,
+                          QString label);
     struct Impl;
     std::unique_ptr<Impl> m_impl;
 };

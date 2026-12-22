@@ -48,6 +48,8 @@ class ReadoutTranslator final : public QTranslator {
             return QStringLiteral("Translated scale: %1%");
         if (qstrcmp(source, "Locked") == 0)
             return QStringLiteral("Translated locked");
+        if (qstrcmp(source, "Thinking…") == 0)
+            return QStringLiteral("Translated thinking…");
         return {};
     }
 };
@@ -101,15 +103,20 @@ void messagesRemainPassiveAndAccessible() {
                 readout.focusPolicy() == Qt::NoFocus && readout.textFormat() == Qt::PlainText &&
                 readout.isHidden(),
             "readouts must begin hidden and accept neither pointer nor keyboard input");
-    const std::array messages{Message::Scale,         Message::Opacity,
-                              Message::Locked,        Message::MotionPreview,
-                              Message::ResultPreview, Message::RenderingPreview};
+    const std::array messages{Message::Scale,
+                              Message::Opacity,
+                              Message::Locked,
+                              Message::MotionPreview,
+                              Message::ResultPreview,
+                              Message::RenderingPreview,
+                              Message::ScrollingSelectionMove};
     const std::array expected{QStringLiteral("Scale: 125%"),
                               QStringLiteral("Opacity: 125%"),
                               QStringLiteral("Locked"),
                               QStringLiteral("Motion preview in progress"),
                               QStringLiteral("Result preview in progress"),
-                              QStringLiteral("Rendering preview")};
+                              QStringLiteral("Rendering preview"),
+                              QStringLiteral("Release to resume capture")};
     for (size_t i = 0; i < messages.size(); ++i) {
         readout.setMessage(messages[i], 125);
         require(readout.message() == messages[i] && readout.text() == expected[i] &&
@@ -244,6 +251,14 @@ void presentationChangesPreserveLifetimeAndVisibility() {
     QApplication::sendEvent(&readout, &styleChange);
     require(readout.isHidden() && !readout.dismissalTimer()->isActive(),
             "font and style changes must also preserve explicit invisibility");
+    readout.setMessage(Message::Thinking);
+    readout.showPersistent();
+    require(QApplication::installTranslator(&translator), "reinstall the readout translator");
+    QApplication::sendEvent(&readout, &languageChange);
+    require(readout.accessibleName() == QStringLiteral("Translated thinking…") &&
+                !readout.isHidden() && !readout.dismissalTimer()->isActive(),
+            "language changes preserve the thinking indicator's persistent lifetime");
+    QApplication::removeTranslator(&translator);
 }
 } // namespace
 

@@ -9,10 +9,7 @@ bench-internals = []
 
 [dependencies]
 snow-core = { path = "../snow-core" }
-snow-media = { path = "../snow-media" }
-snow-recording-model = { path = "../snow-recording-model" }
 anyhow.workspace = true
-
 
 [dev-dependencies]
 criterion = "0.5"
@@ -33,6 +30,7 @@ windows = { workspace = true, features = [
     "Win32_Security",
     "Win32_System_Com",
     "Win32_System_Com_StructuredStorage",
+    "Win32_System_Performance",
     "Win32_System_Threading",
     "Win32_System_Variant",
     "Win32_UI_Shell_PropertiesSystem",

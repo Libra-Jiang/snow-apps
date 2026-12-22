@@ -1,4 +1,5 @@
-use std::path::{Path, PathBuf};
+#[cfg(feature = "full-image-io")]
+use std::path::PathBuf;
 
 use crate::compositor::{synthesize_append_axis_in_place, synthesize_prepend_axis_in_place};
 use crate::{
@@ -8,6 +9,7 @@ use crate::{
     estimator::{EstimationCache, validate_estimator_options},
 };
 
+#[cfg(any(test, feature = "full-image-io"))]
 #[derive(Debug, Clone, PartialEq)]
 pub struct StitchResult {
     pub image: Frame,
@@ -16,6 +18,7 @@ pub struct StitchResult {
 
 pub struct Stitcher {
     options: StitchOptions,
+    max_output_pixels: u64,
     accumulator: Option<StitchAccumulator>,
     estimator: Option<VerticalMotionEstimator>,
     next_index: usize,
@@ -34,26 +37,42 @@ impl std::fmt::Debug for Stitcher {
 
 impl Stitcher {
     pub fn new(options: StitchOptions) -> Result<Self, StitchError> {
+        Self::new_with_pixel_limit(options, u64::MAX)
+    }
+
+    /// Sets an inclusive limit on total output pixels.
+    pub fn new_with_pixel_limit(
+        options: StitchOptions,
+        max_output_pixels: u64,
+    ) -> Result<Self, StitchError> {
         validate_options(options)?;
         Ok(Self {
             options,
+            max_output_pixels,
             accumulator: None,
             estimator: None,
             next_index: 0,
         })
     }
 
+    /// Returns the current decision by value without retaining it in the history.
+    /// The first frame initializes the canvas and returns `None`.
     pub fn push(&mut self, frame: Frame) -> Result<Option<StitchDecision>, StitchError> {
         let _perf = crate::perf::Scope::new(crate::perf::Stage::PushTotal);
         if self.accumulator.is_none() {
             let _perf = crate::perf::Scope::new(crate::perf::Stage::Initialization);
             validate_first(&frame, self.options)?;
-            self.estimator = Some(VerticalMotionEstimator::new_for_axis(
+            let estimator = VerticalMotionEstimator::new_for_axis(
                 frame.geometry(),
                 self.options.axis,
                 self.options.estimator,
+            )?;
+            self.accumulator = Some(StitchAccumulator::new(
+                frame,
+                self.options,
+                self.max_output_pixels,
             )?);
-            self.accumulator = Some(StitchAccumulator::new(frame, self.options)?);
+            self.estimator = Some(estimator);
             self.next_index = 1;
             return Ok(None);
         }
@@ -66,21 +85,32 @@ impl Stitcher {
             .estimator
             .as_mut()
             .expect("initialized stitcher has an estimator");
-        let decisions_start = accumulator.decisions.len();
-        accumulator.process(
+        let scene_cut_streak = estimator.scene_cut_streak();
+        let decision = match accumulator.process(
             self.next_index,
             frame,
             &mut |reference, previous_raw, incoming, cache| {
                 estimator.estimate_cached(reference, previous_raw, incoming, cache)
             },
-        )?;
+        ) {
+            Ok(decision) => decision,
+            Err(error) => {
+                if matches!(error, StitchError::OutputTooLarge { .. }) {
+                    // Estimation cached the rejected input as the previous frame. Rebuild the
+                    // cache from the retained frames and restore the estimator's scene history.
+                    accumulator.estimation_cache = EstimationCache::default();
+                    estimator.restore_scene_cut_streak(scene_cut_streak);
+                }
+                return Err(error);
+            }
+        };
         self.next_index = self
             .next_index
             .checked_add(1)
             .ok_or(StitchError::Arithmetic {
                 operation: "incrementing input-frame index",
             })?;
-        Ok(accumulator.decisions.get(decisions_start).cloned())
+        Ok(Some(decision))
     }
 
     pub fn image(&self) -> Option<Frame> {
@@ -95,49 +125,12 @@ impl Stitcher {
             .map(|accumulator| (accumulator.canvas.width(), accumulator.canvas.height()))
     }
 
-    pub fn materialize_rows(&self, top: u32, bottom: u32) -> Result<Frame, StitchError> {
-        if self.options.axis != StitchAxis::Vertical {
-            return Err(StitchError::InvalidOptions {
-                message: "row materialization requires vertical stitching".to_owned(),
-            });
-        }
-        self.materialize_axis(top, bottom)
-    }
-
     pub fn materialize_axis(&self, start: u32, end: u32) -> Result<Frame, StitchError> {
         self.accumulator
             .as_ref()
             .ok_or(StitchError::EmptyInput)?
             .canvas
             .materialize_axis(start, end)
-    }
-
-    pub fn copy_rows(
-        &self,
-        top: u32,
-        rows: u32,
-        destination: &mut [u8],
-    ) -> Result<(), StitchError> {
-        self.accumulator
-            .as_ref()
-            .ok_or(StitchError::EmptyInput)?
-            .canvas
-            .copy_rows(top, rows, destination)
-    }
-
-    pub fn render_scaled_rows(
-        &self,
-        top: u32,
-        rows: u32,
-        width: u32,
-        height: u32,
-    ) -> Result<Frame, StitchError> {
-        if self.options.axis != StitchAxis::Vertical {
-            return Err(StitchError::InvalidOptions {
-                message: "scaled row rendering requires vertical stitching".to_owned(),
-            });
-        }
-        self.render_scaled_axis(top, rows, width, height)
     }
 
     pub fn render_scaled_axis(
@@ -150,25 +143,7 @@ impl Stitcher {
         let end = start.checked_add(span).ok_or(StitchError::Arithmetic {
             operation: "calculating scaled axis range",
         })?;
-        self.accumulator
-            .as_ref()
-            .ok_or(StitchError::EmptyInput)?
-            .canvas
-            .snapshot_axis(start, end)?
-            .render_scaled(width, height)
-    }
-
-    pub fn snapshot_rows(
-        &self,
-        top: u32,
-        bottom: u32,
-    ) -> Result<crate::TiledCanvasSnapshot, StitchError> {
-        if self.options.axis != StitchAxis::Vertical {
-            return Err(StitchError::InvalidOptions {
-                message: "row snapshot requires vertical stitching".to_owned(),
-            });
-        }
-        self.snapshot_axis(top, bottom)
+        self.snapshot_axis(start, end)?.render_scaled(width, height)
     }
 
     pub fn snapshot_axis(
@@ -183,18 +158,6 @@ impl Stitcher {
             .snapshot_axis(start, end)
     }
 
-    pub fn decisions(&self) -> &[StitchDecision] {
-        self.accumulator
-            .as_ref()
-            .map_or(&[], |accumulator| accumulator.decisions.as_slice())
-    }
-
-    pub fn clear_decisions(&mut self) {
-        if let Some(accumulator) = self.accumulator.as_mut() {
-            accumulator.decisions.clear();
-        }
-    }
-
     pub fn input_count(&self) -> usize {
         self.next_index
     }
@@ -205,11 +168,19 @@ impl Stitcher {
         self.next_index = 0;
     }
 
-    pub fn finish(self) -> Result<StitchResult, StitchError> {
+    pub fn finish(self) -> Result<Frame, StitchError> {
         self.accumulator
-            .map(StitchAccumulator::finish)
-            .ok_or(StitchError::EmptyInput)
+            .ok_or(StitchError::EmptyInput)?
+            .canvas
+            .materialize()
     }
+}
+
+fn check_output_pixels(width: u32, height: u32, max_output_pixels: u64) -> Result<(), StitchError> {
+    if u64::from(width) * u64::from(height) > max_output_pixels {
+        return Err(StitchError::OutputTooLarge { width, height });
+    }
+    Ok(())
 }
 
 struct StitchAccumulator {
@@ -225,8 +196,8 @@ struct StitchAccumulator {
     state: ViewportState,
     processed_count: usize,
     accepted_count: usize,
-    decisions: Vec<StitchDecision>,
     options: StitchOptions,
+    max_output_pixels: u64,
 }
 
 fn validate_options(options: StitchOptions) -> Result<(), StitchError> {
@@ -245,8 +216,13 @@ fn validate_first(frame: &Frame, options: StitchOptions) -> Result<(), StitchErr
 }
 
 impl StitchAccumulator {
-    fn new(first: Frame, options: StitchOptions) -> Result<Self, StitchError> {
+    fn new(
+        first: Frame,
+        options: StitchOptions,
+        max_output_pixels: u64,
+    ) -> Result<Self, StitchError> {
         validate_first(&first, options)?;
+        check_output_pixels(first.width(), first.height(), max_output_pixels)?;
         Ok(Self {
             estimation_cache: EstimationCache::default(),
             viewport_extent: options.axis.primary_extent(first.width(), first.height()),
@@ -260,8 +236,8 @@ impl StitchAccumulator {
             state: ViewportState::default(),
             processed_count: 0,
             accepted_count: 0,
-            decisions: Vec::new(),
             options,
+            max_output_pixels,
         })
     }
 
@@ -322,34 +298,31 @@ impl StitchAccumulator {
             &Frame,
             &mut EstimationCache,
         ) -> Result<MotionEstimate, StitchError>,
-    ) -> Result<(), StitchError> {
+    ) -> Result<StitchDecision, StitchError> {
         self.validate_incoming(index, &incoming)?;
         let before = self.snapshot()?;
         let previous_raw_index = self.previous_raw_index;
         let comparison_mode = self.reference_mode;
         if self.previous_raw.visible_pixels_equal(&incoming) {
-            if self.options.record_decisions {
-                self.decisions.push(StitchDecision {
-                    input_index: index,
-                    previous_raw_index,
-                    exact_duplicate: true,
-                    reference_mode: comparison_mode,
-                    motion: None,
-                    confidence: None,
-                    accepted_offset: None,
-                    branch: StitchBranch::Skip,
-                    before,
-                    after: before,
-                    growth: 0,
-                    canvas_band_height: None,
-                    synthetic_reference_band_height: None,
-                    motion_diagnostics: None,
-                });
-            }
-            return Ok(());
+            return Ok(StitchDecision {
+                input_index: index,
+                previous_raw_index,
+                exact_duplicate: true,
+                reference_mode: comparison_mode,
+                motion: None,
+                confidence: None,
+                accepted_offset: None,
+                branch: StitchBranch::Skip,
+                before,
+                after: before,
+                growth: 0,
+                canvas_band_height: None,
+                synthetic_reference_band_height: None,
+                motion_diagnostics: None,
+            });
         }
 
-        self.processed_count =
+        let processed_count =
             self.processed_count
                 .checked_add(1)
                 .ok_or(StitchError::Arithmetic {
@@ -377,30 +350,36 @@ impl StitchAccumulator {
             | MotionOutcome::Indeterminate => None,
         };
         let Some(offset) = accepted_offset else {
+            self.processed_count = processed_count;
             self.previous_raw = incoming;
             self.previous_raw_index = index;
             let after = self.snapshot()?;
-            if self.options.record_decisions {
-                self.decisions.push(StitchDecision {
-                    input_index: index,
-                    previous_raw_index,
-                    exact_duplicate: false,
-                    reference_mode: comparison_mode,
-                    motion: Some(estimate.outcome),
-                    confidence: Some(estimate.confidence),
-                    accepted_offset: None,
-                    branch: StitchBranch::NoMovement,
-                    before,
-                    after,
-                    growth: 0,
-                    canvas_band_height: None,
-                    synthetic_reference_band_height: None,
-                    motion_diagnostics: Some(estimate.diagnostics),
-                });
-            }
-            return Ok(());
+            return Ok(StitchDecision {
+                input_index: index,
+                previous_raw_index,
+                exact_duplicate: false,
+                reference_mode: comparison_mode,
+                motion: Some(estimate.outcome),
+                confidence: Some(estimate.confidence),
+                accepted_offset: None,
+                branch: StitchBranch::NoMovement,
+                before,
+                after,
+                growth: 0,
+                canvas_band_height: None,
+                synthetic_reference_band_height: None,
+                motion_diagnostics: Some(estimate.diagnostics),
+            });
         };
 
+        let transition = self.state.transition(offset)?;
+        let extent = transition.next.canvas_height(self.viewport_extent)?;
+        let (width, height) = match self.options.axis {
+            StitchAxis::Vertical => (self.canvas.width(), extent),
+            StitchAxis::Horizontal => (extent, self.canvas.height()),
+        };
+        check_output_pixels(width, height, self.max_output_pixels)?;
+        self.processed_count = processed_count;
         self.accepted_count =
             self.accepted_count
                 .checked_add(1)
@@ -410,7 +389,6 @@ impl StitchAccumulator {
         self.estimation_cache.invalidate_reference();
         self.previous_raw = incoming;
         self.previous_raw_index = index;
-        let transition = self.state.transition(offset)?;
         // Every accepted movement changes the loaded position or composes a
         // boundary band. Stationary animation leaves this window reusable.
         self.loaded_canvas_window = None;
@@ -424,13 +402,20 @@ impl StitchAccumulator {
                 let band = band_height(self.viewport_extent, transition.growth)?;
                 let overlap = band - transition.growth;
                 let canvas_perf = crate::perf::Scope::new(crate::perf::Stage::CanvasComposition);
-                let old_end = self.canvas.extent() - overlap;
-                self.canvas.truncate_end(old_end)?;
-                self.canvas.append_axis(
-                    &self.previous_raw,
-                    self.viewport_extent - band,
-                    self.viewport_extent,
-                )?;
+                let repaint_start = self.viewport_extent - band;
+                let added_start = self.viewport_extent - transition.growth;
+                let copy_from =
+                    if self
+                        .canvas
+                        .tail_matches_rows(&self.previous_raw, repaint_start, added_start)
+                    {
+                        added_start
+                    } else {
+                        self.canvas.truncate_end(self.canvas.extent() - overlap)?;
+                        repaint_start
+                    };
+                self.canvas
+                    .append_axis(&self.previous_raw, copy_from, self.viewport_extent)?;
                 canvas_perf.finish();
                 let _perf = crate::perf::Scope::new(crate::perf::Stage::ReferenceSynthesis);
                 synthesize_append_axis_in_place(
@@ -467,25 +452,22 @@ impl StitchAccumulator {
         self.state = transition.next;
         self.assert_invariants()?;
         let after = self.snapshot()?;
-        if self.options.record_decisions {
-            self.decisions.push(StitchDecision {
-                input_index: index,
-                previous_raw_index,
-                exact_duplicate: false,
-                reference_mode: comparison_mode,
-                motion: Some(estimate.outcome),
-                confidence: Some(estimate.confidence),
-                accepted_offset: Some(offset),
-                branch: transition.branch,
-                before,
-                after,
-                growth: transition.growth,
-                canvas_band_height: canvas_band,
-                synthetic_reference_band_height: synthetic_band,
-                motion_diagnostics: Some(estimate.diagnostics),
-            });
-        }
-        Ok(())
+        Ok(StitchDecision {
+            input_index: index,
+            previous_raw_index,
+            exact_duplicate: false,
+            reference_mode: comparison_mode,
+            motion: Some(estimate.outcome),
+            confidence: Some(estimate.confidence),
+            accepted_offset: Some(offset),
+            branch: transition.branch,
+            before,
+            after,
+            growth: transition.growth,
+            canvas_band_height: canvas_band,
+            synthetic_reference_band_height: synthetic_band,
+            motion_diagnostics: Some(estimate.diagnostics),
+        })
     }
 
     fn assert_invariants(&self) -> Result<(), StitchError> {
@@ -514,18 +496,9 @@ impl StitchAccumulator {
         }
         Ok(())
     }
-
-    fn finish(self) -> StitchResult {
-        StitchResult {
-            image: self
-                .canvas
-                .materialize()
-                .expect("valid tiled canvas materializes"),
-            decisions: self.decisions,
-        }
-    }
 }
 
+#[cfg(test)]
 fn stitch_owned_with_estimator<I, F>(
     mut frames: I,
     options: StitchOptions,
@@ -536,62 +509,53 @@ where
     F: FnMut(&Frame, &Frame, &Frame, &mut EstimationCache) -> Result<MotionEstimate, StitchError>,
 {
     let first = frames.next().ok_or(StitchError::EmptyInput)??;
-    let mut accumulator = StitchAccumulator::new(first, options)?;
+    let mut accumulator = StitchAccumulator::new(first, options, u64::MAX)?;
+    let mut decisions = Vec::new();
     for (index, incoming) in frames.enumerate() {
-        accumulator.process(index + 1, incoming?, &mut estimator)?;
-    }
-    Ok(accumulator.finish())
-}
-
-fn stitch_owned<I>(mut frames: I, options: StitchOptions) -> Result<StitchResult, StitchError>
-where
-    I: Iterator<Item = Result<Frame, StitchError>>,
-{
-    let first = frames.next().ok_or(StitchError::EmptyInput)??;
-    validate_first(&first, options)?;
-    let mut estimator =
-        VerticalMotionEstimator::new_for_axis(first.geometry(), options.axis, options.estimator)?;
-    let all_frames = std::iter::once(Ok(first)).chain(frames);
-    stitch_owned_with_estimator(
-        all_frames,
-        options,
-        |reference, previous_raw, incoming, cache| {
-            estimator.estimate_cached(reference, previous_raw, incoming, cache)
-        },
-    )
-}
-
-pub fn stitch(frames: &[Frame], options: StitchOptions) -> Result<StitchResult, StitchError> {
-    if frames.is_empty() {
-        return Err(StitchError::EmptyInput);
-    }
-    validate_first(&frames[0], options)?;
-    let expected = frames[0].geometry();
-    for (index, frame) in frames.iter().enumerate().skip(1) {
-        if frame.geometry() != expected {
-            return Err(StitchError::ViewportMismatch {
-                index,
-                expected,
-                actual: frame.geometry(),
-            });
+        let decision = accumulator.process(index + 1, incoming?, &mut estimator)?;
+        if options.record_decisions {
+            decisions.push(decision);
         }
     }
-    stitch_owned(frames.iter().cloned().map(Ok), options)
+    Ok(StitchResult {
+        image: accumulator.canvas.materialize()?,
+        decisions,
+    })
 }
 
+#[cfg(test)]
+pub(crate) fn stitch(
+    frames: &[Frame],
+    options: StitchOptions,
+) -> Result<StitchResult, StitchError> {
+    stitch_iter(frames.iter().cloned().map(Ok), options)
+}
+
+#[cfg(feature = "full-image-io")]
 pub fn stitch_files(
     paths: &[PathBuf],
     options: StitchOptions,
 ) -> Result<StitchResult, StitchError> {
-    let decoded = paths.iter().map(|path| Frame::decode(Path::new(path)));
-    stitch_owned(decoded, options)
+    stitch_iter(paths.iter().map(Frame::decode), options)
 }
 
+#[cfg(any(test, feature = "full-image-io"))]
 pub fn stitch_iter<I>(frames: I, options: StitchOptions) -> Result<StitchResult, StitchError>
 where
     I: IntoIterator<Item = Result<Frame, StitchError>>,
 {
-    stitch_owned(frames.into_iter(), options)
+    let mut stitcher = Stitcher::new(options)?;
+    let mut decisions = Vec::new();
+    for frame in frames {
+        let decision = stitcher.push(frame?)?;
+        if options.record_decisions {
+            decisions.extend(decision);
+        }
+    }
+    Ok(StitchResult {
+        image: stitcher.finish()?,
+        decisions,
+    })
 }
 
 #[cfg(test)]
@@ -620,6 +584,46 @@ mod tests {
             outcome,
             confidence: 1.0,
             diagnostics: MotionDiagnostics::at(MotionStage::Selected),
+        }
+    }
+
+    #[test]
+    fn pixel_limit_allows_exact_boundary_and_rejects_growth_on_both_axes() {
+        for axis in [StitchAxis::Vertical, StitchAxis::Horizontal] {
+            for offset in [-3, 3] {
+                let boundary = match axis {
+                    StitchAxis::Vertical => (12, 13),
+                    StitchAxis::Horizontal => (15, 10),
+                };
+                let options = StitchOptions {
+                    axis,
+                    record_decisions: true,
+                    ..StitchOptions::default()
+                };
+                let max_output_pixels = u64::from(boundary.0) * u64::from(boundary.1);
+                let mut accumulator =
+                    StitchAccumulator::new(solid(0, 12, 10), options, max_output_pixels).unwrap();
+                let mut motion = |_: &Frame, _: &Frame, _: &Frame, _: &mut EstimationCache| {
+                    Ok(estimate(MotionOutcome::Motion { offset }))
+                };
+                let accepted = accumulator
+                    .process(1, solid(1, 12, 10), &mut motion)
+                    .unwrap();
+                assert_eq!(
+                    (accumulator.canvas.width(), accumulator.canvas.height()),
+                    boundary
+                );
+                let image = accumulator.canvas.materialize().unwrap();
+                let state = accumulator.snapshot().unwrap();
+                assert!(matches!(
+                    accumulator.process(2, solid(2, 12, 10), &mut motion),
+                    Err(StitchError::OutputTooLarge { .. })
+                ));
+                assert_eq!(accumulator.snapshot().unwrap(), state);
+                assert_eq!(accumulator.canvas.materialize().unwrap(), image);
+                assert_eq!(accumulator.previous_raw_index, 1);
+                assert_eq!(state, accepted.after);
+            }
         }
     }
 
@@ -666,6 +670,7 @@ mod tests {
                     axis,
                     ..StitchOptions::default()
                 },
+                u64::MAX,
             )
             .unwrap();
             accumulator.canvas.append_axis(&first, 0, 12).unwrap();
@@ -693,6 +698,7 @@ mod tests {
                     axis,
                     ..StitchOptions::default()
                 },
+                u64::MAX,
             )
             .unwrap();
             accumulator
@@ -767,20 +773,75 @@ mod tests {
     }
 
     #[test]
-    fn incremental_stitcher_matches_batch_stitching() {
+    fn default_incremental_stitcher_returns_the_recorded_batch_decision() {
         let frames = vec![solid(1, 5, 8), solid(1, 5, 8)];
         let options = StitchOptions {
             record_decisions: true,
             ..StitchOptions::default()
         };
         let batch = stitch(&frames, options).unwrap();
-        let mut incremental = Stitcher::new(options).unwrap();
+        let mut incremental = Stitcher::new(StitchOptions::default()).unwrap();
         assert_eq!(incremental.push(frames[0].clone()).unwrap(), None);
-        assert_eq!(
-            incremental.push(frames[1].clone()).unwrap(),
-            batch.decisions.first().cloned()
-        );
-        assert_eq!(incremental.finish().unwrap(), batch);
+        let decision = incremental.push(frames[1].clone()).unwrap().unwrap();
+        assert_eq!(batch.decisions, [decision]);
+        assert_eq!(incremental.finish().unwrap(), batch.image);
+    }
+
+    #[test]
+    fn axis_exports_select_the_same_nonzero_range() {
+        let frame = Frame::new(7, 5, PixelFormat::Rgba8, (0..140).collect()).unwrap();
+        for axis in [StitchAxis::Vertical, StitchAxis::Horizontal] {
+            let mut stitcher = Stitcher::new(StitchOptions {
+                axis,
+                ..StitchOptions::default()
+            })
+            .unwrap();
+            stitcher.push(frame.clone()).unwrap();
+            let expected = match axis {
+                StitchAxis::Vertical => frame.crop(0, 1, 7, 3),
+                StitchAxis::Horizontal => frame.crop(1, 0, 3, 5),
+            }
+            .unwrap();
+            let snapshot = stitcher.snapshot_axis(1, 4).unwrap();
+            assert_eq!(snapshot.materialize().unwrap(), expected);
+            assert_eq!(stitcher.materialize_axis(1, 4).unwrap(), expected);
+            let scaled = stitcher
+                .render_scaled_axis(1, 3, expected.width(), expected.height())
+                .unwrap();
+            assert_eq!(scaled, expected);
+        }
+    }
+
+    #[test]
+    fn repainting_horizontal_stripes_does_not_extend_the_canvas() {
+        let make_frame = |phase| {
+            let mut pixels = Vec::new();
+            for y in 0..256 {
+                for x in 0..192 {
+                    let value = if (16..240).contains(&y) {
+                        let row = y - 16 + phase;
+                        ((73 * row + 17 * row * row) % 251) as u8
+                    } else if (x / 13 + y / 3) % 2 == 0 {
+                        30
+                    } else {
+                        220
+                    };
+                    pixels.extend([value, value, value, 255]);
+                }
+            }
+            Frame::new(192, 256, PixelFormat::Rgba8, pixels).unwrap()
+        };
+        let first = make_frame(0);
+        let result = stitch(
+            &[first.clone(), make_frame(29)],
+            StitchOptions {
+                record_decisions: true,
+                ..StitchOptions::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(result.decisions[0].branch, StitchBranch::NoMovement);
+        assert_eq!(result.image, first);
     }
 
     #[test]

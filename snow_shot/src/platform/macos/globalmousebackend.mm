@@ -185,6 +185,12 @@ class MacOSGlobalMouseBackend final : public QObject, public GlobalMouseBackend 
         commands.clear();
         onEvent = {};
     }
+    bool shortcutKeyDown(quint32 position) const override {
+        const auto key = static_cast<CGKeyCode>(position);
+        return CGEventSourceKeyState(sessionInputState, key) ||
+               (key == 36 && CGEventSourceKeyState(sessionInputState, 76)); // Both Enter keys.
+    }
+
     void configure(const GlobalMouseConfiguration& value) override {
         QMutexLocker lock(&mutex);
         desired = value;
@@ -208,7 +214,7 @@ class MacOSGlobalMouseBackend final : public QObject, public GlobalMouseBackend 
         if (!startPosition)
             return;
         submit([this, action, startPosition] {
-            if (!configuration.captureAvailable || input.gesture.pending())
+            if (!configuration.allows(action) || input.gesture.pending())
                 return;
             reconcile(true);
             if (!tap)
@@ -216,6 +222,7 @@ class MacOSGlobalMouseBackend final : public QObject, public GlobalMouseBackend 
             const auto result = input.gesture.beginButtonDrag(action, *startPosition);
             if (!result.event)
                 return;
+            beginActivationHold({});
             input.lastPosition = *startPosition;
             emitEvent(result.event);
             if (!api.inputState().buttons.testFlag(Qt::LeftButton)) {
@@ -447,7 +454,12 @@ class MacOSGlobalMouseBackend final : public QObject, public GlobalMouseBackend 
         }
         if (self.stopping || !event)
             return event;
+        const auto priorFlags = self.input.maskedFlags;
         const auto result = self.input.handle(type, event, self.configuration);
+        if (result.event && result.event->kind == GlobalMouseDragEvent::Kind::Begin)
+            self.beginActivationHold(result.activationModifiers);
+        else if (self.input.maskedFlags != priorFlags)
+            self.retainActivationHold(self.input.maskedModifiers());
         self.emitEvent(result.event);
         self.retireIdleTap();
         return result.consumed ? nullptr : event;

@@ -7,6 +7,18 @@
 #include <functional>
 
 namespace snow_shot::storage {
+// These paths stay fixed when the active data directory changes.
+struct StorageDirectoryPaths {
+    QString defaultDirectory;
+    QString executableDirectory;
+    QString deviceStateDirectory;
+
+    bool operator==(const StorageDirectoryPaths&) const = default;
+    [[nodiscard]] bool isDefault(const QString& directory) const;
+    [[nodiscard]] StorageResult validateChange(const QString& source,
+                                               const QString& destination) const;
+};
+
 struct StorageDirectoryProgress {
     enum class Stage { Preparing, Copying, Verifying, Switching, Cleaning };
     Stage stage = Stage::Preparing;
@@ -22,11 +34,12 @@ struct StorageDirectoryChangeResult {
 
 // The caller suspends producers and drains repositories before running this transaction.
 // Hooks run on the transaction worker. Activation must preserve repository identities.
+// Hook exceptions before selector commit roll back; exceptions after commit retain the new
+// root and report success with a warning. Rollback must restore runtime state and not throw.
 struct StorageDirectoryChangeOptions {
     QString source;
     QString destination;
-    QString bootstrapDirectory;
-    QString executableDirectory;
+    StorageDirectoryPaths paths;
     bool migrate = true;
     QStringList preparedFiles;
     std::function<bool(const QString&)> includePath;
@@ -41,7 +54,6 @@ struct StorageDirectoryChangeOptions {
 QString storageBootstrapPath(const QString& directory, const QString& executableDirectory);
 QString savedStorageDirectory(const QString& directory, const QString& executableDirectory,
                               QString* recoveryWarning = nullptr);
-StorageResult validateStorageDirectory(const QString& source, const QString& destination);
 StorageDirectoryChangeResult changeStorageDirectory(const StorageDirectoryChangeOptions& options);
 } // namespace snow_shot::storage
 Q_DECLARE_METATYPE(snow_shot::storage::StorageDirectoryProgress)

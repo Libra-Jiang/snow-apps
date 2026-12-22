@@ -17,7 +17,7 @@ class ScreenshotCaptureWorker final : public QObject {
   public:
     ~ScreenshotCaptureWorker() override;
 
-    void prepare(quint64 requestId, const QPointer<ScreenshotCaptureCoordinator>& coordinator);
+    void prepare();
     void refreshLayout(quint64 requestId,
                        const QPointer<ScreenshotCaptureCoordinator>& coordinator);
     void capture(const ScreenshotCaptureRequest& request,
@@ -27,13 +27,12 @@ class ScreenshotCaptureWorker final : public QObject {
   private:
     bool ensureSession(const QVector<std::uint32_t>& excludedWindowIds = {});
     bool sessionPrepared() const;
-    bool prepareSessionIfNeeded();
-    static void postPrepared(quint64 requestId,
-                             const QPointer<ScreenshotCaptureCoordinator>& coordinator, bool ok);
-    static void postCaptureResult(const QPointer<ScreenshotCaptureCoordinator>& coordinator,
-                                  ScreenshotCaptureResult result);
+    bool applyLayoutRevision(quint64 revision, bool forCapture = false);
+    void postCaptureResult(const QPointer<ScreenshotCaptureCoordinator>& coordinator,
+                           ScreenshotCaptureResult result);
 
     SnowCaptureDesktopSession* m_session = nullptr;
+    quint64 m_layoutRevision = 0;
     std::uint8_t m_sessionBackend = 0;
     QVector<std::uint32_t> m_sessionExcludedWindowIds;
 };

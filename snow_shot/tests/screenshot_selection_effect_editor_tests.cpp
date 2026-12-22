@@ -15,8 +15,9 @@
 #include "snow_shot/presentation/windowshortcutmanager.h"
 #include "snow_shot/presentation/components/icons/snowshoticons.h"
 #include "snow_shot/storage/applicationstorage.h"
-#include "snow_draw_engine_qt/snow_canvas_cursor.h"
-#include "snow_draw_engine_qt/snow_canvas_widget.h"
+#include "snow_draw_qt/snow_canvas_cursor.h"
+#include "snow_draw_qt/snow_canvas_runtime.h"
+#include "snow_draw_qt/snow_canvas_widget.h"
 #include "icon_renderer.h"
 #include "physical_key_test_support.h"
 
@@ -24,6 +25,7 @@
 #include <QKeyEvent>
 #include <QMouseEvent>
 #include <QPainter>
+#include <QTabletEvent>
 #include <QTemporaryDir>
 
 #include <cstdlib>
@@ -50,7 +52,8 @@ struct Fixture {
     ScreenshotIntelligentSelectionModel intelligent;
     ScreenshotSelectionSettingsStore settings;
     ScreenshotOverlayEventAdapter adapter;
-    SnowCanvasWidget* canvas = new SnowCanvasWidget;
+    SnowCanvasRuntime canvasRuntime;
+    SnowCanvasWidget* canvas = new SnowCanvasWidget(canvasRuntime);
     ScreenshotOverlayWindow overlay{adapter, canvas};
     std::unique_ptr<ScreenshotSelectionEditWorkflow> workflow;
     std::unique_ptr<ScreenshotOverlayInputHandler> input;
@@ -65,6 +68,7 @@ struct Fixture {
         CapturedDisplayModel display;
         display.active = true;
         display.canvasUsesPoints = true;
+        display.geometryResolved = true;
         display.physicalRect = display.logicalRect = display.canvasRect = QRect(0, 0, 400, 300);
         displays.appendDisplay(display, &overlay);
         geometry.rebuild(displays);
@@ -76,7 +80,7 @@ struct Fixture {
         background.fill(QColor(20, 70, 110));
         overlay.setScreenshotImage(background, display.canvasRect);
         selection.setSelectionRect(QRectF(50, 50, 200, 150));
-        interaction.applySelectionParams();
+        interaction.confirmSelection();
         ScreenshotSelectionEditUiActions ui;
         ui.updateOverlayState = [this] { refresh(); };
         workflow = std::make_unique<ScreenshotSelectionEditWorkflow>(
@@ -331,16 +335,24 @@ void geometryAndCursorsRespectDisplayScale() {
                 "shared corner cursor must preserve hotspot and device scale");
         const auto shadow = adqt::icons::makeCursor(
             snow_shot::presentation::icons::custom::cursor::SelectionShadowCursor(), QSize(32, 32),
-            QPoint(3, 3), scale);
-        require(shadow.shape() == Qt::BitmapCursor && shadow.hotSpot() == QPoint(3, 3) &&
+            QPoint(14, 10), scale);
+        require(shadow.shape() == Qt::BitmapCursor &&
                     shadow.pixmap().size() == QSize(qCeil(32 * scale), qCeil(32 * scale)) &&
                     qFuzzyCompare(shadow.pixmap().devicePixelRatio(), scale),
                 "shadow cursor must rasterize at the target device scale");
         if (scale >= 1) {
             const auto pixels = shadow.pixmap().toImage();
-            const QRect pointerRegion(0, 0, qCeil(20 * scale), qCeil(15 * scale));
-            require(pixels.copy(pointerRegion) == cursor.pixmap().toImage().copy(pointerRegion),
-                    "shadow and corner radius cursors must share the same pointer artwork");
+            const auto pixelAt = [&](int x, int y) {
+                return pixels.pixelColor(qFloor(x * scale), qFloor(y * scale));
+            };
+            const auto isInk = [&](int x, int y) {
+                const auto color = pixelAt(x, y);
+                return color.alpha() > 200 && color.value() < 64;
+            };
+            require(isInk(6, 10) && isInk(14, 10) && isInk(21, 10) && pixelAt(8, 7).alpha() > 200 &&
+                        pixelAt(19, 7).alpha() > 200 && pixelAt(8, 13).alpha() > 200 &&
+                        pixelAt(19, 13).alpha() > 200 && pixelAt(14, 5).alpha() == 0,
+                    "shadow cursor must show a horizontal shaft with an arrowhead on both ends");
             const QColor foreground = pixels.pixelColor(qRound(22 * scale), qRound(20 * scale));
             const QColor offsetShadow = pixels.pixelColor(qRound(27 * scale), qRound(27 * scale));
             require(foreground.alpha() > 200 && foreground.value() < 32 &&
@@ -399,9 +411,14 @@ void leftShadowHandleSupportsHoverAndDragging() {
     f.mouse(QEvent::MouseMove, point, Qt::NoButton, Qt::NoButton);
     require(f.interaction.hoveredEffectHandle() == Handle::Width && f.state().effectPreviewVisible,
             "left shadow control must support hover and preview");
+    const QCursor hoverCursor = f.canvas->cursor();
+    require(hoverCursor.shape() == Qt::BitmapCursor && hoverCursor.hotSpot() == QPoint(14, 10),
+            "hover must place the cursor hotspot at the center of the horizontal arrow");
     f.mouse(QEvent::MouseButtonPress, point, Qt::LeftButton, Qt::LeftButton);
     require(f.input->effectDragActive(), "left shadow control must own the pointer gesture");
     f.mouse(QEvent::MouseMove, point + QPointF(-20, 45), Qt::NoButton, Qt::LeftButton);
+    require(f.canvas->cursor() == hoverCursor,
+            "dragging outside the control must retain the horizontal arrow cursor");
     require(f.selection.shadowWidth() == 20 && f.toolbarShadow == 20 && f.writes == 0 &&
                 f.selection.normalizedSelection() == bounds && f.layout().shadow == point,
             "leftward dragging of the left control must increase shadow width without resizing");
@@ -510,6 +527,58 @@ void escapeCancelsBeforeCaptureAndResizeRemainsSeparate() {
             "border resizing must remain independent of the shadow badge");
 }
 
+void guideShortcutIgnoresTabletSelectionDrags() {
+    Fixture f;
+    snow_shot::presentation::WindowShortcutManager manager;
+    manager.addScopeWindow(&f.overlay);
+    int toggles = 0;
+    ScreenshotOverlayInputActions actions;
+    actions.toggleGuidesForCurrentSession = [&] {
+        ++toggles;
+        return true;
+    };
+    ScreenshotOverlayShortcutController shortcuts(manager, *f.input, f.interaction, f.intelligent,
+                                                  actions);
+    QPointingDevice pen(QStringLiteral("selection pen"), 95, QInputDevice::DeviceType::Stylus,
+                        QPointingDevice::PointerType::Pen,
+                        QInputDevice::Capability::Position | QInputDevice::Capability::Pressure, 1,
+                        1);
+    const auto tablet = [&](QEvent::Type type, QPointF point,
+                            Qt::KeyboardModifiers modifiers = Qt::NoModifier) {
+        const bool lifted = type == QEvent::TabletRelease;
+        QTabletEvent event(type, &pen, point, f.canvas->mapToGlobal(point), lifted ? 0.0 : 0.5, 0,
+                           0, 0, 0, 0, modifiers,
+                           type == QEvent::TabletMove ? Qt::NoButton : Qt::LeftButton,
+                           lifted ? Qt::NoButton : Qt::LeftButton);
+        event.ignore();
+        QApplication::sendEvent(f.canvas, &event);
+        require(event.isAccepted(), "the overlay must handle the tablet selection");
+    };
+    const auto alt = [&](QEvent::Type type) {
+        PhysicalKeyEvent event(type, Qt::Key_Alt,
+                               type == QEvent::KeyPress ? Qt::AltModifier : Qt::NoModifier);
+        QApplication::sendEvent(f.canvas, &event);
+    };
+
+    tablet(QEvent::TabletPress, {250, 125});
+    tablet(QEvent::TabletMove, {260, 125});
+    require(f.interaction.dragMode() == ScreenshotSelectionDragMode::Right &&
+                !QWidget::mouseGrabber() && QApplication::mouseButtons() == Qt::NoButton,
+            "the pen must resize the selection without a mouse grab or mouse buttons");
+    alt(QEvent::KeyPress);
+    alt(QEvent::KeyRelease);
+    require(toggles == 0, "a paused pen resize must suppress the guide shortcut");
+    alt(QEvent::KeyPress);
+    tablet(QEvent::TabletMove, {270, 125}, Qt::AltModifier);
+    alt(QEvent::KeyRelease);
+    tablet(QEvent::TabletRelease, {270, 125});
+    require(toggles == 0 && f.selection.normalizedSelection().width() == 220,
+            "a moving pen must resize the selection without toggling guides");
+    alt(QEvent::KeyPress);
+    alt(QEvent::KeyRelease);
+    require(toggles == 1, "the guide shortcut must resume after pen release");
+}
+
 void aspectRatioSnappingAndEffectEditingPreserveEachOther() {
     Fixture f;
     const QPointF border(250, 125);
@@ -574,7 +643,8 @@ void shadowControlOpacityTracksHoverAndDragging() {
     for (const qreal dpr : {1.0, 1.25, 1.5, 2.0}) {
         for (const QRectF& bounds :
              {QRectF(50, 50, 200, 150), QRectF(200, 50, 200, 150), QRectF(0, 50, 400, 150)}) {
-            SnowCanvasWidget canvas;
+            SnowCanvasRuntime canvasRuntime;
+            SnowCanvasWidget canvas{canvasRuntime};
             canvas.resize(400, 300);
             canvas.setViewportCamera(200, 150, 1);
             ScreenshotCanvasRenderer renderer(canvas);
@@ -636,7 +706,8 @@ void shadowControlOpacityTracksHoverAndDragging() {
 
 void editorDamageCoversEveryChangedPixel() {
     for (const qreal dpr : {1.0, 1.25, 1.5, 2.0}) {
-        SnowCanvasWidget canvas;
+        SnowCanvasRuntime canvasRuntime;
+        SnowCanvasWidget canvas{canvasRuntime};
         canvas.resize(400, 300);
         canvas.setViewportCamera(200, 150, 1);
         ScreenshotCanvasRenderer renderer(canvas);
@@ -743,6 +814,7 @@ void runScreenshotSelectionEffectEditorTests() {
     insetRightShadowHandleKeepsRightwardDragging();
     enlargedShadowHandleMatchesItsHitArea();
     escapeCancelsBeforeCaptureAndResizeRemainsSeparate();
+    guideShortcutIgnoresTabletSelectionDrags();
     aspectRatioSnappingAndEffectEditingPreserveEachOther();
     shadowControlOpacityTracksHoverAndDragging();
     editorDamageCoversEveryChangedPixel();

@@ -8,7 +8,13 @@ mod cursor_compositor;
 pub mod cursor_snapshot;
 pub mod error;
 pub mod exclusions;
+#[cfg(windows)]
+pub mod first_frame;
+#[cfg(windows)]
+mod follow_mouse;
 pub mod frame;
+#[cfg(all(windows, feature = "bench-follow-mouse"))]
+pub use follow_mouse::set_bench_follow_mouse_position;
 #[cfg(all(test, any(windows, target_os = "macos")))]
 mod frame_pages;
 #[cfg(windows)]
@@ -17,6 +23,8 @@ pub mod monitor;
 pub mod packed_pixels;
 mod platform;
 pub mod region;
+#[cfg(windows)]
+pub mod snapshot_diagnostics;
 pub mod streaming;
 pub mod system;
 pub mod timing;
@@ -55,7 +63,9 @@ pub use region::{CaptureRegion, MonitorLayout};
 pub use streaming::{
     CaptureStream, CaptureStreamConfig, CaptureStreamStats, CaptureStreamStatsSnapshot,
 };
-pub use system::{CaptureOptions, CaptureSystem, CaptureSystemBuilder};
+pub use system::{
+    CaptureOptions, CaptureSystem, CaptureSystemBuilder, ScreenshotBackendPreference,
+};
 #[cfg(feature = "stage-timing")]
 pub use timing::StageTiming;
 pub use window::WindowId;

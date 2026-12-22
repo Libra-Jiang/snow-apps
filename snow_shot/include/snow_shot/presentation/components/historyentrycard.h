@@ -1,9 +1,8 @@
 #ifndef SNOW_SHOT_PRESENTATION_COMPONENTS_HISTORYENTRYCARD_H
 #define SNOW_SHOT_PRESENTATION_COMPONENTS_HISTORYENTRYCARD_H
 
+#include "snow_shot/presentation/components/historyentrydragframe.h"
 #include "snow_shot/presentation/styles/themecolorscheme.h"
-
-#include <QFrame>
 
 class QBoxLayout;
 class QHBoxLayout;
@@ -17,7 +16,9 @@ class AdCheckbox;
 namespace snow_shot::presentation::components {
 
 // The common entry surface for Screenshot History and Pin to Screen Management.
-class HistoryEntryCard : public QFrame {
+class HistoryEntryCard : public HistoryEntryDragFrame {
+    Q_OBJECT
+
   public:
     static constexpr int kPreviewWidth = 260;
     static constexpr int kPreviewHeight = 156;
@@ -37,6 +38,7 @@ class HistoryEntryCard : public QFrame {
     void updateBackgroundStyle();
 
   protected:
+    void mousePressEvent(QMouseEvent* event) override;
     bool eventFilter(QObject* watched, QEvent* event) override;
     void resizeEvent(QResizeEvent* event) override;
     void paintEvent(QPaintEvent* event) override;

@@ -13,7 +13,46 @@
         </message>
     </context>
     <context>
+        <name>HistoryBatchExport</name>
+        <message>
+            <source>Batch export finished</source>
+            <translation>批次匯出完成</translation>
+        </message>
+        <message>
+            <source>Copy files to clipboard</source>
+            <translation>複製檔案到剪貼簿</translation>
+        </message>
+        <message>
+            <source>Exporting selected images…</source>
+            <translation>正在匯出選取的影像…</translation>
+        </message>
+        <message>
+            <source>Save as file</source>
+            <translation>儲存為檔案</translation>
+        </message>
+        <message>
+            <source>Save selected images</source>
+            <translation>儲存選取的影像</translation>
+        </message>
+        <message>
+            <source>Succeeded %1. Failed %2.</source>
+            <translation>成功 %1 項，失敗 %2 項。</translation>
+        </message>
+        <message>
+            <source>The clipboard changed before the files could be copied</source>
+            <translation>檔案複製完成前，剪貼簿內容已變更</translation>
+        </message>
+        <message>
+            <source>The image could not be loaded</source>
+            <translation>無法載入影像</translation>
+        </message>
+    </context>
+    <context>
         <name>HistoryEntryWidget</name>
+        <message>
+            <source>%1 x %2 px</source>
+            <translation>%1 × %2 像素</translation>
+        </message>
         <message>
             <source>%1 x %2 px  ·  %3 display(s)</source>
             <translation>%1 x %2 像素  ·  %3 個顯示器</translation>
@@ -63,8 +102,12 @@
             <translation>焦點視窗</translation>
         </message>
         <message>
+            <source>Image compression</source>
+            <translation>影像壓縮</translation>
+        </message>
+        <message>
             <source>Image editing</source>
-            <translation>圖片編輯</translation>
+            <translation>影像編輯</translation>
         </message>
         <message>
             <source>Loading preview…</source>
@@ -108,7 +151,7 @@
         </message>
         <message>
             <source>Stitch images</source>
-            <translation>圖片拼接</translation>
+            <translation>影像拼接</translation>
         </message>
         <message>
             <source>This action cannot be undone</source>
@@ -147,26 +190,69 @@
         </message>
     </context>
     <context>
+        <name>HistoryView</name>
+        <message>
+            <source>Grid</source>
+            <translation>網格</translation>
+        </message>
+        <message>
+            <source>List</source>
+            <translation>清單</translation>
+        </message>
+        <message>
+            <source>Preview</source>
+            <translation>預覽</translation>
+        </message>
+        <message>
+            <source>Select entry from %1</source>
+            <translation>選取時間為 %1 的項目</translation>
+        </message>
+        <message>
+            <source>View mode</source>
+            <translation>檢視模式</translation>
+        </message>
+    </context>
+    <context>
         <name>ImageEditingWindow</name>
         <message>
             <source>%1 px</source>
             <translation>%1 像素</translation>
         </message>
         <message>
-            <source>No available output filename was found</source>
-            <translation>找不到可用的輸出檔名</translation>
+            <source>Allow Snow Shot to access Finder in System Settings &gt; Privacy &amp; Security &gt; Automation, then try again</source>
+            <translation>請在「系統設定 &gt; 隱私權與安全性 &gt; 自動化」中允許 Snow Shot 存取 Finder，然後再試一次</translation>
+        </message>
+        <message>
+            <source>Choose a strip that does not cross a brush mosaic or a rotated mosaic</source>
+            <translation>請選擇與畫筆馬賽克或旋轉後的馬賽克不相交的區帶</translation>
+        </message>
+        <message>
+            <source>Could not read the selected image files. Please try again</source>
+            <translation>無法讀取選取的影像檔案，請重試</translation>
         </message>
         <message>
             <source>The editing content could not be prepared for export</source>
             <translation>無法準備要匯出的編輯內容</translation>
         </message>
         <message>
+            <source>The file manager is unavailable. Open it and try again</source>
+            <translation>檔案管理員無法使用，請開啟後再試一次</translation>
+        </message>
+        <message>
+            <source>The file manager took too long to return the selected files. Please try again</source>
+            <translation>檔案管理員傳回選取檔案的時間過長，請重試</translation>
+        </message>
+        <message>
             <source>The image could not be loaded</source>
             <translation>無法載入影像</translation>
         </message>
         <message>
-            <source>The save directory is not available</source>
-            <translation>儲存目錄無法使用</translation>
+            <source>The image is too large or there is not enough memory to load it</source>
+            <translation>影像過大，或記憶體不足，無法載入</translation>
+        </message>
+        <message>
+            <source>The strip edit could not be applied</source>
+            <translation>無法套用條帶編輯</translation>
         </message>
     </context>
     <context>
@@ -186,6 +272,10 @@
         <message>
             <source>Each image must be at least one pixel wide and high</source>
             <translation>每張影像的寬度和高度必須至少為 1 像素</translation>
+        </message>
+        <message>
+            <source>Enter a non-negative integer</source>
+            <translation>請輸入非負整數</translation>
         </message>
         <message>
             <source>Enter a percentage from 5% to 100%</source>
@@ -239,6 +329,14 @@
             <translation>拖入一張影像進行分割</translation>
         </message>
         <message>
+            <source>Each image extends this many pixels past each split line</source>
+            <translation>每張影像在每條分割線外額外保留指定像素寬度的區域</translation>
+        </message>
+        <message>
+            <source>Enter a non-negative integer</source>
+            <translation>請輸入非負整數</translation>
+        </message>
+        <message>
             <source>Enter a positive integer</source>
             <translation>請輸入正整數</translation>
         </message>
@@ -271,6 +369,10 @@
             <translation>影像數量</translation>
         </message>
         <message>
+            <source>Overlap width</source>
+            <translation>重疊寬度</translation>
+        </message>
+        <message>
             <source>Percentage</source>
             <translation>百分比</translation>
         </message>
@@ -301,6 +403,10 @@
         <message>
             <source>Select image</source>
             <translation>選擇影像</translation>
+        </message>
+        <message>
+            <source>Smart split</source>
+            <translation>智慧分割</translation>
         </message>
         <message>
             <source>Split direction</source>
@@ -366,7 +472,7 @@
         </message>
         <message>
             <source>Image splitting preview</source>
-            <translation>圖片分割預覽</translation>
+            <translation>影像分割預覽</translation>
         </message>
         <message>
             <source>X: %1 px</source>
@@ -389,7 +495,7 @@
         </message>
         <message>
             <source>Could not read the selected image files. Please try again</source>
-            <translation>無法讀取選取的圖片檔案，請重試</translation>
+            <translation>無法讀取選取的影像檔案，請重試</translation>
         </message>
         <message>
             <source>Discard</source>
@@ -397,7 +503,7 @@
         </message>
         <message>
             <source>Discard these image splits?</source>
-            <translation>捨棄目前的圖片分割？</translation>
+            <translation>捨棄目前的影像分割？</translation>
         </message>
         <message>
             <source>Drop one image file at a time</source>
@@ -406,6 +512,10 @@
         <message>
             <source>Export could not be started. Try again</source>
             <translation>無法開始匯出，請重試</translation>
+        </message>
+        <message>
+            <source>Finding split lines…</source>
+            <translation>正在尋找分割線…</translation>
         </message>
         <message>
             <source>Image loading could not be started. Try again</source>
@@ -417,11 +527,11 @@
         </message>
         <message>
             <source>Image splitting</source>
-            <translation>圖片分割</translation>
+            <translation>影像分割</translation>
         </message>
         <message>
             <source>Image stitching is busy. Try again when it finishes</source>
-            <translation>圖片拼接忙碌中。請等待完成後重試</translation>
+            <translation>影像拼接忙碌中。請等待完成後重試</translation>
         </message>
         <message>
             <source>Images</source>
@@ -507,8 +617,12 @@
             <translation>請輸入正數的紙張尺寸</translation>
         </message>
         <message>
+            <source>Enter an image quality from 0% to 100%</source>
+            <translation>請輸入 0% 至 100% 之間的影像品質</translation>
+        </message>
+        <message>
             <source>Image stitching requires too much temporary memory. Try fewer images or smaller image sizes</source>
-            <translation>此圖片拼接需要過多暫存記憶體。請減少影像數量或使用較小的影像</translation>
+            <translation>此影像拼接需要過多暫存記憶體。請減少影像數量或使用較小的影像</translation>
         </message>
         <message>
             <source>Select a paper orientation</source>
@@ -540,11 +654,11 @@
         </message>
         <message>
             <source>The image stitching export was canceled</source>
-            <translation>圖片拼接匯出已取消</translation>
+            <translation>影像拼接匯出已取消</translation>
         </message>
         <message>
             <source>The image stitching layout settings are invalid</source>
-            <translation>圖片拼接版面設定無效</translation>
+            <translation>影像拼接版面設定無效</translation>
         </message>
         <message>
             <source>The margins must leave a usable content area</source>
@@ -556,19 +670,19 @@
         </message>
         <message>
             <source>The stitched image could not be prepared for export</source>
-            <translation>無法準備圖片拼接影像以供匯出</translation>
+            <translation>無法準備影像拼接影像以供匯出</translation>
         </message>
         <message>
             <source>The stitched image exceeds the 8 GiB image limit. Try fewer images or smaller layout settings</source>
-            <translation>圖片拼接超過了 8 GiB 影像限制。請減少影像數量或調小版面設定</translation>
+            <translation>影像拼接超過了 8 GiB 影像限制。請減少影像數量或調小版面設定</translation>
         </message>
         <message>
             <source>The stitched image is too large for the clipboard. Save it to a file instead</source>
-            <translation>圖片拼接過大，無法複製到剪貼簿。請儲存為檔案</translation>
+            <translation>影像拼接過大，無法複製到剪貼簿。請儲存為檔案</translation>
         </message>
         <message>
             <source>There is not enough available memory for image stitching. Try fewer images or close other image stitching windows</source>
-            <translation>可用記憶體不足，無法執行此圖片拼接操作。請減少影像數量或關閉其他圖片拼接視窗</translation>
+            <translation>可用記憶體不足，無法執行此影像拼接操作。請減少影像數量或關閉其他影像拼接視窗</translation>
         </message>
     </context>
     <context>
@@ -591,11 +705,11 @@
         </message>
         <message>
             <source>Add images to start image stitching</source>
-            <translation>新增影像以建立圖片拼接</translation>
+            <translation>新增影像以建立影像拼接</translation>
         </message>
         <message>
             <source>Add multiple image files at once</source>
-            <translation>可一次加入多張圖片</translation>
+            <translation>可一次加入多張影像</translation>
         </message>
         <message>
             <source>Background color</source>
@@ -638,8 +752,12 @@
             <translation>將影像檔案拖曳至此處，或選擇「新增影像」</translation>
         </message>
         <message>
+            <source>Drag to move an image. Hold %1 to snap to other images. Drag a handle to resize around the center.</source>
+            <translation>拖曳影像可移動它。按住 %1 可吸附到其他影像。拖曳控制點可圍繞中心縮放。</translation>
+        </message>
+        <message>
             <source>Drop images to stitch</source>
-            <translation>放開滑鼠，將圖片加入圖片拼接</translation>
+            <translation>放開滑鼠，將影像加入影像拼接</translation>
         </message>
         <message>
             <source>Fit to canvas</source>
@@ -654,6 +772,10 @@
             <translation>垂直翻轉</translation>
         </message>
         <message>
+            <source>Free</source>
+            <translation>自由</translation>
+        </message>
+        <message>
             <source>Gray</source>
             <translation>灰色</translation>
         </message>
@@ -662,12 +784,20 @@
             <translation>綠色</translation>
         </message>
         <message>
+            <source>Grid</source>
+            <translation>網格</translation>
+        </message>
+        <message>
             <source>Horizontal</source>
             <translation>水平</translation>
         </message>
         <message>
             <source>Image %1: %2</source>
             <translation>影像 %1：%2</translation>
+        </message>
+        <message>
+            <source>Image preview was cancelled</source>
+            <translation>影像預覽已取消</translation>
         </message>
         <message>
             <source>Image sizing</source>
@@ -691,7 +821,7 @@
         </message>
         <message>
             <source>Image stitching preview</source>
-            <translation>圖片拼接預覽</translation>
+            <translation>影像拼接預覽</translation>
         </message>
         <message>
             <source>Image type</source>
@@ -700,6 +830,18 @@
         <message>
             <source>Layout direction</source>
             <translation>版面方向</translation>
+        </message>
+        <message>
+            <source>Layout style</source>
+            <translation>版面樣式</translation>
+        </message>
+        <message>
+            <source>Layout type</source>
+            <translation>版面類型</translation>
+        </message>
+        <message>
+            <source>Masonry</source>
+            <translation>瀑布流</translation>
         </message>
         <message>
             <source>Original size</source>
@@ -730,8 +872,20 @@
             <translation>百分比</translation>
         </message>
         <message>
-            <source>Percentage of the grid cell width</source>
-            <translation>網格儲存格寬度的百分比</translation>
+            <source>Percentage of the column width</source>
+            <translation>欄寬的百分比</translation>
+        </message>
+        <message>
+            <source>Percentage of the first image’s original height after rotation</source>
+            <translation>第一張影像旋轉後原始高度的百分比</translation>
+        </message>
+        <message>
+            <source>Percentage of the greatest original image height after rotation</source>
+            <translation>所有影像旋轉後最大原始高度的百分比</translation>
+        </message>
+        <message>
+            <source>Percentage of the row height</source>
+            <translation>列高的百分比</translation>
         </message>
         <message>
             <source>Percentage of the tallest image after sizing</source>
@@ -742,8 +896,16 @@
             <translation>調整尺寸後最寬影像寬度的百分比</translation>
         </message>
         <message>
+            <source>Pick color from preview</source>
+            <translation>從預覽中擷取顏色</translation>
+        </message>
+        <message>
             <source>Pixels</source>
             <translation>像素</translation>
+        </message>
+        <message>
+            <source>Preview original image</source>
+            <translation>預覽原始影像</translation>
         </message>
         <message>
             <source>Purple</source>
@@ -784,6 +946,10 @@
         <message>
             <source>Static image</source>
             <translation>靜態影像</translation>
+        </message>
+        <message>
+            <source>The original image is unavailable</source>
+            <translation>原始影像無法使用</translation>
         </message>
         <message>
             <source>Total: %1 images</source>
@@ -861,7 +1027,7 @@
         </message>
         <message>
             <source>Add multiple image files at once</source>
-            <translation>可一次加入多張圖片</translation>
+            <translation>可一次加入多張影像</translation>
         </message>
         <message>
             <source>Clear</source>
@@ -1106,8 +1272,16 @@
             <translation>刪除影像</translation>
         </message>
         <message>
-            <source>Drag an image to move or swap it; drag its selection handles to scale proportionally around its center</source>
-            <translation>拖曳影像可移動或交換位置；拖曳選取框控制點可圍繞中心等比例縮放</translation>
+            <source>Drag an image to move or swap it; drag its selection handles to scale proportionally around its center. Drag with the middle mouse button to pan; scroll to zoom</source>
+            <translation>拖曳影像可移動或交換位置；拖曳選取框控制點可圍繞中心等比例縮放。按住滑鼠中鍵拖曳可平移；捲動滑鼠滾輪可縮放</translation>
+        </message>
+        <message>
+            <source>Drag image files here, or choose add images</source>
+            <translation>將影像檔案拖曳至此處，或選擇「新增影像」</translation>
+        </message>
+        <message>
+            <source>Fit to canvas</source>
+            <translation>符合畫布</translation>
         </message>
         <message>
             <source>Flip horizontally</source>
@@ -1198,7 +1372,7 @@
         </message>
         <message>
             <source>All images will be removed from this stitching session</source>
-            <translation>將從此圖片拼接中移除全部影像</translation>
+            <translation>將從此影像拼接中移除全部影像</translation>
         </message>
         <message>
             <source>Allow Snow Shot to access Finder in System Settings &gt; Privacy &amp; Security &gt; Automation, then try again</source>
@@ -1234,11 +1408,11 @@
         </message>
         <message>
             <source>Copying stitched image…</source>
-            <translation>正在複製圖片拼接…</translation>
+            <translation>正在複製影像拼接…</translation>
         </message>
         <message>
             <source>Could not read the selected image files. Please try again</source>
-            <translation>無法讀取選取的圖片檔案，請重試</translation>
+            <translation>無法讀取選取的影像檔案，請重試</translation>
         </message>
         <message>
             <source>Discard</source>
@@ -1246,7 +1420,11 @@
         </message>
         <message>
             <source>Discard this stitching session?</source>
-            <translation>捨棄此圖片拼接？</translation>
+            <translation>捨棄此影像拼接？</translation>
+        </message>
+        <message>
+            <source>Dropped image</source>
+            <translation>拖放的影像</translation>
         </message>
         <message>
             <source>Export could not be started. Try again</source>
@@ -1257,12 +1435,16 @@
             <translation>正在匯出 PDF 第 %1 頁，共 %2 頁：%3%</translation>
         </message>
         <message>
+            <source>Image editing</source>
+            <translation>影像編輯</translation>
+        </message>
+        <message>
             <source>Image loading could not be started. Try again</source>
             <translation>無法開始載入影像，請重試</translation>
         </message>
         <message>
             <source>Image stitching</source>
-            <translation>圖片拼接</translation>
+            <translation>影像拼接</translation>
         </message>
         <message>
             <source>Images</source>
@@ -1294,11 +1476,11 @@
         </message>
         <message>
             <source>Preparing stitched image…</source>
-            <translation>正在準備圖片拼接…</translation>
+            <translation>正在準備影像拼接…</translation>
         </message>
         <message>
             <source>Reading selected image files…</source>
-            <translation>正在讀取選取的圖片檔案…</translation>
+            <translation>正在讀取選取的影像檔案…</translation>
         </message>
         <message>
             <source>Replace image</source>
@@ -1332,7 +1514,7 @@ Files:
         </message>
         <message>
             <source>Saving stitched image…</source>
-            <translation>正在儲存圖片拼接…</translation>
+            <translation>正在儲存影像拼接…</translation>
         </message>
         <message>
             <source>Screenshot %1</source>
@@ -1370,7 +1552,7 @@ Files:
         </message>
         <message>
             <source>The images and edits in this stitching session will be discarded</source>
-            <translation>將捨棄此圖片拼接中的影像與編輯</translation>
+            <translation>將捨棄此影像拼接中的影像與編輯</translation>
         </message>
         <message>
             <source>The layout settings could not be remembered: %1</source>
@@ -1558,12 +1740,16 @@ Files:
             <translation>已隱藏</translation>
         </message>
         <message>
+            <source>Image compression</source>
+            <translation>影像壓縮</translation>
+        </message>
+        <message>
             <source>Image editing</source>
-            <translation>圖片編輯</translation>
+            <translation>影像編輯</translation>
         </message>
         <message>
             <source>Image splitting</source>
-            <translation>圖片分割</translation>
+            <translation>影像分割</translation>
         </message>
         <message>
             <source>More</source>
@@ -1599,11 +1785,11 @@ Files:
         </message>
         <message>
             <source>Pinned images and text will appear here</source>
-            <translation>固定到螢幕的圖片與文字會顯示在這裡</translation>
+            <translation>固定到螢幕的影像與文字會顯示在這裡</translation>
         </message>
         <message>
             <source>Pinned window image</source>
-            <translation>固定到螢幕視窗的圖片</translation>
+            <translation>固定到螢幕視窗的影像</translation>
         </message>
         <message>
             <source>Refresh pinned windows</source>
@@ -1665,7 +1851,7 @@ Files:
         </message>
         <message>
             <source>Stitch images</source>
-            <translation>圖片拼接</translation>
+            <translation>影像拼接</translation>
         </message>
         <message>
             <source>The saved record and its open window will be removed</source>
@@ -1771,6 +1957,10 @@ Files:
             <translation>焦點視窗</translation>
         </message>
         <message>
+            <source>Image editing</source>
+            <translation>影像編輯</translation>
+        </message>
+        <message>
             <source>No matching screenshots</source>
             <translation>沒有符合條件的截圖</translation>
         </message>
@@ -1795,6 +1985,10 @@ Files:
             <translation>截圖歷史</translation>
         </message>
         <message>
+            <source>Screenshot preview</source>
+            <translation>螢幕擷取預覽</translation>
+        </message>
+        <message>
             <source>Select all</source>
             <translation>全選</translation>
         </message>
@@ -1814,7 +2008,7 @@ Files:
         </message>
         <message>
             <source>Stitch images</source>
-            <translation>圖片拼接</translation>
+            <translation>影像拼接</translation>
         </message>
         <message>
             <source>This action cannot be undone</source>
@@ -1866,6 +2060,14 @@ Files:
             <translation>取消</translation>
         </message>
         <message>
+            <source>Cancel crop</source>
+            <translation>取消裁剪</translation>
+        </message>
+        <message>
+            <source>Checkerboard</source>
+            <translation>棋盤格</translation>
+        </message>
+        <message>
             <source>Click-through</source>
             <translation>滑鼠穿透</translation>
         </message>
@@ -1876,6 +2078,12 @@ Files:
         <message>
             <source>Close</source>
             <translation>關閉</translation>
+        </message>
+        <message numerus="yes">
+            <source>Close %n pinned window(s)?</source>
+            <translation>
+            <numerusform>關閉 %n 個固定到螢幕的視窗？</numerusform>
+        </translation>
         </message>
         <message>
             <source>Close all windows</source>
@@ -1890,6 +2098,10 @@ Files:
             <translation>關閉固定到螢幕視窗</translation>
         </message>
         <message>
+            <source>Close pinned windows</source>
+            <translation>關閉固定到螢幕的視窗</translation>
+        </message>
+        <message>
             <source>Close this pinned window?</source>
             <translation>確定要關閉此固定到螢幕視窗嗎？</translation>
         </message>
@@ -1899,7 +2111,7 @@ Files:
         </message>
         <message>
             <source>Convert to image</source>
-            <translation>轉換為圖片</translation>
+            <translation>轉換為影像</translation>
         </message>
         <message numerus="yes">
             <source>Copied %n file(s)</source>
@@ -1918,6 +2130,10 @@ Files:
         <message>
             <source>Copy original content</source>
             <translation>複製原始內容</translation>
+        </message>
+        <message>
+            <source>Copy text to clipboard</source>
+            <translation>複製文字到剪貼簿</translation>
         </message>
         <message>
             <source>Copy to clipboard</source>
@@ -1955,13 +2171,31 @@ Files:
             <source>Destroy</source>
             <translation>銷毀</translation>
         </message>
+        <message numerus="yes">
+            <source>Destroy %n pinned window(s)? This action cannot be undone</source>
+            <translation>
+            <numerusform>銷毀 %n 個固定到螢幕的視窗？此操作無法復原</numerusform>
+        </translation>
+        </message>
+        <message>
+            <source>Destroy displayed windows</source>
+            <translation>銷毀已顯示的視窗</translation>
+        </message>
         <message>
             <source>Destroy pinned window</source>
             <translation>銷毀固定到螢幕視窗</translation>
         </message>
         <message>
+            <source>Destroy selected windows</source>
+            <translation>銷毀所選視窗</translation>
+        </message>
+        <message>
             <source>Destroy this pinned window? This action cannot be undone</source>
             <translation>確定要銷毀此固定到螢幕視窗嗎？此操作無法復原</translation>
+        </message>
+        <message>
+            <source>Disable dragging to select text in a rectangle</source>
+            <translation>停用拖曳以框選文字</translation>
         </message>
         <message>
             <source>Disable hide at top</source>
@@ -1972,8 +2206,20 @@ Files:
             <translation>停用鎖定模式</translation>
         </message>
         <message>
+            <source>Disable rectangular text selection</source>
+            <translation>停用矩形文字選取</translation>
+        </message>
+        <message>
             <source>Disable thumbnail mode</source>
             <translation>停用縮圖模式</translation>
+        </message>
+        <message>
+            <source>Drag to move the window</source>
+            <translation>拖曳以移動視窗</translation>
+        </message>
+        <message>
+            <source>Drag to select text in a rectangle</source>
+            <translation>拖曳以框選文字</translation>
         </message>
         <message>
             <source>Enable annotation mode</source>
@@ -2020,8 +2266,12 @@ Files:
             <translation>隱藏其他視窗</translation>
         </message>
         <message>
+            <source>Image compression</source>
+            <translation>影像壓縮</translation>
+        </message>
+        <message>
             <source>Image editing</source>
-            <translation>圖片編輯</translation>
+            <translation>影像編輯</translation>
         </message>
         <message>
             <source>Image file</source>
@@ -2033,7 +2283,7 @@ Files:
         </message>
         <message>
             <source>Image stitching</source>
-            <translation>圖片拼接</translation>
+            <translation>影像拼接</translation>
         </message>
         <message>
             <source>Increase 10%</source>
@@ -2042,6 +2292,14 @@ Files:
         <message>
             <source>Increase speed</source>
             <translation>提高速度</translation>
+        </message>
+        <message>
+            <source>Keep rectangular text selection</source>
+            <translation>保留矩形文字選取</translation>
+        </message>
+        <message>
+            <source>Keep transparent</source>
+            <translation>保持透明</translation>
         </message>
         <message>
             <source>Live content is unavailable. Retrying...</source>
@@ -2094,10 +2352,6 @@ Files:
         <message>
             <source>Pause</source>
             <translation>暫停</translation>
-        </message>
-        <message>
-            <source>Pin to screen management</source>
-            <translation>固定到螢幕管理</translation>
         </message>
         <message>
             <source>Pinned content</source>
@@ -2214,16 +2468,8 @@ Files:
             <translation>無法擷取視窗的目前內容</translation>
         </message>
         <message>
-            <source>The image could not be saved automatically: %1</source>
-            <translation>無法自動儲存影像：%1</translation>
-        </message>
-        <message>
             <source>The new content could not be loaded</source>
             <translation>無法載入新內容</translation>
-        </message>
-        <message>
-            <source>The output directory could not be created</source>
-            <translation>無法建立輸出目錄</translation>
         </message>
         <message>
             <source>The pinned image copy could not be started</source>
@@ -2242,8 +2488,16 @@ Files:
             <translation>無法開始儲存已固定到螢幕的影像</translation>
         </message>
         <message>
+            <source>The pinned window could not be saved to history</source>
+            <translation>無法將固定到螢幕視窗儲存至歷史記錄</translation>
+        </message>
+        <message>
+            <source>The pinned windows could not be destroyed</source>
+            <translation>無法銷毀固定到螢幕的視窗</translation>
+        </message>
+        <message>
             <source>The window changed while preparing the image. Please try again</source>
-            <translation>準備圖片時視窗發生變更，請重試</translation>
+            <translation>準備影像時視窗發生變更，請重試</translation>
         </message>
         <message>
             <source>The window is closed. The latest content cannot be displayed</source>
@@ -2262,6 +2516,10 @@ Files:
             <translation>翻譯結果</translation>
         </message>
         <message>
+            <source>Transparent layer</source>
+            <translation>透明圖層</translation>
+        </message>
+        <message>
             <source>Unavailable</source>
             <translation>暫時無法使用</translation>
         </message>
@@ -2276,6 +2534,26 @@ Files:
         <message>
             <source>Uploading to cloud... %1%</source>
             <translation>正在上傳至雲端… %1%</translation>
+        </message>
+        <message>
+            <source>Window management</source>
+            <translation>視窗管理</translation>
+        </message>
+        <message>
+            <source>You can use %1 to force the window to move</source>
+            <translation>可使用 %1 強制移動視窗</translation>
+        </message>
+        <message>
+            <source>“Show text” is active. Turn off rectangular text selection to use your configured mouse actions in blank areas?</source>
+            <translation>已開啟「顯示文字」。是否停用矩形文字選取，以便在空白區域使用您設定的滑鼠操作？</translation>
+        </message>
+        <message>
+            <source>“Show text” is currently active. By default, dragging from a blank area selects text within a rectangle. Would you prefer to move the window by dragging from a blank area instead?</source>
+            <translation>已開啟「顯示文字」。依預設，從空白區域拖曳可框選文字。是否改為從空白區域拖曳以移動視窗？</translation>
+        </message>
+        <message>
+            <source>“Show text” is currently active. By default, dragging from a blank area selects text within a rectangle. You can use %1 to force the window to move. Would you prefer to move the window by dragging from a blank area instead?</source>
+            <translation>已開啟「顯示文字」。依預設，從空白區域拖曳可框選文字。使用 %1 可強制移動視窗。是否改為從空白區域拖曳以移動視窗？</translation>
         </message>
     </context>
     <context>
@@ -2308,6 +2586,14 @@ Files:
     <context>
         <name>snow_shot::presentation::ImageEditingWindow</name>
         <message>
+            <source>Add images</source>
+            <translation>新增影像</translation>
+        </message>
+        <message>
+            <source>Add images to start image editing</source>
+            <translation>新增影像以開始影像編輯</translation>
+        </message>
+        <message>
             <source>Configure cloud upload before uploading an image</source>
             <translation>上傳影像前請先設定雲端上傳</translation>
         </message>
@@ -2322,6 +2608,14 @@ Files:
         <message>
             <source>Discard changes?</source>
             <translation>捨棄變更？</translation>
+        </message>
+        <message>
+            <source>Drag image files here, or choose add images</source>
+            <translation>將影像檔案拖曳至此處，或選擇「新增影像」</translation>
+        </message>
+        <message>
+            <source>Drop images to edit</source>
+            <translation>放開影像以進行編輯</translation>
         </message>
         <message>
             <source>Export completed</source>
@@ -2341,7 +2635,11 @@ Files:
         </message>
         <message>
             <source>Image editing</source>
-            <translation>圖片編輯</translation>
+            <translation>影像編輯</translation>
+        </message>
+        <message>
+            <source>Images</source>
+            <translation>影像</translation>
         </message>
         <message>
             <source>Loading image…</source>
@@ -2352,6 +2650,10 @@ Files:
             <translation>沒有可匯出的辨識結果</translation>
         </message>
         <message>
+            <source>Open each image in its own window</source>
+            <translation>在獨立視窗中開啟每張影像</translation>
+        </message>
+        <message>
             <source>Printing is unavailable</source>
             <translation>列印功能無法使用</translation>
         </message>
@@ -2360,12 +2662,12 @@ Files:
             <translation>儲存為檔案</translation>
         </message>
         <message>
-            <source>Text files (*.txt)</source>
-            <translation>文字檔案 (*.txt)</translation>
-        </message>
-        <message>
             <source>The image could not be loaded</source>
             <translation>無法載入影像</translation>
+        </message>
+        <message>
+            <source>The image is too large or there is not enough memory to load it</source>
+            <translation>影像過大，或記憶體不足，無法載入</translation>
         </message>
         <message>
             <source>This editing window has unsaved changes</source>
@@ -2476,10 +2778,6 @@ Files:
             <translation>靠上對齊</translation>
         </message>
         <message>
-            <source>Cancel</source>
-            <translation>取消</translation>
-        </message>
-        <message>
             <source>Center horizontally</source>
             <translation>水平置中</translation>
         </message>
@@ -2500,6 +2798,10 @@ Files:
             <translation>複製檔案到剪貼簿</translation>
         </message>
         <message>
+            <source>Copy text to clipboard</source>
+            <translation>複製文字到剪貼簿</translation>
+        </message>
+        <message>
             <source>Delete empty groups</source>
             <translation>刪除空群組</translation>
         </message>
@@ -2510,26 +2812,6 @@ Files:
         <message>
             <source>Destroy</source>
             <translation>銷毀</translation>
-        </message>
-        <message numerus="yes">
-            <source>Destroy %n displayed window(s)? This action cannot be undone</source>
-            <translation>
-            <numerusform>要銷毀已顯示的 %n 個視窗嗎？此操作無法復原</numerusform>
-        </translation>
-        </message>
-        <message numerus="yes">
-            <source>Destroy %n selected window(s)? This action cannot be undone</source>
-            <translation>
-            <numerusform>銷毀所選的 %n 個視窗？此操作無法復原</numerusform>
-        </translation>
-        </message>
-        <message>
-            <source>Destroy displayed windows</source>
-            <translation>銷毀已顯示的視窗</translation>
-        </message>
-        <message>
-            <source>Destroy selected windows</source>
-            <translation>銷毀所選視窗</translation>
         </message>
         <message>
             <source>Distribute horizontally</source>
@@ -2545,11 +2827,11 @@ Files:
         </message>
         <message>
             <source>Image stitching</source>
-            <translation>圖片拼接</translation>
+            <translation>影像拼接</translation>
         </message>
         <message>
-            <source>Lock</source>
-            <translation>鎖定</translation>
+            <source>Lock mode</source>
+            <translation>鎖定模式</translation>
         </message>
         <message>
             <source>New group</source>
@@ -2558,14 +2840,6 @@ Files:
         <message>
             <source>Save as file</source>
             <translation>儲存為檔案</translation>
-        </message>
-        <message>
-            <source>The displayed windows could not be destroyed</source>
-            <translation>無法銷毀已顯示的視窗</translation>
-        </message>
-        <message>
-            <source>The selected windows could not be destroyed</source>
-            <translation>無法銷毀所選視窗</translation>
         </message>
         <message>
             <source>The selected windows could not be moved to the group</source>

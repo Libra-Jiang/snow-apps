@@ -15,6 +15,7 @@
 #include <exception>
 #include <new>
 #include <utility>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -40,11 +41,15 @@ ScreenshotExportTaskResult ScreenshotExportTaskResult::failure(ScreenshotExportF
 }
 
 ScreenshotExportCancellation::ScreenshotExportCancellation(
-    std::shared_ptr<std::atomic_bool> cancelled)
-    : m_cancelled(std::move(cancelled)) {}
+    std::shared_ptr<std::atomic_bool> cancelled, std::function<bool(qint64)> reserve)
+    : m_cancelled(std::move(cancelled)), m_reserve(std::move(reserve)) {}
 
 bool ScreenshotExportCancellation::isCancellationRequested() const {
     return m_cancelled == nullptr || m_cancelled->load(std::memory_order_acquire);
+}
+
+bool ScreenshotExportCancellation::reserveWorkingBytes(qint64 bytes) const {
+    return bytes >= 0 && !isCancellationRequested() && m_reserve && m_reserve(bytes);
 }
 
 ScreenshotExportJobHandle::ScreenshotExportJobHandle(std::shared_ptr<std::atomic_bool> cancelled,
@@ -82,7 +87,9 @@ struct ScreenshotExportCoordinator::Impl final {
         QRunnable* queuedRunnable = nullptr;
         bool foreground = false;
         bool admitted = false;
+        bool running = false;
         qint64 workingBytes = 0;
+        qint64 retryBytes = 0;
         Completion complete;
     };
 
@@ -114,6 +121,78 @@ struct ScreenshotExportCoordinator::Impl final {
             activeBytes += job->workingBytes;
             pool->start(job->queuedRunnable, job->foreground ? 1 : -1);
         }
+    }
+
+    bool tryReserve(const std::shared_ptr<Job>& job, qint64 bytes) {
+        QMutexLocker lock(&mutex);
+        if (!job->running || job->cancelled->load() || shuttingDown.load())
+            return false;
+        if (bytes <= job->workingBytes)
+            return true;
+        const auto additional = bytes - job->workingBytes;
+        if (activeJobs > 1 && additional > maximumWorkingBytes - activeBytes) {
+            job->retryBytes = std::max(job->retryBytes, bytes);
+            return false;
+        }
+        activeBytes += additional;
+        job->workingBytes = bytes;
+        return true;
+    }
+
+    static QRunnable* createRunnable(const std::shared_ptr<Impl>& state,
+                                     const std::shared_ptr<Job>& job, Work work) {
+        return QRunnable::create([state, job, work = std::move(work)]() mutable {
+            snow_shot::platform::applyApplicationQoSToCurrentThread();
+            {
+                QMutexLocker lock(&state->mutex);
+                job->queuedRunnable = nullptr;
+                job->running = true;
+            }
+            ScreenshotExportTaskResult result;
+            try {
+                const ScreenshotExportCancellation token(
+                    job->cancelled,
+                    [weakState = std::weak_ptr(state), weakJob = std::weak_ptr(job)](qint64 bytes) {
+                        const auto activeState = weakState.lock();
+                        const auto activeJob = weakJob.lock();
+                        return activeState && activeJob &&
+                               activeState->tryReserve(activeJob, bytes);
+                    });
+                result = token.isCancellationRequested() ? cancelledResult() : work(token);
+
+                QMutexLocker lock(&state->mutex);
+                job->running = false;
+                const auto retryBytes = std::exchange(job->retryBytes, 0);
+                if (!result.succeeded() && retryBytes > job->workingBytes &&
+                    !job->cancelled->load() && !state->shuttingDown.load()) {
+                    // Local allocations have unwound. Retry at the head of the queue without
+                    // keeping a worker or its admission while waiting for additional bytes.
+                    std::unique_ptr<QRunnable> retry(createRunnable(state, job, std::move(work)));
+                    state->waiting.insert(state->waiting.begin(), job);
+                    state->releaseLocked(job);
+                    job->workingBytes = retryBytes;
+                    job->queuedRunnable = retry.release();
+                    state->dispatchLocked();
+                    return;
+                }
+            } catch (const std::bad_alloc&) {
+                result = ScreenshotExportTaskResult::failure(
+                    ScreenshotExportFailureStage::Internal,
+                    QStringLiteral("The export ran out of memory"));
+            } catch (const std::exception& error) {
+                result = ScreenshotExportTaskResult::failure(ScreenshotExportFailureStage::Internal,
+                                                             QString::fromUtf8(error.what()));
+            } catch (...) {
+                result = ScreenshotExportTaskResult::failure(
+                    ScreenshotExportFailureStage::Internal,
+                    QStringLiteral("The export failed unexpectedly"));
+            }
+            {
+                QMutexLocker lock(&state->mutex);
+                job->running = false;
+            }
+            job->complete(std::move(result));
+        });
     }
 
     void releaseLocked(const std::shared_ptr<Job>& job) {
@@ -209,7 +288,14 @@ ScreenshotExportCoordinator::ScreenshotExportCoordinator(int shutdownTimeoutMill
                                                          qint64 maximumWorkingBytes,
                                                          QObject* parent)
     : QObject(parent), m_impl(std::make_shared<Impl>(std::max(1, shutdownTimeoutMilliseconds),
-                                                     std::max(qint64{1}, maximumWorkingBytes))) {}
+                                                     std::max(qint64{1}, maximumWorkingBytes))) {
+    assertOwnerThread();
+}
+
+void ScreenshotExportCoordinator::assertOwnerThread() const {
+    Q_ASSERT(QThread::currentThread() == thread());
+    Q_ASSERT(!QCoreApplication::instance() || thread() == QCoreApplication::instance()->thread());
+}
 
 ScreenshotExportCoordinator::~ScreenshotExportCoordinator() {
     shutdown();
@@ -226,6 +312,7 @@ ScreenshotExportCoordinator& ScreenshotExportCoordinator::shared() {
 ScreenshotExportJobHandle ScreenshotExportCoordinator::submit(QObject* receiver, Priority priority,
                                                               Work work, Completion completion,
                                                               qint64 estimatedWorkingBytes) {
+    assertOwnerThread();
     if (receiver == nullptr || !work || !completion || estimatedWorkingBytes < 0 ||
         m_impl->shuttingDown.load(std::memory_order_acquire) || !m_impl->reservePending()) {
         return {};
@@ -263,36 +350,7 @@ ScreenshotExportJobHandle ScreenshotExportCoordinator::submit(QObject* receiver,
             },
             Qt::QueuedConnection));
     };
-    auto runnable = QRunnable::create([state, job, work = std::move(work)]() mutable {
-        snow_shot::platform::applyApplicationQoSToCurrentThread();
-        {
-            QMutexLocker lock(&state->mutex);
-            job->queuedRunnable = nullptr;
-        }
-        ScreenshotExportTaskResult result;
-        const ScreenshotExportCancellation token(job->cancelled);
-        if (token.isCancellationRequested()) {
-            result = cancelledResult();
-        } else {
-            try {
-                result = work(token);
-            } catch (const std::bad_alloc&) {
-                result = ScreenshotExportTaskResult::failure(
-                    ScreenshotExportFailureStage::Internal,
-                    QStringLiteral("The export ran out of memory"));
-            } catch (const std::exception& error) {
-                result = ScreenshotExportTaskResult::failure(ScreenshotExportFailureStage::Internal,
-                                                             QString::fromUtf8(error.what()));
-            } catch (...) {
-                result = ScreenshotExportTaskResult::failure(
-                    ScreenshotExportFailureStage::Internal,
-                    QStringLiteral("The export failed unexpectedly"));
-            }
-        }
-
-        job->complete(std::move(result));
-    });
-    runnable->setAutoDelete(true);
+    auto* runnable = Impl::createRunnable(state, job, std::move(work));
     {
         QMutexLocker lock(&state->mutex);
         state->jobs.erase(std::remove_if(state->jobs.begin(), state->jobs.end(),
@@ -334,6 +392,7 @@ bool ScreenshotExportCoordinator::acceptingSubmissions() const {
 }
 
 void ScreenshotExportCoordinator::dispatchQueues() {
+    assertOwnerThread();
     const auto queues = m_impl->queues;
     for (const auto& queue : queues)
         if (queue)
@@ -341,6 +400,7 @@ void ScreenshotExportCoordinator::dispatchQueues() {
 }
 
 void ScreenshotExportCoordinator::shutdown() {
+    assertOwnerThread();
     if (m_impl == nullptr || m_impl->shuttingDown.exchange(true, std::memory_order_acq_rel)) {
         return;
     }
@@ -380,12 +440,16 @@ void ScreenshotExportCoordinator::shutdown() {
 }
 
 ScreenshotExportQueue::ScreenshotExportQueue(ScreenshotExportCoordinator& coordinator,
-                                             QObject* parent)
-    : QObject(parent), m_coordinator(&coordinator) {
+                                             QObject* parent, int maximumConcurrentJobs)
+    : QObject(parent), m_coordinator(&coordinator),
+      m_maximumConcurrentJobs(std::max(1, maximumConcurrentJobs)) {
+    coordinator.assertOwnerThread();
+    Q_ASSERT(QThread::currentThread() == thread());
     coordinator.m_impl->queues.append(this);
 }
 
 ScreenshotExportQueue::~ScreenshotExportQueue() {
+    Q_ASSERT(QThread::currentThread() == thread());
     cancel();
     if (m_coordinator)
         m_coordinator->m_impl->queues.removeAll(this);
@@ -395,6 +459,7 @@ bool ScreenshotExportQueue::enqueue(ScreenshotExportCoordinator::Priority priori
                                     ScreenshotExportCoordinator::Work work,
                                     ScreenshotExportCoordinator::Completion completion,
                                     qint64 estimatedWorkingBytes) {
+    Q_ASSERT(QThread::currentThread() == thread());
     if (!m_coordinator || !m_coordinator->acceptingSubmissions() || !work || !completion ||
         estimatedWorkingBytes < 0)
         return false;
@@ -404,6 +469,7 @@ bool ScreenshotExportQueue::enqueue(ScreenshotExportCoordinator::Priority priori
 }
 
 void ScreenshotExportQueue::cancel() {
+    Q_ASSERT(QThread::currentThread() == thread());
     ++m_generation;
     m_requests.clear();
     const auto jobs = std::exchange(m_jobs, {});
@@ -412,13 +478,14 @@ void ScreenshotExportQueue::cancel() {
 }
 
 bool ScreenshotExportQueue::active() const {
+    Q_ASSERT(QThread::currentThread() == thread());
     return !m_requests.isEmpty() || !m_jobs.isEmpty();
 }
 
 void ScreenshotExportQueue::dispatch() {
-    constexpr qsizetype maximumConcurrentJobs = 2;
+    Q_ASSERT(QThread::currentThread() == thread());
     while (m_coordinator && m_coordinator->acceptingSubmissions() &&
-           m_jobs.size() < maximumConcurrentJobs && !m_requests.isEmpty()) {
+           m_jobs.size() < m_maximumConcurrentJobs && !m_requests.isEmpty()) {
         const auto& request = m_requests.head();
         const quint64 id = ++m_nextId;
         auto job = m_coordinator->submit(

@@ -2,6 +2,93 @@
 <!DOCTYPE TS>
 <TS version="2.1" language="zh_CN" sourcelanguage="en_US">
     <context>
+        <name>ImageCompressionWindow</name>
+        <message>
+            <source>Allow Snow Shot to access Finder in System Settings &gt; Privacy &amp; Security &gt; Automation, then try again</source>
+            <translation>请在“系统设置 &gt; 隐私与安全性 &gt; 自动化”中允许 Snow Shot 访问访达，然后重试</translation>
+        </message>
+        <message>
+            <source>Cancel</source>
+            <translation>取消</translation>
+        </message>
+        <message>
+            <source>Copy</source>
+            <translation>复制</translation>
+        </message>
+        <message>
+            <source>Could not read the selected image files. Please try again</source>
+            <translation>无法读取选中的图像文件，请重试</translation>
+        </message>
+        <message>
+            <source>Drag an image file here, or choose select image</source>
+            <translation>将图像文件拖到此处，或点击“选择图像”</translation>
+        </message>
+        <message>
+            <source>Drop one image file at a time</source>
+            <translation>请一次拖入一个图像文件</translation>
+        </message>
+        <message>
+            <source>Drop one image to compress</source>
+            <translation>拖入一张图像进行压缩</translation>
+        </message>
+        <message>
+            <source>Drop one image to replace the current image</source>
+            <translation>拖入一张图像以替换当前图像</translation>
+        </message>
+        <message>
+            <source>Export completed</source>
+            <translation>导出完成</translation>
+        </message>
+        <message>
+            <source>Image compression</source>
+            <translation>图像压缩</translation>
+        </message>
+        <message>
+            <source>Images</source>
+            <translation>图像</translation>
+        </message>
+        <message>
+            <source>Loading image…</source>
+            <translation>正在加载图像…</translation>
+        </message>
+        <message>
+            <source>Replace</source>
+            <translation>替换</translation>
+        </message>
+        <message>
+            <source>Replace file</source>
+            <translation>替换文件</translation>
+        </message>
+        <message>
+            <source>Replace the existing file "%1"?</source>
+            <translation>是否替换现有文件“%1”？</translation>
+        </message>
+        <message>
+            <source>Save</source>
+            <translation>保存</translation>
+        </message>
+        <message>
+            <source>Select an image to compress</source>
+            <translation>选择要压缩的图像</translation>
+        </message>
+        <message>
+            <source>Select image</source>
+            <translation>选择图像</translation>
+        </message>
+        <message>
+            <source>The image could not be copied</source>
+            <translation>无法复制图像</translation>
+        </message>
+        <message>
+            <source>The image could not be loaded</source>
+            <translation>无法加载图像</translation>
+        </message>
+        <message>
+            <source>The screenshot export queue is full</source>
+            <translation>截图导出队列已满</translation>
+        </message>
+    </context>
+    <context>
         <name>ScreenshotAirDropService</name>
         <message>
             <source>AirDrop is unavailable on this Mac</source>
@@ -27,32 +114,12 @@
     <context>
         <name>ScreenshotClipboardService</name>
         <message>
-            <source>The clipboard could not be cleared</source>
-            <translation>无法清空剪贴板</translation>
-        </message>
-        <message>
-            <source>The clipboard did not accept the image</source>
-            <translation>剪贴板未接受该图像</translation>
-        </message>
-        <message>
-            <source>The clipboard is busy</source>
-            <translation>剪贴板正忙</translation>
-        </message>
-        <message>
-            <source>The clipboard is unavailable</source>
-            <translation>剪贴板不可用</translation>
-        </message>
-        <message>
-            <source>The clipboard operation failed</source>
-            <translation>剪贴板操作失败</translation>
+            <source>Failed to write to the clipboard</source>
+            <translation>写入剪贴板失败</translation>
         </message>
         <message>
             <source>The clipboard operation was cancelled</source>
             <translation>剪贴板操作已取消</translation>
-        </message>
-        <message>
-            <source>The prepared clipboard image is invalid</source>
-            <translation>已准备的剪贴板图像无效</translation>
         </message>
     </context>
     <context>
@@ -84,6 +151,10 @@
     </context>
     <context>
         <name>ScreenshotExportArtifact</name>
+        <message>
+            <source>Automatic screenshot saving failed: %1</source>
+            <translation>自动保存截图失败：%1</translation>
+        </message>
         <message>
             <source>Image source unavailable</source>
             <translation>图像源不可用</translation>
@@ -120,6 +191,10 @@
             <translation>JPEG 图像 (*.jpg *.jpeg)</translation>
         </message>
         <message>
+            <source>No automatic screenshot folder is available</source>
+            <translation>没有可用于自动保存截图的文件夹</translation>
+        </message>
+        <message>
             <source>No output file was selected</source>
             <translation>未选择输出文件</translation>
         </message>
@@ -140,6 +215,10 @@
             <translation>编码后的图像为空</translation>
         </message>
         <message>
+            <source>The image could not be encoded</source>
+            <translation>无法编码图像</translation>
+        </message>
+        <message>
             <source>The output directory could not be created</source>
             <translation>无法创建输出目录</translation>
         </message>
@@ -150,6 +229,18 @@
         <message>
             <source>The screenshot filename format is invalid</source>
             <translation>截图文件名格式无效</translation>
+        </message>
+        <message>
+            <source>The screenshot folder could not be created: %1</source>
+            <translation>无法创建截图文件夹：%1</translation>
+        </message>
+        <message>
+            <source>The screenshot image is empty</source>
+            <translation>截图图像为空</translation>
+        </message>
+        <message>
+            <source>The screenshot image source is empty</source>
+            <translation>截图图像来源为空</translation>
         </message>
         <message>
             <source>WebP image (*.webp)</source>
@@ -205,6 +296,26 @@
             <translation>取消</translation>
         </message>
         <message>
+            <source>Cannot create output directory</source>
+            <translation>无法创建输出目录</translation>
+        </message>
+        <message>
+            <source>Cannot publish document output</source>
+            <translation>无法保存文档输出</translation>
+        </message>
+        <message>
+            <source>Cannot replace document output</source>
+            <translation>无法替换文档输出</translation>
+        </message>
+        <message>
+            <source>Cannot stage document</source>
+            <translation>无法暂存文档</translation>
+        </message>
+        <message>
+            <source>Cannot stage document images</source>
+            <translation>无法暂存文档图像</translation>
+        </message>
+        <message>
             <source>Excel workbook (*.xlsx)</source>
             <translation>Excel 工作簿 (*.xlsx)</translation>
         </message>
@@ -225,8 +336,8 @@
             <translation>未选择输出文件</translation>
         </message>
         <message>
-            <source>No recognition result is available to save</source>
-            <translation>没有可保存的识别结果</translation>
+            <source>No recognition result is available to save.</source>
+            <translation>没有可保存的识别结果。</translation>
         </message>
         <message>
             <source>Replace</source>
@@ -255,6 +366,14 @@
             <translation>无法创建 Excel 工作簿</translation>
         </message>
         <message>
+            <source>The document file could not be created</source>
+            <translation>无法创建文档文件</translation>
+        </message>
+        <message>
+            <source>The document file could not be opened</source>
+            <translation>无法打开文档文件</translation>
+        </message>
+        <message>
             <source>The output directory could not be created</source>
             <translation>无法创建输出目录</translation>
         </message>
@@ -281,6 +400,21 @@
         <message>
             <source>The temporary directory could not be created</source>
             <translation>无法创建临时目录</translation>
+        </message>
+        <message>
+            <source>Word document (*.docx);;PDF document (*.pdf);;Markdown document (*.md);;LaTeX document (*.tex)</source>
+            <translation>Word 文档 (*.docx);;PDF 文档 (*.pdf);;Markdown 文档 (*.md);;LaTeX 文档 (*.tex)</translation>
+        </message>
+    </context>
+    <context>
+        <name>ScreenshotRecognizedDocument</name>
+        <message>
+            <source>Document recognition returned no document</source>
+            <translation>文档识别未返回文档内容</translation>
+        </message>
+        <message>
+            <source>[Image unavailable]</source>
+            <translation>[图像不可用]</translation>
         </message>
     </context>
     <context>
@@ -462,6 +596,10 @@
             <translation>请输入绝对目录路径</translation>
         </message>
         <message>
+            <source>Preview disabled for large images</source>
+            <translation>大尺寸图像已禁用预览</translation>
+        </message>
+        <message>
             <source>Quality</source>
             <translation>质量</translation>
         </message>
@@ -583,6 +721,14 @@
         <message>
             <source>Export comparison preview</source>
             <translation>导出对比预览</translation>
+        </message>
+        <message>
+            <source>Fit image to window</source>
+            <translation>适应窗口</translation>
+        </message>
+        <message>
+            <source>View at actual size (100%)</source>
+            <translation>以实际大小查看（100%）</translation>
         </message>
     </context>
 </TS>

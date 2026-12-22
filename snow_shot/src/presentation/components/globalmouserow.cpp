@@ -1,4 +1,5 @@
 #include "snow_shot/presentation/components/globalmouserow.h"
+#include "snow_shot/mouseoperations.h"
 #include "snow_shot/presentation/components/formfields.h"
 
 #include "snow_shot/presentation/components/icons/snowshoticons.h"
@@ -6,6 +7,7 @@
 #include "snow_shot/presentation/settings/settingsruntimesession.h"
 #include "snow_shot/presentation/styles/mainwindowcomponenttoken.h"
 
+#include "antd_icons.h"
 #include "widgets/form.h"
 #include "widgets/modal.h"
 #include "widgets/select.h"
@@ -24,6 +26,7 @@
 namespace {
 namespace custom_outlined_icons = snow_shot::presentation::icons::custom::outlined;
 namespace settings = snow_shot::presentation::settings;
+namespace mouse = snow_shot::mouse;
 namespace fields = snow_shot::presentation::components::form_fields;
 
 constexpr int CONFIGURATION_MODAL_WIDTH = 520;
@@ -31,6 +34,8 @@ constexpr int COMBINATION_TEXT_MAX_WIDTH = 260;
 
 adqt::icons::IconRef actionIcon(settings::SettingsGlobalMouseAction action) {
     switch (action) {
+    case settings::SettingsGlobalMouseAction::Screenshot:
+        return snow_shot::presentation::icons::custom::twotone::ScreenshotFeature();
     case settings::SettingsGlobalMouseAction::ScreenshotCopy:
         return custom_outlined_icons::ScreenshotCopy();
     case settings::SettingsGlobalMouseAction::ScreenshotPinToScreen:
@@ -39,15 +44,44 @@ adqt::icons::IconRef actionIcon(settings::SettingsGlobalMouseAction action) {
     case settings::SettingsGlobalMouseAction::ScreenshotOcrCopy:
         return custom_outlined_icons::TextRecognition();
     case settings::SettingsGlobalMouseAction::ScreenshotTranslation:
-        return custom_outlined_icons::OcrTranslate();
+        return adqt::icons::antd::outlined::Translation();
     case settings::SettingsGlobalMouseAction::ScreenshotSave:
         return custom_outlined_icons::Save();
     case settings::SettingsGlobalMouseAction::ScreenshotQuickSave:
         return custom_outlined_icons::QuickSave();
+    case settings::SettingsGlobalMouseAction::RadialMenu:
+        return custom_outlined_icons::WheelMenu();
     case settings::SettingsGlobalMouseAction::ScreenRecording:
         return custom_outlined_icons::RecordScreen();
     }
     return {};
+}
+
+struct GlobalMouseChoice {
+    QString id;
+    mouse::Binding binding;
+};
+const GlobalMouseChoice mouseChoices[] = {
+    {QStringLiteral("left_drag"), {mouse::Kind::Drag, Qt::LeftButton}},
+    {QStringLiteral("right_drag"), {mouse::Kind::Drag, Qt::RightButton}},
+    {QStringLiteral("wheel_drag"), {mouse::Kind::Drag, Qt::MiddleButton}},
+    {QStringLiteral("side_button_1_drag"), {mouse::Kind::Drag, Qt::BackButton}},
+    {QStringLiteral("side_button_2_drag"), {mouse::Kind::Drag, Qt::ForwardButton}},
+    {QStringLiteral("none"), {}},
+};
+
+QString combinationLabel(const settings::SettingsGlobalMouseCombination& combination) {
+    if (combination.isUnset())
+        return mouse::bindingLabel({});
+    for (const auto& choice : mouseChoices) {
+        if (combination.mouseButton == choice.id) {
+            auto binding = choice.binding;
+            for (const auto& key : combination.activationKeys)
+                binding.modifiers |= mouse::modifierFlag(key);
+            return mouse::bindingLabel(binding);
+        }
+    }
+    return combination.mouseButton;
 }
 
 adqt::widgets::AdSelect::Option option(const QString& value, const QString& label) {
@@ -67,19 +101,15 @@ GlobalMouseRow::GlobalMouseRow(const QString& title, settings::SettingsGlobalMou
                 colorScheme, parent),
       m_title(title), m_action(action), m_runtimeSession(runtimeSession) {
     setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
-    const auto& metric = m_colorScheme.metricAlias;
     m_titleLabel->setObjectName(QStringLiteral("globalMouseActionLabel"));
     if (auto* icon = findChild<QLabel*>(QStringLiteral("actionRowTitleIcon"))) {
         icon->setObjectName(QStringLiteral("globalMouseActionIcon"));
     }
 
-    m_button = new ShortcutConfigurationButton(metric, COMBINATION_TEXT_MAX_WIDTH,
-                                               custom_outlined_icons::WheelMouse(), this);
+    m_button = createConfigurationButton(
+        colorScheme.metricAlias, custom_outlined_icons::WheelMouse(), COMBINATION_TEXT_MAX_WIDTH);
     m_button->setObjectName(QStringLiteral("globalMouseConfigurationButton"));
-    m_button->setFixedHeight(metric.controlHeight);
-    m_button->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Fixed);
     m_button->setRegistrationStatusTooltipVisible(false);
-    setConfigurationButton(m_button);
     connect(m_button, &QAbstractButton::clicked, this, [this]() { openConfigurationDialog(); });
 
     connect(&m_runtimeSession, &settings::SettingsRuntimeSession::globalMousePermissionChanged,
@@ -112,6 +142,8 @@ void GlobalMouseRow::applyTheme(const snow_shot::presentation::styles::ThemeColo
     if (m_validationLabel != nullptr) {
         QPalette palette = m_validationLabel->palette();
         palette.setColor(QPalette::WindowText, scheme.map.colorError);
+        palette.setColor(QPalette::Link, scheme.map.colorLink);
+        palette.setColor(QPalette::LinkVisited, scheme.map.colorLink);
         m_validationLabel->setPalette(palette);
     }
     if (m_button != nullptr) {
@@ -125,7 +157,7 @@ void GlobalMouseRow::retranslateUi() {
         m_titleLabel->setText(m_title);
     }
     if (m_button != nullptr) {
-        const QString accessibleName = tr("Configure mouse combination for %1").arg(m_title);
+        const QString accessibleName = tr("Set mouse operation for \"%1\"").arg(m_title);
         m_button->setAccessibleName(accessibleName);
         m_button->setToolTip(accessibleName);
     }
@@ -190,7 +222,8 @@ void GlobalMouseRow::openConfigurationDialog() {
     m_activationController = activationField.field;
     fields::Metadata mouseMetadata;
     mouseMetadata.id = QStringLiteral("mouseButton");
-    mouseMetadata.label = {"GlobalMouseRow", QT_TRANSLATE_NOOP("GlobalMouseRow", "Mouse button")};
+    mouseMetadata.label = {"GlobalMouseRow",
+                           QT_TRANSLATE_NOOP("GlobalMouseRow", "Mouse operation")};
     const auto mouseField = fields::select(mouseMetadata, {}, fieldOptions);
     m_mouseButtonSelect = mouseField.editor;
     m_mouseButtonSelect->setObjectName(QStringLiteral("globalMouseButtonSelect"));
@@ -198,6 +231,15 @@ void GlobalMouseRow::openConfigurationDialog() {
     m_mouseButtonController = mouseField.field;
     m_validationLabel = mouseField.field->feedbackLabel();
     m_validationLabel->setObjectName(QStringLiteral("globalMouseValidationMessage"));
+    connect(m_mouseButtonController, &fields::FormField::feedbackActionRequested, modal, [this] {
+        const auto* owner =
+            m_runtimeSession.globalMouseCombinationOwner(m_action, modalCombination());
+        const bool failed = owner != nullptr && owner == m_conflictOwner &&
+                            !m_runtimeSession.clearBinding(owner->id);
+        syncModalValidation(failed);
+    });
+    connect(&m_runtimeSession, &settings::SettingsRuntimeSession::fieldChanged, modal,
+            [this](const QString&, const settings::SettingsFieldState&) { syncModalValidation(); });
 
     const settings::SettingsGlobalMouseCombination initial =
         m_combination.isUnset()
@@ -256,6 +298,7 @@ void GlobalMouseRow::openConfigurationDialog() {
                 m_mouseButtonField = nullptr;
                 m_mouseButtonController = nullptr;
                 m_validationLabel = nullptr;
+                m_conflictOwner = nullptr;
                 m_activationSelect = nullptr;
                 m_mouseButtonSelect = nullptr;
             });
@@ -269,13 +312,7 @@ void GlobalMouseRow::syncButton() {
         return;
     }
     const bool unset = m_combination.isUnset();
-    QStringList keys;
-    for (const QString& key : m_combination.sortedActivationKeys()) {
-        keys.push_back(activationKeyLabel(key));
-    }
-    m_button->setText(unset ? tr("Unset")
-                            : tr("%1 + %2").arg(keys.join(QStringLiteral(" + ")),
-                                                mouseButtonLabel(m_combination.mouseButton)));
+    m_button->setText(combinationLabel(m_combination));
     m_button->setRegistrationStatus(
         unset ? snow_shot::presentation::GlobalShortcutStatus::Unset
         : m_runtimeSession.globalMousePermissionState().status ==
@@ -288,7 +325,7 @@ void GlobalMouseRow::syncModalText() {
     if (m_modal == nullptr || m_activationSelect == nullptr || m_mouseButtonSelect == nullptr) {
         return;
     }
-    m_modal->setWindowTitle(tr("Mouse configuration for \"%1\"").arg(m_title));
+    m_modal->setWindowTitle(tr("Set mouse operation for \"%1\"").arg(m_title));
     m_modal->setAcceptText(tr("OK"));
     m_modal->setRejectText(tr("Cancel"));
     if (m_activationField != nullptr) {
@@ -296,33 +333,23 @@ void GlobalMouseRow::syncModalText() {
         m_activationSelect->setAccessibleName(m_activationField->label());
     }
     if (m_mouseButtonField != nullptr) {
-        m_mouseButtonField->setLabel(tr("Mouse button"));
+        m_mouseButtonField->setLabel(tr("Mouse operation"));
         m_mouseButtonSelect->setAccessibleName(m_mouseButtonField->label());
     }
     const QVariantList activation = m_activationSelect->currentValues();
     const QVariant mouseButton = m_mouseButtonSelect->currentValue();
     m_activationController->synchronize([this, &activation] {
-#ifdef Q_OS_MACOS
-        m_activationSelect->setOptions({option(QStringLiteral("command"), tr("Command")),
-                                        option(QStringLiteral("control"), tr("Control")),
-                                        option(QStringLiteral("option"), tr("Option")),
-                                        option(QStringLiteral("shift"), tr("Shift"))});
-#else
-        m_activationSelect->setOptions({option(QStringLiteral("windows"), tr("Windows")),
-                                        option(QStringLiteral("ctrl"), tr("Ctrl")),
-                                        option(QStringLiteral("alt"), tr("Alt")),
-                                        option(QStringLiteral("shift"), tr("Shift"))});
-#endif
+        QList<adqt::widgets::AdSelect::Option> options;
+        for (const QString& key : snow_shot::globalMouseActivationKeys())
+            options.append(option(key, mouse::modifierLabel(mouse::modifierFlag(key))));
+        m_activationSelect->setOptions(options);
         m_activationSelect->setCurrentValues(activation);
     });
     m_mouseButtonController->synchronize([this, &mouseButton] {
-        m_mouseButtonSelect->setOptions(
-            {option(QStringLiteral("left_drag"), tr("Left-button drag")),
-             option(QStringLiteral("right_drag"), tr("Right-button drag")),
-             option(QStringLiteral("wheel_drag"), tr("Middle-button drag")),
-             option(QStringLiteral("side_button_1_drag"), tr("Side button 1 (back) drag")),
-             option(QStringLiteral("side_button_2_drag"), tr("Side button 2 (forward) drag")),
-             option(QStringLiteral("none"), tr("None"))});
+        QList<adqt::widgets::AdSelect::Option> options;
+        for (const auto& choice : mouseChoices)
+            options.append(option(choice.id, mouse::operationLabel(choice.binding)));
+        m_mouseButtonSelect->setOptions(options);
         if (mouseButton.isValid()) {
             m_mouseButtonSelect->setCurrentValue(mouseButton);
         }
@@ -331,19 +358,28 @@ void GlobalMouseRow::syncModalText() {
     const QFontMetrics metrics(m_validationLabel->font());
     const int messageWidth = CONFIGURATION_MODAL_WIDTH - 2 * m_colorScheme.metricAlias.paddingLG;
     int messageHeight = 0;
-    for (const QString& message :
-         {tr("Select at least one activation key"), tr("Select a mouse button"),
-          tr("This mouse combination is already assigned to another action. Choose a "
-             "different combination")}) {
+    const auto reserveMessage = [&](const QString& message) {
         messageHeight = qMax(
             messageHeight,
             metrics.boundingRect(QRect(0, 0, messageWidth, 0), Qt::TextWordWrap, message).height());
+    };
+    reserveMessage(tr("Select at least one activation key"));
+    reserveMessage(tr("Select a mouse operation"));
+    for (const auto& field : m_runtimeSession.registry().fields()) {
+        if (field.definition &&
+            std::holds_alternative<settings::SettingsGlobalMouseActionDefinition>(
+                field.definition->payload)) {
+            reserveMessage(fields::unregisterFailureText() + QLatin1Char('\n') +
+                           tr("This mouse operation is assigned to %1")
+                               .arg(field.definition->title.translated()) +
+                           QLatin1Char(' ') + fields::unregisterActionText());
+        }
     }
     m_mouseButtonController->reserveFeedbackHeight(messageHeight);
     syncModalValidation();
 }
 
-void GlobalMouseRow::syncModalValidation() {
+void GlobalMouseRow::syncModalValidation(bool unregisterFailed) {
     if (m_modal == nullptr || m_validationLabel == nullptr || m_activationSelect == nullptr ||
         m_mouseButtonSelect == nullptr) {
         return;
@@ -352,17 +388,27 @@ void GlobalMouseRow::syncModalValidation() {
     const bool hasMouseButton = m_mouseButtonSelect->currentValue().isValid();
     const bool none = m_mouseButtonSelect->currentValue() == QStringLiteral("none");
     m_activationSelect->setEnabled(!none);
-    const bool available =
-        (none || hasKeys) && hasMouseButton &&
-        m_runtimeSession.globalMouseCombinationAvailable(m_action, modalCombination());
-    const QString message =
-        available  ? QString()
-        : !hasKeys ? tr("Select at least one activation key")
-        : !hasMouseButton
-            ? tr("Select a mouse button")
-            : tr("This mouse combination is already assigned to another action. Choose a "
-                 "different combination");
-    m_mouseButtonController->setFeedback(message.isEmpty() ? QStringList() : QStringList{message});
+    const auto combination = modalCombination();
+    m_conflictOwner = m_runtimeSession.globalMouseCombinationOwner(m_action, combination);
+    const bool available = (none || hasKeys) && hasMouseButton && m_conflictOwner == nullptr &&
+                           m_runtimeSession.globalMouseCombinationAvailable(m_action, combination);
+    QString message;
+    if (m_conflictOwner != nullptr) {
+        message = tr("This mouse operation is assigned to %1")
+                      .arg(m_conflictOwner->definition->title.translated());
+    } else if (!available) {
+        message =
+            !hasKeys ? tr("Select at least one activation key") : tr("Select a mouse operation");
+    }
+    QStringList errors;
+    if (unregisterFailed) {
+        errors.append(fields::unregisterFailureText());
+    }
+    if (!message.isEmpty()) {
+        errors.append(message);
+    }
+    m_mouseButtonController->setFeedback(
+        errors, {}, false, m_conflictOwner ? fields::unregisterActionText() : QString());
     if (m_modal->acceptButton() != nullptr) {
         m_modal->acceptButton()->setEnabled(available);
     }
@@ -383,46 +429,4 @@ settings::SettingsGlobalMouseCombination GlobalMouseRow::modalCombination() cons
     keys.sort();
     return {keys, m_mouseButtonSelect != nullptr ? m_mouseButtonSelect->currentValue().toString()
                                                  : QString()};
-}
-
-QString GlobalMouseRow::activationKeyLabel(const QString& value) const {
-#ifdef Q_OS_MACOS
-    if (value == QStringLiteral("command")) {
-        return tr("Command");
-    }
-    if (value == QStringLiteral("control")) {
-        return tr("Control");
-    }
-    if (value == QStringLiteral("option")) {
-        return tr("Option");
-    }
-#else
-    if (value == QStringLiteral("windows")) {
-        return tr("Windows");
-    }
-    if (value == QStringLiteral("ctrl")) {
-        return tr("Ctrl");
-    }
-    if (value == QStringLiteral("alt")) {
-        return tr("Alt");
-    }
-#endif
-    return value == QStringLiteral("shift") ? tr("Shift") : value;
-}
-
-QString GlobalMouseRow::mouseButtonLabel(const QString& value) const {
-    if (value == QStringLiteral("left_drag")) {
-        return tr("Left-button drag");
-    }
-    if (value == QStringLiteral("right_drag")) {
-        return tr("Right-button drag");
-    }
-    if (value == QStringLiteral("wheel_drag")) {
-        return tr("Middle-button drag");
-    }
-    if (value == QStringLiteral("side_button_1_drag")) {
-        return tr("Side button 1 (back) drag");
-    }
-    return value == QStringLiteral("side_button_2_drag") ? tr("Side button 2 (forward) drag")
-                                                         : value;
 }

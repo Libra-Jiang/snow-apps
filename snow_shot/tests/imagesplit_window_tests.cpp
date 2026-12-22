@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-only
+#include "saturated_export_queue.h"
 #include "snow_shot/presentation/imagesplitwindow.h"
 #include "snow_shot/presentation/collagedocument.h"
 #include "snow_shot/image/imageimportlimits.h"
@@ -11,6 +12,7 @@
 #include "snow_shot/storage/pinnedwindowrepository.h"
 #include "widgets/button.h"
 #include "widgets/input_number.h"
+#include "widgets/segmented.h"
 #include "widgets/message.h"
 #include "widgets/modal.h"
 #include "pinned_animation_fixtures.h"
@@ -26,7 +28,9 @@
 #include <QUuid>
 #include <QKeyEvent>
 #include <QLineEdit>
+#include <QMouseEvent>
 #include <QPainter>
+#include <QScreen>
 #include <QTemporaryDir>
 #include <QThread>
 #include <QToolButton>
@@ -34,6 +38,8 @@
 #include <algorithm>
 #include <cstdlib>
 #include <iostream>
+#include <memory>
+#include <utility>
 
 using namespace snow_shot::presentation;
 namespace {
@@ -71,6 +77,40 @@ adqt::widgets::AdButton* saveButton(ImageSplitWindow& window) {
     require(button != nullptr, "Save All is discoverable");
     return button;
 }
+adqt::widgets::AdButton* outputButton(ImageSplitWindow& window, bool pdf) {
+    if (!pdf)
+        return saveButton(window);
+    auto* button = window.editor()->window()->findChild<adqt::widgets::AdButton*>(
+        QStringLiteral("imageSplitStitchToPdf"));
+    require(button != nullptr, "Stitch to PDF is discoverable");
+    return button;
+}
+void typeCountDraft(ImageSplitWindow& window, const QString& value) {
+    auto* count = window.editor()->findChild<adqt::widgets::AdInputNumber*>(
+        QStringLiteral("imageSplitCount"));
+    auto* input = count ? count->findChild<QLineEdit*>() : nullptr;
+    require(input != nullptr, "count draft editor is discoverable");
+    window.editor()->window()->activateWindow();
+    input->setFocus();
+    flush();
+    require(input->hasFocus(), "count draft has focus before clicking the footer");
+    input->selectAll();
+    for (const auto character : value) {
+        QKeyEvent key(QEvent::KeyPress, character.unicode(), Qt::NoModifier, QString(character));
+        QApplication::sendEvent(input, &key);
+    }
+}
+void footerMouseEvent(adqt::widgets::AdButton* button, QEvent::Type type, bool inside = true) {
+    // Synthetic QWidget events bypass native mouse focus dispatch. A real press transfers focus
+    // before the button handles it, which commits the spin box and may start Smart calculation.
+    if (type == QEvent::MouseButtonPress && inside)
+        button->setFocus(Qt::MouseFocusReason);
+    const auto position = inside ? QPointF(button->rect().center()) : QPointF(-10, -10);
+    QMouseEvent event(type, position, button->mapToGlobal(position.toPoint()), Qt::LeftButton,
+                      type == QEvent::MouseButtonPress ? Qt::LeftButton : Qt::NoButton,
+                      Qt::NoModifier);
+    QApplication::sendEvent(button, &event);
+}
 adqt::widgets::AdMessageHandle* statusMessage(ImageSplitWindow& window) {
     auto* messages = adqt::widgets::AdMessageService::instance(window.editor()->window());
     require(messages != nullptr, "split message service belongs to its window");
@@ -81,6 +121,46 @@ adqt::widgets::AdMessageHandle* statusMessage(ImageSplitWindow& window) {
     return nullptr;
 }
 
+void renderedSourceRetiresBeforePreviewAndClose() {
+    const auto baseline = imageStitchingResourceUsage().reservedBytes;
+    std::function<void(QImage)> deliver;
+    auto renderInput = std::make_shared<int>(0);
+    const std::weak_ptr<int> renderLease = renderInput;
+    ImageSplitWindow window;
+    window.presentSource({ScreenshotExportSource::fromImageLoader(
+                              [source = std::move(renderInput), &deliver](QObject*, auto callback) {
+                                  static_cast<void>(source);
+                                  deliver = std::move(callback);
+                                  return true;
+                              }),
+                          QStringLiteral("rendered.png"),
+                          {},
+                          {},
+                          {1001, 700}});
+    require(deliver && !renderLease.expired(), "render input lives until image delivery");
+
+    auto buffer = std::make_shared<QImage>(image());
+    const std::weak_ptr<QImage> pixelLease = buffer;
+    QImage pixels(
+        buffer->bits(), buffer->width(), buffer->height(), buffer->bytesPerLine(), buffer->format(),
+        [](void* value) { delete static_cast<std::shared_ptr<QImage>*>(value); },
+        new std::shared_ptr<QImage>(buffer));
+    buffer.reset();
+    std::exchange(deliver, {})(std::move(pixels));
+    require(window.loading() && renderLease.expired(),
+            "render inputs retire before the preview completion is delivered");
+    loaded(window);
+    require(!pixelLease.expired() && window.document()->createLine(true, 173) &&
+                imageStitchingResourceUsage().reservedBytes > baseline,
+            "the loaded document retains its raster, history and reservation");
+    window.shutdown();
+    require(!window.modal()->isOpen() && pixelLease.expired() &&
+                window.document()->image().isNull() && window.document()->preview().isNull() &&
+                !window.document()->canUndo() &&
+                imageStitchingResourceUsage().reservedBytes == baseline,
+            "closing releases the document payload before its owner is destroyed");
+}
+
 void windowPinStartsEnabledAndPreservesEdits() {
     ImageSplitWindow window;
     window.presentImage(image());
@@ -88,14 +168,22 @@ void windowPinStartsEnabledAndPreservesEdits() {
     require(window.document()->createLine(true, 200), "create a split before toggling the pin");
     flush();
     auto* surface = window.editor()->window();
+    const QSize available = surface->screen()->availableGeometry().size() - QSize(40, 40);
+    require(surface->size() == QSize(1100, 660).boundedTo(available),
+            "image splitting opens at the default size within the available screen");
     auto* pin = surface->findChild<QToolButton*>(QStringLiteral("ad-modal-always-on-top"));
     require(pin && pin->isVisible() && pin->isChecked() && window.modal()->windowAlwaysOnTop() &&
                 surface->windowFlags().testFlag(Qt::WindowStaysOnTopHint),
             "splitting opens pinned with a checked title-bar pin button");
     const auto pinPosition = pin->mapTo(surface, QPoint());
-    require(pinPosition.x() > surface->width() / 2 &&
-                pinPosition.y() < window.editor()->mapTo(surface, QPoint()).y(),
-            "splitting pin is in the top-right window header");
+    require(pinPosition.y() < window.editor()->mapTo(surface, QPoint()).y(),
+            "splitting pin is in the window header");
+#ifdef Q_OS_MACOS
+    require(pinPosition.x() + pin->width() < surface->width() / 2,
+            "splitting pin is on the traffic-light side of the title");
+#else
+    require(pinPosition.x() > surface->width() / 2, "splitting pin is on the right of the title");
+#endif
     const auto geometry = surface->geometry();
     const auto state = window.document()->state();
     for (const bool pinned : {false, true}) {
@@ -223,6 +311,52 @@ class SplitSelectedFilesBackend final : public snow_shot::platform::SelectedFile
         return result;
     }
 };
+
+void toolbarDropsOpenIndependentWindows() {
+    QTemporaryDir directory;
+    const auto first = directory.filePath(QStringLiteral("first.png"));
+    const auto second = directory.filePath(QStringLiteral("second.png"));
+    require(image({42, 31}).save(first) && image({36, 24}, Qt::green).save(second),
+            "write two dropped images");
+    ImageSplitWindowCoordinator coordinator;
+    coordinator.presentFiles({first, second});
+    ScreenshotClipboardContentSnapshot snapshot;
+    snapshot.detachedImage = image({30, 20}, Qt::blue);
+    coordinator.presentDroppedImage(std::move(snapshot), reserveImageStitchingImport(0));
+    const auto windows = coordinator.windows();
+    require(windows.size() == 3, "splitting opens one window per file or inline image");
+    for (auto* window : windows)
+        loaded(*window);
+    require(windows[0]->document()->image().size() == QSize(42, 31) &&
+                windows[1]->document()->image().size() == QSize(36, 24) &&
+                windows[2]->document()->image().size() == QSize(30, 20),
+            "split windows retain the dropped images in order");
+
+    ImageSplitWindowCoordinator explorer;
+    SaturatedExportQueue occupied(explorer);
+    explorer.presentFiles({first, directory.filePath(QStringLiteral("missing.png")), second}, true);
+    require(explorer.windows().isEmpty(),
+            "queued split images wait for a worker before opening windows");
+    occupied.release();
+    waitUntil(
+        [&] {
+            const auto visible = explorer.windows();
+            return visible.size() == 2 && visible[0]->modal()->isOpen() &&
+                   visible[1]->modal()->isOpen();
+        },
+        "Explorer split opens one window per readable file");
+    require(explorer.windows()[0]->document()->image().size() == QSize(42, 31) &&
+                explorer.windows()[1]->document()->image().size() == QSize(36, 24),
+            "Explorer split preserves selection order after waiting for capacity");
+    ScreenshotClipboardContentSnapshot corrupt;
+    corrupt.encodedImages.append({QByteArrayLiteral("corrupt PNG"), QStringLiteral("image/png")});
+    coordinator.presentDroppedImage(std::move(corrupt), reserveImageStitchingImport(0));
+    require(coordinator.windows().size() == 4, "supported image data is sent to the split loader");
+    auto* failed = coordinator.windows().last();
+    waitUntil([&] { return !failed->loading(); }, "corrupt image import finishes");
+    require(failed->document()->image().isNull() && !failed->lastError().isEmpty(),
+            "corrupt image data follows the existing load error path");
+}
 
 void selectedFilesOpenIndependentWindows() {
     QTemporaryDir directory;
@@ -359,7 +493,6 @@ void selectedFileQueriesCancelWithWindowLifecycle() {
 
 void savedPinsOpenIndependentSplitWindows(const QString& directory, bool styledText) {
     auto& repository = snow_shot::storage::ApplicationStorage::instance().pinnedWindows();
-    const auto originalCount = repository.summaries().size();
     const auto setGeometry = [](snow_shot::storage::PinnedWindowRecord& record, QSize size) {
         record.nativeGeometry = QRect(QPoint(), size);
         record.canvasSourceRect = QRectF(record.nativeGeometry);
@@ -371,6 +504,7 @@ void savedPinsOpenIndependentSplitWindows(const QString& directory, bool styledT
     pixels.id = QUuid::createUuid().toString(QUuid::WithoutBraces);
     pixels.image = image({540, 270}, Qt::cyan);
     pixels.createdUtc = QDateTime::fromString(QStringLiteral("2026-10-14T00:00:00Z"), Qt::ISODate);
+    pixels.lastClosedUtc = QDateTime::currentDateTimeUtc();
     pixels.ignored = true;
     setGeometry(pixels, pixels.image.size());
     pixels.thumbnailMode = true;
@@ -413,24 +547,27 @@ void savedPinsOpenIndependentSplitWindows(const QString& directory, bool styledT
                 repository.setRecordsHidden({file.id}, true).success &&
                 repository.flush().success && QFile::remove(file.originalFilePath),
             "persist split inputs and remove the original file");
+    const auto savedCount = repository.summaries().size();
+    const auto savedPixels = repository.loadRecord(pixels.id);
+    const auto savedFile = repository.loadRecord(file.id);
+    require(savedPixels && savedPixels->ignored && savedPixels->scalePercent == 50 &&
+                savedPixels->opacityPercent == 55 && savedFile && savedFile->hidden,
+            "saved fixtures include a scaled translucent thumbnail and a hidden file pin");
     ScreenshotClipboardOriginalContent original;
     original.html = text.originalHtml;
     original.text = text.originalText;
-    const auto legacyRendered =
-        ScreenshotClipboardContentReader::renderOriginalText(original, text.firstCreationTextDpi);
+    const auto legacyRendered = ScreenshotClipboardContentReader::renderOriginalText(
+        original, text.firstCreationTextDpi, {});
     original.textStyle = text.textStyle;
-    const auto rendered =
-        ScreenshotClipboardContentReader::renderOriginalText(original, text.firstCreationTextDpi);
+    const auto rendered = ScreenshotClipboardContentReader::renderOriginalText(
+        original, text.firstCreationTextDpi, {});
     require(rendered.has_value(), "render saved text reference");
     require(!styledText || (legacyRendered && legacyRendered->image != rendered->image),
             "styled split fixture must differ from legacy text rendering");
     const auto preparation = captureScreenshotPinnedRenderPreparation();
-    const auto expectedPixels = renderScreenshotPinnedImageRecord(pixels, preparation);
-    const auto expectedText = renderScreenshotPinnedImageRecord(text, preparation);
-    require(expectedPixels.succeeded() && expectedText.succeeded() &&
-                expectedPixels.image.size() == QSize(270, 135) &&
-                expectedPixels.image.pixelColor(0, 0).alpha() < 255,
-            "saved thumbnail reference uses expansion zoom and opacity");
+    const auto expectedText = renderScreenshotPinnedImageRecord(
+        text, preparation, {}, {}, ScreenshotPinnedRenderMode::SourceResolution);
+    require(expectedText.succeeded(), "render the saved text pin at source resolution");
 
     ImageSplitWindowCoordinator coordinator;
     for (const auto& id : {pixels.id, file.id, text.id})
@@ -446,10 +583,10 @@ void savedPinsOpenIndependentSplitWindows(const QString& directory, bool styledT
                std::equal(expected.constBits(), expected.constBits() + expected.sizeInBytes(),
                           rgba.constBits());
     };
-    require(samePixels(windows[0]->document()->image(), expectedPixels.image) &&
+    require(samePixels(windows[0]->document()->image(), pixels.image) &&
                 samePixels(windows[1]->document()->image(), file.image) &&
                 samePixels(windows[2]->document()->image(), expectedText.image),
-            "saved image, file, and text pins split their shared rendered pixels");
+            "saved image, file, and text pins split at source resolution and opacity");
     require(windows[0]->imageName() == QStringLiteral("Screenshot_%1")
                                            .arg(pixels.createdUtc.toLocalTime().toString(
                                                QStringLiteral("yyyyMMdd-HHmmss"))) &&
@@ -461,10 +598,13 @@ void savedPinsOpenIndependentSplitWindows(const QString& directory, bool styledT
             "saved pin split edits remain independent");
     const auto retainedPixels = repository.loadRecord(pixels.id);
     const auto retainedFile = repository.loadRecord(file.id);
-    require(repository.summaries().size() == originalCount + 3 && retainedPixels && retainedFile &&
-                retainedPixels->ignored && retainedPixels->canvasSession == pixels.canvasSession &&
-                retainedFile->hidden,
-            "splitting preserves saved pins, their canvas data, and their lifecycle state");
+    require(repository.summaries().size() == savedCount && retainedPixels && retainedFile,
+            "splitting retains the saved pins");
+    require(retainedPixels->scalePercent == savedPixels->scalePercent &&
+                retainedPixels->opacityPercent == savedPixels->opacityPercent &&
+                retainedPixels->canvasSession == savedPixels->canvasSession &&
+                retainedPixels->ignored && retainedFile->hidden,
+            "splitting preserves the saved pins' display settings, canvas data and lifecycle");
     coordinator.presentPinnedRecord(QStringLiteral("missing-split-pin"));
     auto* missing = coordinator.windows().last();
     waitUntil([&] { return !missing->loading(); }, "missing saved pin load completes");
@@ -494,7 +634,7 @@ void savedPinsPreferCurrentSnapshots() {
     using Completion = std::function<void(std::optional<ScreenshotPinnedImageSnapshot>)>;
     QVector<Completion> pending;
     ImageSplitWindowServices ports;
-    ports.requestPinnedSnapshot = [&](const QString& id, Completion complete) {
+    ports.requestPinnedSnapshot = [&](const QString& id, auto, Completion complete) {
         require(id == record.id, "current split lookup keeps its requested identity");
         pending.append(std::move(complete));
     };
@@ -549,7 +689,7 @@ void currentPinRenderingMemoryIsAdmittedBeforeLoading() {
     const QImage accepted = image({3, 2}, Qt::green);
     {
         ImageSplitWindowServices ports;
-        ports.requestPinnedSnapshot = [&](const QString& id, auto complete) {
+        ports.requestPinnedSnapshot = [&](const QString& id, auto, auto complete) {
             ScreenshotPinnedImageSnapshot snapshot;
             snapshot.outputSize = accepted.size();
             if (id == QStringLiteral("styled crop")) {
@@ -607,6 +747,8 @@ void saveCommitsVisibleDraft() {
     QApplication::sendEvent(input, &three);
     require(window.document()->settings().count == 2, "visible draft remains uncommitted");
     window.saveAll();
+    waitUntil([&] { return choices == 1; },
+              "Smart draft finishes before choosing export destination");
     require(choices == 1 && bool(chosen) && window.document()->settings().count == 3 &&
                 window.document()->layout().outputCount() == 3 && window.document()->canUndo(),
             "Save All commits the visible valid draft before selecting its destination");
@@ -619,6 +761,26 @@ void saveCommitsVisibleDraft() {
     window.saveAll();
     require(choices == 1 && window.document()->settings().count == 2,
             "invalid visible drafts prevent saving and retain valid geometry");
+    count->setValue(2);
+    auto* overlap = window.editor()->findChild<adqt::widgets::AdInputNumber*>(
+        QStringLiteral("imageSplitOverlapWidth"));
+    auto* overlapInput = overlap ? overlap->findChild<QLineEdit*>() : nullptr;
+    require(overlapInput, "overlap draft editor is discoverable");
+    overlapInput->setFocus();
+    overlapInput->selectAll();
+    QKeyEvent ten(QEvent::KeyPress, Qt::Key_1, Qt::NoModifier, QStringLiteral("10"));
+    QApplication::sendEvent(overlapInput, &ten);
+    require(window.document()->settings().overlapWidth == 0,
+            "overlap draft is initially uncommitted");
+    window.saveAll();
+    require(choices == 2 && window.document()->layout().overlapWidth == 10,
+            "Save All commits pending overlap before opening the destination chooser");
+    chosen({});
+    overlap->clear();
+    window.saveAll();
+    require(choices == 2 && window.document()->settings().overlapWidth == 10 &&
+                !saveButton(window)->isEnabled(),
+            "an invalid overlap draft disables saving and preserves committed crops");
     window.shutdown();
 }
 
@@ -770,12 +932,12 @@ void exportAndRuntimeLanguage(const QString& directory) {
     require(languages.setLanguage(QStringLiteral("zh_CN")), "switch to simplified Chinese");
     flush();
     require(saveButton(window)->text() == QString::fromUtf8("全部保存") &&
-                window.modal()->windowTitle() == QString::fromUtf8("图片分割") &&
+                window.modal()->windowTitle() == QString::fromUtf8("图像分割") &&
                 window.lastError() == QString::fromUtf8("无法创建输出文件夹"),
             "open split window retranslates at runtime");
     require(languages.setLanguage(QStringLiteral("zh_TW")), "switch to traditional Chinese");
     flush();
-    require(window.modal()->windowTitle() == QString::fromUtf8("圖片分割"),
+    require(window.modal()->windowTitle() == QString::fromUtf8("影像分割"),
             "traditional Chinese uses the image splitting feature name");
     require(languages.setLanguage(QStringLiteral("en_US")), "restore English");
     flush();
@@ -895,7 +1057,7 @@ void exportFeedbackUsesLoadingButtonAndMessages() {
             "late canceled writing cannot reopen feedback or open a directory");
 }
 
-void renderPreview(const QString& path, bool dark, qreal dpr) {
+void renderPreview(const QString& path, bool dark, qreal dpr, bool smart) {
     styles::ThemeManager::instance().setThemeMode(dark ? styles::ThemeMode::Dark
                                                        : styles::ThemeMode::Light);
     QImage source({1200, 900}, QImage::Format_RGBA8888);
@@ -916,10 +1078,11 @@ void renderPreview(const QString& path, bool dark, qreal dpr) {
     window.presentImage(source, QStringLiteral("design.png"));
     loaded(window);
     auto settings = window.document()->settings();
-    settings.direction = ImageSplitDirection::Grid;
+    settings.direction = smart ? ImageSplitDirection::Horizontal : ImageSplitDirection::Grid;
     settings.rows = 2;
     settings.columns = 3;
-    require(window.document()->setSettings(settings), "preview grid configured");
+    settings.overlapWidth = qEnvironmentVariableIntValue("SNOW_TEST_IMAGE_SPLIT_OVERLAP");
+    require(window.document()->setSettings(settings), "preview split configured");
     window.editor()->window()->resize(1200, 800);
     flush();
     window.editor()->canvas()->fitToCanvas();
@@ -1111,6 +1274,339 @@ void loadingErrorsFollowLanguageAcrossQueuedCompletion() {
             "existing loading errors retain their stable translation source");
     window.shutdown();
 }
+void footerActivationsWaitForSmartSettings() {
+    enum class Activation { Mouse, Keyboard, CancelledMouse };
+    for (const bool pdf : {false, true}) {
+        for (const bool finishBeforeRelease : {false, true}) {
+            for (const auto activation :
+                 {Activation::Mouse, Activation::Keyboard, Activation::CancelledMouse}) {
+                const bool releaseInside = activation != Activation::CancelledMouse;
+                std::atomic_bool release{false};
+                std::atomic_int calculations{0};
+                int choices = 0;
+                QVector<ImageSplitSnapshot> handoffs;
+                std::function<void(QString)> chosen;
+                ImageSplitWindowServices ports;
+                ports.chooseDirectory = [&](QWidget*, auto done) {
+                    ++choices;
+                    chosen = std::move(done);
+                };
+                ports.stitchToPdf = [&](ImageSplitSnapshot snapshot) {
+                    handoffs.append(std::move(snapshot));
+                    return true;
+                };
+                ports.prepareSplit = [&](const QImage& source, const ImageSplitSettings& settings,
+                                         const ImageSplitWindowServices::Cancellation& cancelled) {
+                    ++calculations;
+                    while (!release.load() && !cancelled())
+                        QThread::msleep(1);
+                    return prepareImageSplitLayout(source, settings, cancelled);
+                };
+                ImageSplitWindow window(nullptr, ports);
+                window.presentImage(image());
+                loaded(window);
+                typeCountDraft(window, QStringLiteral("3"));
+                require(window.document()->settings().count == 2,
+                        "keyboard draft remains uncommitted before footer activation");
+                auto* button = outputButton(window, pdf);
+                require(button->isEnabled(), "a valid draft allows a footer action");
+                const auto activate = [&](bool press) {
+                    if (activation == Activation::Keyboard) {
+                        if (press)
+                            button->setFocus(Qt::TabFocusReason);
+                        QKeyEvent event(press ? QEvent::KeyPress : QEvent::KeyRelease,
+                                        Qt::Key_Space, Qt::NoModifier);
+                        QApplication::sendEvent(button, &event);
+                    } else {
+                        footerMouseEvent(
+                            button, press ? QEvent::MouseButtonPress : QEvent::MouseButtonRelease,
+                            press || releaseInside);
+                    }
+                };
+                activate(true);
+                require(window.editor()->calculating() && button->isEnabled(),
+                        "focus-loss calculation must preserve the pending footer activation");
+                waitUntil([&] { return calculations == 1; }, "focus loss starts one calculation");
+                if (finishBeforeRelease) {
+                    release = true;
+                    waitUntil([&] { return !window.busy(); }, "calculation finishes during press");
+                }
+                require(choices == 0 && handoffs.isEmpty(),
+                        "pressing a footer button alone must not request output");
+                activate(false);
+                if (!finishBeforeRelease) {
+                    require(choices == 0 && handoffs.isEmpty(),
+                            "output waits for the new Smart geometry");
+                    release = true;
+                    waitUntil([&] { return !window.busy(); }, "requested calculation finishes");
+                }
+                flush();
+                require(calculations == 1 && window.document()->settings().count == 3 &&
+                            window.document()->layout().outputCount() == 3,
+                        "footer actions commit the requested geometry without restarting work");
+                require(choices == (releaseInside && !pdf ? 1 : 0) &&
+                            handoffs.size() == (releaseInside && pdf ? 1 : 0),
+                        "one completed click requests output once; releasing outside cancels it");
+                if (!handoffs.isEmpty())
+                    require(handoffs.first().layout.outputCount() == 3 &&
+                                handoffs.first().layout.verticalLines ==
+                                    window.document()->layout().verticalLines,
+                            "PDF receives the newly committed Smart boundaries");
+                if (chosen)
+                    chosen({});
+                window.shutdown();
+            }
+        }
+    }
+}
+
+void footerActionsDiscardObsoleteRequests() {
+    enum class Interruption { Failure, Settings, InvalidDraft, Document, Replacement, Shutdown };
+    for (const bool pdf : {false, true}) {
+        for (const auto interruption :
+             {Interruption::Failure, Interruption::Settings, Interruption::InvalidDraft,
+              Interruption::Document, Interruption::Replacement, Interruption::Shutdown}) {
+            std::atomic_bool release{false};
+            std::atomic_int calculations{0};
+            int outputs = 0;
+            ImageSplitWindowServices ports;
+            ports.chooseDirectory = [&](QWidget*, auto done) {
+                ++outputs;
+                done({});
+            };
+            ports.stitchToPdf = [&](ImageSplitSnapshot) {
+                ++outputs;
+                return true;
+            };
+            ports.confirm = [](QWidget*, bool, auto done) { done(true); };
+            ports.prepareSplit = [&](const QImage& source, const ImageSplitSettings& settings,
+                                     const ImageSplitWindowServices::Cancellation& cancelled) {
+                ++calculations;
+                while (!release.load() && !cancelled())
+                    QThread::msleep(1);
+                if (interruption == Interruption::Failure)
+                    throw std::runtime_error("injected analysis failure");
+                return prepareImageSplitLayout(source, settings, cancelled);
+            };
+            ImageSplitWindow window(nullptr, ports);
+            window.presentImage(image());
+            loaded(window);
+            typeCountDraft(window, QStringLiteral("3"));
+            auto* button = outputButton(window, pdf);
+            footerMouseEvent(button, QEvent::MouseButtonPress);
+            footerMouseEvent(button, QEvent::MouseButtonRelease);
+            waitUntil([&] { return calculations == 1; }, "footer request waits on a worker");
+            require(window.busy() && outputs == 0, "pending output cannot use old geometry");
+            switch (interruption) {
+            case Interruption::Failure:
+                break;
+            case Interruption::Settings:
+                window.editor()
+                    ->findChild<adqt::widgets::AdInputNumber*>(QStringLiteral("imageSplitCount"))
+                    ->setValue(4);
+                break;
+            case Interruption::InvalidDraft:
+                typeCountDraft(window, QStringLiteral("0"));
+                require(!button->isEnabled(), "invalid drafts still disable footer actions");
+                break;
+            case Interruption::Document:
+                require(window.document()->createLine(true, 10),
+                        "an external edit invalidates the requested layout");
+                break;
+            case Interruption::Replacement:
+                window.presentImage(image({200, 150}));
+                loaded(window);
+                break;
+            case Interruption::Shutdown:
+                window.shutdown();
+                break;
+            }
+            release = true;
+            waitUntil([&] { return !window.busy(); }, "obsolete calculation stops");
+            waitUntil([] { return ScreenshotExportCoordinator::shared().pendingJobCount() == 0; },
+                      "obsolete workers drain before checking output");
+            flush();
+            require(outputs == 0, "failed, superseded and cancelled requests never produce output");
+            if (interruption == Interruption::Failure)
+                require(!window.lastError().isEmpty() && window.document()->settings().count == 2,
+                        "failure reports feedback and retains the committed geometry");
+            if (interruption == Interruption::Settings)
+                require(window.document()->settings().count == 4,
+                        "new settings finish without inheriting the old footer request");
+            window.shutdown();
+        }
+    }
+}
+
+void smartInitialLoadAndReplacement() {
+    const auto textImage = [](int width, int gap) {
+        QImage source(width, 127, QImage::Format_RGBA8888);
+        source.fill(Qt::white);
+        for (int x = 0; x < width; ++x)
+            for (int y = 0; y < source.height(); ++y)
+                if ((x < gap || x > gap + 5) && y % 14 < 3)
+                    source.setPixelColor(x, y, QColor(20, 40, 60, 180));
+        return source;
+    };
+    QVector<ImageSplitSnapshot> handoffs;
+    std::atomic_bool entered{false};
+    std::atomic_bool finished{false};
+    ImageSplitWindowServices ports;
+    ports.confirm = [](QWidget*, bool, auto done) { done(true); };
+    ports.stitchToPdf = [&](ImageSplitSnapshot value) {
+        handoffs.append(std::move(value));
+        return true;
+    };
+    ports.prepareSplit = [&](const QImage&, const ImageSplitSettings&,
+                             const ImageSplitWindowServices::Cancellation& cancelled)
+        -> std::optional<ImageSplitPreparedLayout> {
+        entered = true;
+        while (!cancelled())
+            QThread::msleep(1);
+        finished = true;
+        return std::nullopt;
+    };
+    ImageSplitWindow window(nullptr, ports);
+    window.presentImage(textImage(160, 91));
+    loaded(window);
+    require(window.document()->settings().type == ImageSplitType::Smart &&
+                window.document()->layout().verticalLines.first() == 93 &&
+                !window.document()->canUndo(),
+            "initial image worker prepares final Smart geometry as the undo baseline");
+    window.stitchToPdf();
+    require(handoffs.size() == 1 && handoffs.first().layout.verticalLines.first() == 93 &&
+                handoffs.first().layout.size == window.document()->layout().size &&
+                handoffs.first().layout.horizontalLines ==
+                    window.document()->layout().horizontalLines,
+            "PDF snapshot carries the exact adjusted preview boundaries");
+    auto* count = window.editor()->findChild<adqt::widgets::AdInputNumber*>(
+        QStringLiteral("imageSplitCount"));
+    count->setValue(3);
+    waitUntil([&] { return entered.load(); }, "replacement race has an active analysis");
+    window.presentImage(textImage(200, 110));
+    loaded(window);
+    waitUntil([&] { return finished.load(); }, "replacement cancels previous source analysis");
+    flush();
+    require(window.document()->image().width() == 200 &&
+                window.document()->layout().verticalLines.first() == 112 &&
+                window.document()->settings().count == 2 && !window.document()->canUndo(),
+            "replacement keeps its own Smart baseline after an older worker completes");
+    window.shutdown();
+}
+
+void smartSettingsWorkers() {
+    std::atomic_int calls{0};
+    std::atomic_int active{0};
+    std::atomic_int maximumActive{0};
+    std::atomic_bool release{false};
+    std::atomic_bool fail{false};
+    ImageSplitWindowServices ports;
+    ports.prepareSplit = [&](const QImage& source, const ImageSplitSettings& settings,
+                             const ImageSplitWindowServices::Cancellation& cancelled) {
+        ++calls;
+        const int concurrent = ++active;
+        maximumActive.store(std::max(maximumActive.load(), concurrent));
+        while (!release.load() && !cancelled())
+            QThread::msleep(1);
+        --active;
+        if (fail.load())
+            throw std::runtime_error("injected analysis failure");
+        return prepareImageSplitLayout(source, settings, cancelled);
+    };
+    ImageSplitWindow window(nullptr, ports);
+    window.presentImage(image());
+    loaded(window);
+    auto* count = window.editor()->findChild<adqt::widgets::AdInputNumber*>(
+        QStringLiteral("imageSplitCount"));
+    auto* type =
+        window.editor()->findChild<adqt::widgets::AdSegmented*>(QStringLiteral("imageSplitType"));
+    require(count && type, "Smart controls are discoverable");
+    const auto initial = window.document()->state();
+    count->setValue(3);
+    waitUntil([&] { return calls == 1; }, "Smart calculation enters worker");
+    require(window.busy() && window.editor()->calculating() && saveButton(window)->isEnabled() &&
+                count->isEnabled() && type->isEnabled() && window.document()->state() == initial,
+            "pending Smart settings accept output requests and keep committed geometry intact");
+    require(!window.editor()->commitPendingSettings() && calls == 1,
+            "repeated commit does not restart the same analysis or export stale guides");
+    waitUntil(
+        [&] {
+            const auto* message = statusMessage(window);
+            return message && message->content() == QStringLiteral("Finding split lines…");
+        },
+        "long calculation displays delayed progress");
+    auto& languages = LanguageManager::instance();
+    languages.initialize();
+    require(languages.setLanguage(QStringLiteral("zh_CN")), "change language during analysis");
+    flush();
+    require(statusMessage(window) &&
+                statusMessage(window)->content() == QString::fromUtf8("正在查找分割线…"),
+            "calculation status retranslates while work continues");
+    require(languages.setLanguage(QStringLiteral("en_US")), "restore English during analysis");
+    count->setValue(4);
+    count->setValue(5);
+    release = true;
+    waitUntil([&] { return !window.busy() && window.document()->settings().count == 5; },
+              "only the latest pending settings are applied");
+    require(maximumActive == 1 && calls <= 2 && window.document()->layout().outputCount() == 5,
+            "one worker and one latest request bound concurrency and preserve requested count");
+    window.document()->undo();
+    require(window.document()->state() == initial,
+            "one completed calculation creates one undo entry");
+    window.document()->redo();
+    const int cachedCalls = calls;
+    type->setCurrentValue(QStringLiteral("equal"));
+    type->setCurrentValue(QStringLiteral("smart"));
+    require(!window.busy() && calls == cachedCalls,
+            "returning to cached Smart geometry needs no worker");
+    auto* overlap = window.editor()->findChild<adqt::widgets::AdInputNumber*>(
+        QStringLiteral("imageSplitOverlapWidth"));
+    require(window.document()->createLine(true, 10), "Smart allows manual guide editing");
+    const auto manual = window.document()->state();
+    overlap->setValue(7);
+    require(!window.busy() && calls == cachedCalls &&
+                window.document()->state().verticalLines == manual.verticalLines,
+            "overlap commits preserve manual guides without analysis");
+    const auto beforeFailure = window.document()->state();
+    fail = true;
+    count->setValue(6);
+    waitUntil([&] { return !window.busy(); }, "analysis failure finishes");
+    require(window.document()->state() == beforeFailure && count->value() == 5 &&
+                !window.lastError().isEmpty(),
+            "failure restores controls and retains the committed document");
+    fail = false;
+    release = false;
+    const int beforeStale = calls;
+    count->setValue(7);
+    waitUntil([&] { return calls > beforeStale; }, "stale-result calculation starts");
+    require(window.document()->createLine(true, 30), "external edit changes the document revision");
+    const auto edited = window.document()->state();
+    release = true;
+    waitUntil([&] { return !window.busy(); }, "stale result is delivered");
+    require(window.document()->state() == edited,
+            "stale worker result cannot overwrite a newer edit");
+    fail = true;
+    release = false;
+    const int beforeStaleFailure = calls;
+    count->setValue(8);
+    waitUntil([&] { return calls > beforeStaleFailure; }, "stale failing calculation starts");
+    require(window.document()->createLine(true, 40), "another edit invalidates the failing worker");
+    const auto afterEdit = window.document()->state();
+    release = true;
+    waitUntil([&] { return !window.busy(); }, "stale failure is delivered");
+    require(window.document()->state() == afterEdit && window.lastError().isEmpty() &&
+                count->value() == 8,
+            "stale failures preserve newer drafts and do not report an obsolete error");
+    fail = false;
+    release = false;
+    const int beforeClose = calls;
+    count->setValue(9);
+    waitUntil([&] { return calls > beforeClose; }, "close-race calculation starts");
+    window.shutdown();
+    waitUntil([&] { return active == 0; }, "shutdown cancels the active calculation");
+    release = true;
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -1125,6 +1621,7 @@ int main(int argc, char** argv) {
     const auto arguments = application.arguments();
     const auto preview = arguments.indexOf(QStringLiteral("--preview"));
     if (arguments.contains(QStringLiteral("--selected-files-only"))) {
+        toolbarDropsOpenIndependentWindows();
         selectedFilesOpenIndependentWindows();
         emptyAndFailedSelectionsRemainUsable();
         selectedFileQueriesCancelWithWindowLifecycle();
@@ -1141,16 +1638,32 @@ int main(int argc, char** argv) {
         shutdownDuringWorkers();
         canceledCloseResumesReplacement();
         loadingErrorsFollowLanguageAcrossQueuedCompletion();
+    } else if (arguments.contains(QStringLiteral("--footer-actions-only"))) {
+        footerActivationsWaitForSmartSettings();
+        footerActionsDiscardObsoleteRequests();
+        saveCommitsVisibleDraft();
+    } else if (arguments.contains(QStringLiteral("--smart-only"))) {
+        footerActivationsWaitForSmartSettings();
+        footerActionsDiscardObsoleteRequests();
+        smartInitialLoadAndReplacement();
+        smartSettingsWorkers();
     } else if (preview >= 0) {
         require(preview + 1 < arguments.size(), "preview requires output path");
         renderPreview(arguments[preview + 1], arguments.contains(QStringLiteral("--dark")),
                       arguments.contains(QStringLiteral("--dpr2"))     ? 2
                       : arguments.contains(QStringLiteral("--dpr1.5")) ? 1.5
-                                                                       : 1);
+                                                                       : 1,
+                      arguments.contains(QStringLiteral("--smart-preview")));
     } else {
+        renderedSourceRetiresBeforePreviewAndClose();
+        footerActivationsWaitForSmartSettings();
+        footerActionsDiscardObsoleteRequests();
+        smartInitialLoadAndReplacement();
+        smartSettingsWorkers();
         windowPinStartsEnabledAndPreservesEdits();
         replacementAndCancellation();
         independentHistoryAndSourceWindows();
+        toolbarDropsOpenIndependentWindows();
         selectedFilesOpenIndependentWindows();
         emptyAndFailedSelectionsRemainUsable();
         selectedFileQueriesCancelWithWindowLifecycle();

@@ -153,9 +153,9 @@ stamp fingerprints the feature policy and patch contents. Bootstrap and packagin
 verify the installed Qt version and feature exports as well as the stamp;
 packaging also checks the installed patch hashes. Rebuild into a distinct
 installation prefix when upgrading an older kit. All presets require Qt 6.12.0;
-Debug source kits include Qt Test and Concurrent for the widget tests and image
-viewer and use bundled codecs to match the Debug runtime. Windows bootstrap also
-discovers kits under `.tools/qt/<version>/`.
+Debug source kits include Qt Test for widget tests and Concurrent for cloud uploads
+and printing. They use bundled codecs to match the Debug runtime. Windows bootstrap
+also discovers kits under `.tools/qt/<version>/`.
 
 For a Release development kit used by `windows-msvc-performance`, pass
 `-DevelopmentModules` to `scripts/build-static-qt.ps1`. It enables Qt Test and
@@ -197,8 +197,9 @@ The source and target policies are centralized in
 `cmake/SnowShotReleaseOptimization.cmake` for both editions.
 
 Application FFmpeg profiles retain legacy recording inputs while limiting outputs
-to MP4, GIF, APNG and WebP. GIF packets use the Rust encoder directly, without
-opening or bundling a second FFmpeg GIF encoder. The standalone compatibility
+to MP4, GIF, APNG and WebP. Rust encodes GIF and APNG packets directly.
+The application FFmpeg profiles retain the decoders, demuxers and muxers for
+both formats and omit their encoders. The standalone compatibility
 profiles retain their additional encoders and Matroska, AVI and WAV outputs.
 
 ### Snow Shot Mini paired releases
@@ -767,7 +768,7 @@ One-time setup:
 1. Create the public `mg-chao/homebrew-tap` repository with an initial `main`
    commit. Copy `homebrew/README.md` as its README. The workflow generates the
    first `Casks/snow-shot.rb`; do not publish a placeholder checksum or cask.
-2. Configure `HOMEBREW_TAP_TOKEN` as a secret in `mg-chao/snow-apps`. Use a
+2. Configure `HOMEBREW_TAP_TOKEN` as a secret in `mg-chao/snow-shot`. Use a
    fine-grained token restricted to the tap repository with Contents read/write.
    Its branch policy must allow the automation to push to `main`.
 3. Include each supported architecture's matching DMG and `.dmg.sha256`
@@ -816,13 +817,13 @@ pair, retry with Actions → Publish Snow Shot Homebrew cask → Run workflow, s
 the stable tag. With GitHub CLI:
 
 ```sh
-gh workflow run snow-shot-homebrew.yml --repo mg-chao/snow-apps \
+gh workflow run snow-shot-homebrew.yml --repo mg-chao/snow-shot \
   -f tag=v1.2.3_snow-shot
 ```
 
 If another workflow publishes a release using `GITHUB_TOKEN`, GitHub may suppress
 the release-triggered workflow; explicitly dispatch this workflow in that case.
-The release token uploads assets only in `snow-apps`; the separate tap token is
+The release token uploads assets only in `snow-shot`; the separate tap token is
 used only for checking out and pushing the tap.
 
 For an offline review or initial tap scaffold, save GitHub's release JSON, download

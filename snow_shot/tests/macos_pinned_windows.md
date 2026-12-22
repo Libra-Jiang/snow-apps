@@ -201,7 +201,9 @@ display geometry/scaling, and pass/fail:
 
 - Drag every edge and corner, change scale and opacity using a mouse and trackpad,
   pinch around different image positions, and cancel a drag with Escape. Check
-  stable aspect ratio, logical zoom, keyboard nudges, and absence of resize flashes.
+  stable aspect ratio, logical zoom, and absence of resize flashes.
+- With a pin focused, use WASD or the arrow keys before and during a drag. The
+  cursor should move in both cases. The pin should follow it only during the drag.
 - Move pins between displays repeatedly, including while drawing, viewing OCR,
   showing a thumbnail, or dragging click-through controls. Check the image anchor,
   sharp border, toolbar placement, and retained expansion size.
@@ -251,7 +253,7 @@ suite was run.
 
 ## Safe-area content alignment — 2026-10-22
 
-Investigation of [issue #2129](https://github.com/mg-chao/snow-apps/issues/2129)
+Investigation of [issue #2129](https://github.com/mg-chao/snow-shot/issues/2129)
 found a reproducible content-layout defect consistent with the reported border
 and image displacement near the menu bar. Qt enables safe-area contents margins
 for top-level widgets by default. Its Cocoa adapter includes the screen's notch

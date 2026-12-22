@@ -1,4 +1,5 @@
 #include "snow_shot/presentation/screenshotselectionresizemodalcontent.h"
+#include "snow_shot/presentation/components/windowconfirmation.h"
 
 #include "snow_shot/presentation/components/aspectratiolockbutton.h"
 #include "snow_shot/presentation/screenshotselectionlimits.h"
@@ -55,6 +56,8 @@ constexpr auto kFieldHeight = "height";
 constexpr auto kFieldRadius = "radius";
 constexpr auto kFieldEffectWidth = "effectWidth";
 constexpr auto kFieldEffectColor = "effectColor";
+constexpr auto kFieldEffectOffsetX = "effectOffsetX";
+constexpr auto kFieldEffectOffsetY = "effectOffsetY";
 constexpr auto kFieldPresetName = "presetName";
 constexpr auto kTranslationSourceProperty = "selectionResizeTranslationSource";
 
@@ -234,6 +237,17 @@ int formIntValue(const QVariantMap& values, const char* fieldName, int fallback 
     return roundToInt(it->toDouble());
 }
 
+QVariantMap effectFieldValues(const ScreenshotSelectionParams& params) {
+    const QPoint offset = params.effectOffset();
+    return {
+        {QString::fromLatin1(kFieldEffectWidth), params.effectWidth()},
+        {QString::fromLatin1(kFieldEffectColor),
+         QVariant::fromValue(adqt::widgets::AdColorValue::solid(params.effectColor()))},
+        {QString::fromLatin1(kFieldEffectOffsetX), offset.x()},
+        {QString::fromLatin1(kFieldEffectOffsetY), offset.y()},
+    };
+}
+
 QColor formColorValue(const QVariantMap& values, const char* fieldName) {
     const QVariant value = values.value(QString::fromLatin1(fieldName));
     if (value.canConvert<adqt::widgets::AdColorValue>()) {
@@ -291,16 +305,21 @@ void ScreenshotSelectionResizeModalContent::changeEvent(QEvent* event) {
 
 void ScreenshotSelectionResizeModalContent::updateEffectLabels() {
     const bool border = m_effectParams.borderType == ScreenshotSelectionBorderType::Border;
-    const QString width = border ? tr("Border width") : tr("Shadow width");
-    const QString color = border ? tr("Border color") : tr("Shadow color");
-    m_effectWidthItem->setLabel(width);
-    m_effectColorItem->setLabel(color);
-    m_effectWidthInput->setAccessibleName(width);
-    m_effectWidthInput->setToolTip(width);
-    m_effectWidthInput->setAccessibleDescription(width);
-    m_effectColorPicker->setAccessibleName(color);
-    m_effectColorPicker->setToolTip(color);
-    m_effectColorPicker->setAccessibleDescription(color);
+    const auto setLabel = [](adqt::widgets::AdFormItem* item, QWidget* control,
+                             const QString& label) {
+        item->setLabel(label);
+        control->setAccessibleName(label);
+        control->setToolTip(label);
+        control->setAccessibleDescription(label);
+    };
+    setLabel(m_effectWidthItem, m_effectWidthInput,
+             border ? tr("Border width") : tr("Shadow width"));
+    setLabel(m_effectColorItem, m_effectColorPicker,
+             border ? tr("Border color") : tr("Shadow color"));
+    setLabel(m_effectOffsetXItem, m_effectOffsetXInput,
+             border ? tr("Border X-axis offset") : tr("Shadow X-axis offset"));
+    setLabel(m_effectOffsetYItem, m_effectOffsetYInput,
+             border ? tr("Border Y-axis offset") : tr("Shadow Y-axis offset"));
     m_borderTypeItem->setLabel(tr("Border type"));
     m_borderTypeControl->setAccessibleName(tr("Border type"));
     m_borderTypeControl->setOptionLabel(0, tr("Shadow"));
@@ -450,7 +469,7 @@ QWidget* ScreenshotSelectionResizeModalContent::createNormalPage() {
     m_yInput = createIntegerInput(m_selectionBounds.top(), m_selectionBounds.bottom());
     adqt::widgets::AdFormItem* xItem =
         addNormalField(tr("X coordinate"), m_xInput, QString::fromLatin1(kFieldX));
-    addNormalColumnSpacer();
+    addNormalSpacer(kNormalFormColumnGap);
     adqt::widgets::AdFormItem* yItem =
         addNormalField(tr("Y coordinate"), m_yInput, QString::fromLatin1(kFieldY));
 
@@ -485,7 +504,7 @@ QWidget* ScreenshotSelectionResizeModalContent::createNormalPage() {
 
     m_radiusInput = createIntegerInput(0, kScreenshotSelectionCornerRadiusMax);
     addNormalField(tr("Corner radius"), m_radiusInput, QString::fromLatin1(kFieldRadius));
-    addNormalColumnSpacer();
+    addNormalSpacer(kModalContentWidth - kNormalFormColumnWidth);
 
     m_borderTypeControl = new adqt::widgets::AdSegmented(page);
     m_borderTypeControl->setObjectName(QStringLiteral("selectionBorderType"));
@@ -494,6 +513,8 @@ QWidget* ScreenshotSelectionResizeModalContent::createNormalPage() {
     m_borderTypeControl->addOption(tr("Border"), QStringLiteral("border"));
     m_borderTypeItem =
         addNormalField(tr("Border type"), m_borderTypeControl, QStringLiteral("borderType"));
+    addNormalSpacer(kModalContentWidth - kNormalFormColumnWidth);
+
     m_effectWidthInput = createIntegerInput(0, kScreenshotSelectionShadowWidthMax);
     m_effectColorPicker = new adqt::widgets::AdColorPicker(page);
     m_effectColorPicker->setSize(adqt::widgets::AdColorPicker::Size::Middle);
@@ -504,9 +525,18 @@ QWidget* ScreenshotSelectionResizeModalContent::createNormalPage() {
     m_effectColorPicker->setFixedWidth(kColorPickerWidth);
     m_effectWidthItem = addNormalField(tr("Shadow width"), m_effectWidthInput,
                                        QString::fromLatin1(kFieldEffectWidth));
-    addNormalColumnSpacer();
+    addNormalSpacer(kNormalFormColumnGap);
     m_effectColorItem = addNormalField(tr("Shadow color"), m_effectColorPicker,
                                        QString::fromLatin1(kFieldEffectColor));
+    m_effectOffsetXInput =
+        createIntegerInput(-kScreenshotSelectionOffsetMax, kScreenshotSelectionOffsetMax);
+    m_effectOffsetYInput =
+        createIntegerInput(-kScreenshotSelectionOffsetMax, kScreenshotSelectionOffsetMax);
+    m_effectOffsetXItem = addNormalField(tr("Shadow X-axis offset"), m_effectOffsetXInput,
+                                         QString::fromLatin1(kFieldEffectOffsetX));
+    addNormalSpacer(kNormalFormColumnGap);
+    m_effectOffsetYItem = addNormalField(tr("Shadow Y-axis offset"), m_effectOffsetYInput,
+                                         QString::fromLatin1(kFieldEffectOffsetY));
     connect(m_borderTypeControl, &adqt::widgets::AdSegmented::currentValueChanged, this,
             [this](const QVariant& value) {
                 if (m_syncing)
@@ -516,12 +546,7 @@ QWidget* ScreenshotSelectionResizeModalContent::createNormalPage() {
                                                 ? ScreenshotSelectionBorderType::Border
                                                 : ScreenshotSelectionBorderType::Shadow;
                 m_syncing = true;
-                m_normalForm->setValues({
-                    {QString::fromLatin1(kFieldEffectWidth), m_effectParams.effectWidth()},
-                    {QString::fromLatin1(kFieldEffectColor),
-                     QVariant::fromValue(
-                         adqt::widgets::AdColorValue::solid(m_effectParams.effectColor()))},
-                });
+                m_normalForm->setValues(effectFieldValues(m_effectParams));
                 m_syncing = false;
                 updateEffectLabels();
                 clearQuickSetSelection();
@@ -597,17 +622,17 @@ ScreenshotSelectionResizeModalContent::createIntegerInput(int minimum, int maxim
     return input;
 }
 
-void ScreenshotSelectionResizeModalContent::addNormalColumnSpacer() {
+void ScreenshotSelectionResizeModalContent::addNormalSpacer(int width) {
     if (m_normalForm == nullptr) {
         return;
     }
 
     auto* spacer = new QWidget(m_normalForm);
-    spacer->setFixedSize(kNormalFormColumnGap, 1);
+    spacer->setFixedSize(width, 1);
     auto* item = m_normalForm->addField(QString(), spacer);
     item->setItemLayout(adqt::widgets::AdFormItem::ItemLayout::Vertical);
     item->setNoStyle(true);
-    item->setFixedWidth(kNormalFormColumnGap);
+    item->setFixedWidth(width);
 }
 
 adqt::widgets::AdFormItem*
@@ -631,15 +656,13 @@ ScreenshotSelectionResizeModalContent::addNormalField(const QString& label, QWid
         source = "Height";
     } else if (fieldName == QString::fromLatin1(kFieldRadius)) {
         source = "Corner radius";
-    } else if (fieldName == QString::fromLatin1(kFieldEffectWidth)) {
-        source = "Shadow width";
-    } else if (fieldName == QString::fromLatin1(kFieldEffectColor)) {
-        source = "Shadow color";
     }
     if (source != nullptr) {
         item->setProperty(kTranslationSourceProperty, QString::fromLatin1(source));
     }
     item->setItemLayout(adqt::widgets::AdFormItem::ItemLayout::Vertical);
+    // Keep all seven rows and the confirmation buttons visible on shorter displays.
+    item->setBottomMargin(12);
     item->setFixedWidth(fullWidth ? kModalContentWidth : kNormalFormColumnWidth);
     return item;
 }
@@ -651,6 +674,7 @@ void ScreenshotSelectionResizeModalContent::applyParamsToFields(
     m_fieldRegion = clamped.region;
     m_fieldLayoutCompaction = clamped.layoutCompaction;
     m_fieldBackgroundOpacityPercent = clamped.backgroundOpacityPercent;
+    m_fieldBackgroundBlurPercent = clamped.backgroundBlurPercent;
     m_radiusInput->setEnabled(!m_fieldRegion || !m_fieldRegion->custom());
     if (m_fieldRegion && m_fieldRegion->rectCount() == 1)
         m_fieldRegion.reset();
@@ -662,17 +686,16 @@ void ScreenshotSelectionResizeModalContent::applyParamsToFields(
     m_syncing = true;
     m_effectParams = clamped;
     if (m_normalForm != nullptr) {
-        m_normalForm->setValues({
+        QVariantMap values = effectFieldValues(clamped);
+        values.insert(QVariantMap{
             {QString::fromLatin1(kFieldX), clamped.selection.left()},
             {QString::fromLatin1(kFieldY), clamped.selection.top()},
             {QString::fromLatin1(kFieldWidth), clamped.selection.width()},
             {QString::fromLatin1(kFieldHeight), clamped.selection.height()},
             {QString::fromLatin1(kFieldRadius), clamped.radius},
             {QStringLiteral("borderType"), screenshotSelectionBorderTypeId(clamped.borderType)},
-            {QString::fromLatin1(kFieldEffectWidth), clamped.effectWidth()},
-            {QString::fromLatin1(kFieldEffectColor),
-             QVariant::fromValue(adqt::widgets::AdColorValue::solid(clamped.effectColor()))},
         });
+        m_normalForm->setValues(values);
         m_normalForm->resetValidation();
     }
     if (m_lockAspectRatioButton != nullptr) {
@@ -695,10 +718,14 @@ ScreenshotSelectionParams ScreenshotSelectionResizeModalContent::paramsFromField
               formIntValue(values, kFieldY, m_selectionBounds.top()),
               formIntValue(values, kFieldWidth, 1), formIntValue(values, kFieldHeight, 1));
     params.radius = formIntValue(values, kFieldRadius, 0);
+    const QPoint offset(formIntValue(values, kFieldEffectOffsetX),
+                        formIntValue(values, kFieldEffectOffsetY));
     if (params.borderType == ScreenshotSelectionBorderType::Border) {
+        params.borderOffset = offset;
         params.borderWidth = formIntValue(values, kFieldEffectWidth, 0);
         params.borderColor = formColorValue(values, kFieldEffectColor);
     } else {
+        params.shadowOffset = offset;
         params.shadowWidth = formIntValue(values, kFieldEffectWidth, 0);
         params.shadowColor = formColorValue(values, kFieldEffectColor);
     }
@@ -709,6 +736,7 @@ ScreenshotSelectionParams ScreenshotSelectionResizeModalContent::paramsFromField
     params.region = m_fieldRegion;
     params.layoutCompaction = m_fieldLayoutCompaction;
     params.backgroundOpacityPercent = m_fieldBackgroundOpacityPercent;
+    params.backgroundBlurPercent = m_fieldBackgroundBlurPercent;
     return clampScreenshotSelectionParams(params, m_selectionBounds);
 }
 
@@ -810,16 +838,11 @@ void ScreenshotSelectionResizeModalContent::openCreatePresetModal() {
         return result;
     });
 
-    auto* modal = new adqt::widgets::AdModal(this);
+    auto* modal = snow_shot::presentation::modal_window::create(
+        this, modalOwnerWindow(), {.windowModality = Qt::ApplicationModal});
     modal->setObjectName(QStringLiteral("selectionPresetCreateModal"));
-    modal->setOwnerWindow(modalOwnerWindow());
-    modal->setMode(adqt::widgets::AdModal::Mode::Window);
-    modal->setWindowModality(Qt::ApplicationModal);
     modal->setWindowTitle(tr("Add preset"));
-    modal->setCentered(true);
     modal->setPreferredWidth(400);
-    modal->setMaskVisible(false);
-    modal->setCloseOnMaskClick(false);
     modal->setClosePolicy(adqt::widgets::AdModal::ClosePolicy::Manual);
     modal->setAcceptText(tr("Add"));
     modal->setRejectText(tr("Cancel"));
@@ -870,24 +893,17 @@ void ScreenshotSelectionResizeModalContent::openDeletePresetModal(const QString&
     }
 
     const QString presetName = m_presets.at(index).name;
-    auto* modal = new adqt::widgets::AdModal(this);
+    auto* modal = snow_shot::presentation::modal_window::createConfirmation(
+        this, modalOwnerWindow(), {.windowModality = Qt::ApplicationModal});
     modal->setObjectName(QStringLiteral("selectionPresetDeleteModal"));
-    modal->setOwnerWindow(modalOwnerWindow());
-    modal->setMode(adqt::widgets::AdModal::Mode::Window);
-    modal->setWindowModality(Qt::ApplicationModal);
     modal->setWindowTitle(tr("Delete preset"));
-    modal->setCentered(true);
     modal->setPreferredWidth(400);
-    modal->setMaskVisible(false);
-    modal->setCloseOnMaskClick(false);
     modal->setClosePolicy(adqt::widgets::AdModal::ClosePolicy::Manual);
-    modal->setPreset(adqt::widgets::AdModal::Preset::Confirm);
+
     modal->setText(tr("Delete preset \"%1\"? This action cannot be undone").arg(presetName));
     modal->setAcceptText(tr("Delete"));
     modal->setRejectText(tr("Cancel"));
     modal->setAcceptAccentRole(adqt::widgets::AdButton::AccentRole::Danger);
-    modal->setStandardButtons(adqt::widgets::AdModal::StandardButton::Ok |
-                              adqt::widgets::AdModal::StandardButton::Cancel);
 
     m_deletePresetModal = modal;
     m_deletePresetName = presetName;
@@ -907,7 +923,6 @@ void ScreenshotSelectionResizeModalContent::openDeletePresetModal(const QString&
                     m_deletePresetModal = nullptr;
                     m_deletePresetName.clear();
                 }
-                modal->deleteLater();
             });
     modal->open();
     if (modal->rejectButton() != nullptr) {

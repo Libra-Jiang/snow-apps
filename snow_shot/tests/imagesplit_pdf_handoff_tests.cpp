@@ -7,6 +7,9 @@
 #include "snow_shot/presentation/languagemanager.h"
 #include "snow_shot/presentation/styles/thememanager.h"
 #include "snow_shot/storage/applicationstorage.h"
+#include "snow_draw_qt/snow_canvas_image.h"
+#include "../../test-support/virtualmemory.h"
+#include "theme/theme_manager.h"
 #include "widgets/button.h"
 #include "widgets/input_number.h"
 #include "widgets/modal.h"
@@ -18,7 +21,9 @@
 #include <QEventLoop>
 #include <QHBoxLayout>
 #include <QKeyEvent>
+#include <QLabel>
 #include <QLineEdit>
+#include <QPointer>
 #include <QTemporaryDir>
 #include <QThread>
 #include <cstdlib>
@@ -67,7 +72,7 @@ void loaded(ImageSplitWindow& window) {
           "split source loads");
 }
 ImageSplitSnapshot snapshot(QImage pixels, ImageSplitSettings settings = {}) {
-    const auto layout = calculateImageSplitLayout(pixels.size(), settings);
+    const auto layout = prepareImageSplitLayout(pixels, settings)->layout;
     return {std::move(pixels), layout, QStringLiteral("pieces"), {}};
 }
 void typeCount(ImageSplitWindow& window, int key, const QString& text) {
@@ -79,6 +84,45 @@ void typeCount(ImageSplitWindow& window, int key, const QString& text) {
     input->selectAll();
     QKeyEvent event(QEvent::KeyPress, key, Qt::NoModifier, text);
     QApplication::sendEvent(input, &event);
+}
+
+void footerDescriptionStyle() {
+    ImageSplitWindow window;
+    ImageSplitSettings settings;
+    settings.type = ImageSplitType::Equal;
+    window.document()->setImage(image(), {}, settings);
+    window.modal()->setWindowPreferredSize(QSize(1200, 800));
+    window.modal()->present();
+    flush();
+    auto* footer = window.modal()->footerWidget();
+    require(footer, "the split footer is available");
+    auto* save = footer->findChild<AdButton*>(QStringLiteral("imageSplitSaveAll"));
+    auto* dimensions = footer->findChild<QLabel*>(QStringLiteral("imageSplitDimensions"));
+    auto* total = footer->findChild<QLabel*>(QStringLiteral("imageSplitOutputCount"));
+    require(save && dimensions && total && dimensions->isVisible() && total->isVisible(),
+            "the split footer shows dimensions and output count");
+    auto& themes = adqt::theme::ThemeManager::instance();
+    for (const auto scheme : {adqt::theme::ThemeScheme::Light, adqt::theme::ThemeScheme::Dark}) {
+        adqt::theme::ThemeOverride overrideValue;
+        overrideValue.scheme = scheme;
+        overrideValue.fontSize = 19.0;
+        themes.setScopeOverride(window.editor(), overrideValue);
+        flush();
+        footer->layout()->activate();
+        const auto theme = themes.resolveTheme(window.editor());
+        const int buttonCenter = save->mapTo(footer, save->rect().center()).y();
+        for (const auto* label : {dimensions, total}) {
+            const int lineHeight = label->fontMetrics().height();
+            const int textCenter = label->mapTo(footer, label->rect().center()).y();
+            require(label->font().pixelSize() == qMax(10, qRound(theme.fontSizeSM)) &&
+                        label->font().weight() == QFont::Normal && label->height() == lineHeight &&
+                        label->palette().color(QPalette::WindowText) == theme.colorTextSecondary,
+                    "split footer uses the save dialog's small secondary text style");
+            require(std::abs(textCenter - buttonCenter) <= 1,
+                    "split footer text is vertically centered with the buttons");
+        }
+    }
+    themes.clearScopeOverride(window.editor());
 }
 
 void footerDraftsAndTranslations() {
@@ -123,6 +167,7 @@ void footerDraftsAndTranslations() {
     typeCount(window, Qt::Key_3, QStringLiteral("3"));
     require(window.document()->settings().count == 2, "visible count draft is uncommitted");
     button(window)->click();
+    until([&] { return requests.size() == 1; }, "Smart draft finishes before PDF handoff");
     require(requests.size() == 1 && requests.first().layout.outputCount() == 3 &&
                 window.document()->settings().count == 3 && window.modal()->isOpen() &&
                 !directoryChoice,
@@ -136,6 +181,7 @@ void footerDraftsAndTranslations() {
     typeCount(window, Qt::Key_3, QStringLiteral("3"));
     accepted = false;
     window.stitchToPdf();
+    until([&] { return requests.size() == 2; }, "Smart draft finishes before rejected PDF handoff");
     require(requests.size() == 2 && !window.lastError().isEmpty() && window.modal()->isOpen() &&
                 window.document()->settings().count == 3,
             "rejected handoff preserves edits and reports feedback");
@@ -162,6 +208,23 @@ void footerDraftsAndTranslations() {
     require(requests.size() == 2, "another operation cannot race a destination choice");
     directoryChoice({});
     require(button(window)->isEnabled(), "canceling destination choice restores handoff");
+    auto* overlap = window.editor()->findChild<adqt::widgets::AdInputNumber*>(
+        QStringLiteral("imageSplitOverlapWidth"));
+    auto* overlapInput = overlap ? overlap->findChild<QLineEdit*>() : nullptr;
+    require(overlapInput, "PDF handoff exposes the overlap draft editor");
+    overlapInput->setFocus();
+    overlapInput->selectAll();
+    QKeyEvent ten(QEvent::KeyPress, Qt::Key_1, Qt::NoModifier, QStringLiteral("10"));
+    QApplication::sendEvent(overlapInput, &ten);
+    require(window.document()->settings().overlapWidth == 0, "overlap draft remains uncommitted");
+    window.stitchToPdf();
+    require(requests.size() == 3 && requests.last().layout.overlapWidth == 10 &&
+                requests.last().layout.regionAt(0).intersects(requests.last().layout.regionAt(1)),
+            "PDF handoff commits pending overlap into the immutable crop snapshot");
+    overlap->clear();
+    window.stitchToPdf();
+    require(requests.size() == 3 && !button(window)->isEnabled() && !save->isEnabled(),
+            "invalid overlap disables both output actions and cannot hand off stale geometry");
     window.shutdown();
 }
 
@@ -192,6 +255,7 @@ void piecesAppendAsPdfAndOwnTheirSource() {
         settings.count = 3;
         settings.rows = 2;
         settings.columns = 3;
+        settings.overlapWidth = 3;
         require(splitter.document()->setSettings(settings), "apply split settings");
         require(splitter.document()->createLine(direction != ImageSplitDirection::Horizontal, 11),
                 "add a manual guide to the current layout");
@@ -260,6 +324,7 @@ void queuedBatchesKeepRequestOrder() {
     ImageStitchingWindowCoordinator coordinator;
     const auto first = snapshot(image({20, 12}));
     ImageSplitSettings settings;
+    settings.type = ImageSplitType::Equal;
     settings.direction = ImageSplitDirection::Horizontal;
     const auto second = snapshot(image({8, 18}), settings);
     require(coordinator.presentSplitImagesAsPdf(first) && coordinator.window()->loading() &&
@@ -308,18 +373,19 @@ void invalidSourcesLimitsAndCancellation() {
     ImageStitchingWindowCoordinator coordinator;
     auto invalid = snapshot(image());
     invalid.layout.size = QSize(2, 2);
-    require(!coordinator.presentSplitImagesAsPdf(std::move(invalid)),
-            "mismatched source geometry is rejected");
+    require(!coordinator.presentSplitImagesAsPdf(std::move(invalid)) && !coordinator.window(),
+            "mismatched source geometry is rejected before creating a stitching session");
     QImage oversized(QSize(std::numeric_limits<int>::max() / 4 + 1, 2), QImage::Format_Mono);
     require(!oversized.isNull(), "compact monochrome resource-limit fixture allocates");
     ImageSplitSnapshot limited{
         oversized, {oversized.size(), {}, {1}, {}}, QStringLiteral("oversized"), {}};
+    require(coordinator.presentSplitImagesAsPdf(std::move(limited)),
+            "the resource-limited batch enters the importer");
     QStringList failures;
     auto* window = coordinator.window();
     QObject::connect(window, &ImageStitchingWindow::importFinished, window,
                      [&](const auto& errors) { failures = errors; });
-    require(coordinator.presentSplitImagesAsPdf(std::move(limited)) &&
-                coordinator.presentSplitImagesAsPdf(snapshot(image({8, 6}))),
+    require(coordinator.presentSplitImagesAsPdf(snapshot(image({8, 6}))),
             "resource-limited and ordinary batches enter the importer");
     until([&] { return !window->loading(); }, "resource-limited batch finishes");
     require(failures.size() == 1 && window->document()->items().size() == 2,
@@ -348,6 +414,48 @@ void invalidSourcesLimitsAndCancellation() {
     require(canceled.document()->items().isEmpty() && completions == 0 && !canceled.loading(),
             "closing stitching cancels the dense batch and ignores stale completion");
 }
+
+void largeCropsReleaseTheirPixelMappings() {
+    ImageStitchingWindowCoordinator coordinator;
+    QImage source = snowCanvasAllocateImage({2048, 1024}, QImage::Format_RGBA64);
+    require(!source.isNull(), "large crop fixture allocates managed pixels");
+    source.fill(Qt::blue);
+    source.setPixelColor(1024, 0, Qt::red);
+    source.setColorSpace(QColorSpace::DisplayP3);
+    source.setDevicePixelRatio(2);
+    source.setDotsPerMeterY(4321);
+    source.setText(QStringLiteral("fixture"), QStringLiteral("large PDF crops"));
+    const void* donor = source.constBits() + source.sizeInBytes() / 2;
+    ImageSplitSettings settings;
+    settings.type = ImageSplitType::Equal;
+    settings.direction = ImageSplitDirection::Vertical;
+    require(coordinator.presentSplitImagesAsPdf(snapshot(std::move(source), settings)),
+            "submit managed source for large PDF crops");
+    const QPointer<ImageStitchingWindow> window(coordinator.window());
+    until([&] { return !window->loading() && !snow::test_support::virtualMemoryMapped(donor); },
+          "the last crop releases the original raster independently of the pages");
+    const auto& items = window->document()->items();
+    require(items.size() == 2 && items[0].image.pixelColor(0, 0) == QColor(Qt::blue) &&
+                items[1].image.pixelColor(0, 0) == QColor(Qt::red),
+            "the managed crops preserve the original pixels and split boundary");
+    QVector<const void*> mappings;
+    for (const auto& item : items) {
+        const auto& cropped = item.image;
+        const void* address = cropped.constBits() + cropped.sizeInBytes() / 2;
+        require(cropped.size() == QSize(1024, 1024) && cropped.format() == QImage::Format_RGBA64 &&
+                    cropped.colorSpace() == QColorSpace(QColorSpace::DisplayP3) &&
+                    cropped.devicePixelRatio() == 2 && cropped.dotsPerMeterY() == 4321 &&
+                    cropped.text(QStringLiteral("fixture")) == QStringLiteral("large PDF crops") &&
+                    snow::test_support::virtualMemoryMapped(address),
+                "each crop retains its native pixel layout and metadata in its own mapping");
+        mappings.append(address);
+    }
+    coordinator.shutdown();
+    until([&] { return !window; }, "closing the collage destroys its document");
+    for (const auto* address : mappings)
+        require(!snow::test_support::virtualMemoryMapped(address),
+                "the last page owner returns its crop mapping to the OS");
+}
 } // namespace
 
 int main(int argc, char** argv) {
@@ -360,12 +468,19 @@ int main(int argc, char** argv) {
     styles::ThemeManager::instance().initialize(application);
     LanguageManager::instance().initialize();
     require(LanguageManager::instance().setLanguage(QStringLiteral("en_US")), "initialize English");
+    footerDescriptionStyle();
+    if (application.arguments().contains(QStringLiteral("--footer-only"))) {
+        storage.shutdown();
+        std::cout << "Image split footer style tests passed\n";
+        return 0;
+    }
     footerDraftsAndTranslations();
     piecesAppendAsPdfAndOwnTheirSource();
     newHandoffRestoresRememberedTemplate();
     queuedBatchesKeepRequestOrder();
     busyExportRejectsWithoutChangingStitching();
     invalidSourcesLimitsAndCancellation();
+    largeCropsReleaseTheirPixelMappings();
     until([] { return ScreenshotExportCoordinator::shared().pendingJobCount() == 0; },
           "handoff workers drain");
     ScreenshotExportCoordinator::shared().shutdown();

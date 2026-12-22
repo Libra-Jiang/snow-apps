@@ -27,6 +27,9 @@ fn capture_config(config: &DirectRecordingConfig) -> Result<DesktopConfig> {
         height: f64::from(config.region.height),
     }));
     capture.fps = config.capture_fps;
+    capture.follow_mouse = config.follow_mouse;
+    capture.follow_mouse_options = config.follow_mouse_options;
+    capture.follow_mouse_optimize_full_screen = config.follow_mouse_optimize_full_screen;
     capture.cursor = if config.show_cursor {
         snow_media::CursorMode::Embedded
     } else {
@@ -82,24 +85,29 @@ fn output_dimensions(
     );
     PixelSize::new(width, height).map_err(|e| ScreenRecorderError::InvalidConfig(e.to_string()))
 }
-pub(super) fn native_config(
+pub(super) fn capture_geometry(
+    config: &DirectRecordingConfig,
+    cancellation: snow_macos::CancellationToken,
+) -> Result<(DesktopConfig, PixelSize)> {
+    let mut capture = capture_config(config)?;
+    capture.cancellation = cancellation;
+    let native = capture
+        .capabilities()
+        .map_err(native_error)?
+        .transform
+        .output;
+    let (width, height) = config.output_dimensions_for(native.width, native.height);
+    let output = PixelSize::new(width, height)
+        .map_err(|e| ScreenRecorderError::InvalidConfig(e.to_string()))?;
+    Ok((capture, output))
+}
+
+fn native_config(
     config: DirectRecordingConfig,
     cancellation: snow_macos::CancellationToken,
 ) -> Result<NativeRecordingConfig> {
-    let mut capture = capture_config(&config)?;
-    capture.cancellation = cancellation;
-    let output = resolve_dimensions(
-        &capture,
-        config.maximum_width,
-        config.maximum_height,
-        config.format,
-    )?;
-    let effects = config
-        .render_config(
-            (output.width, output.height),
-            snow_recording_model::PlaybackOverlay::None,
-        )
-        .effects;
+    let (capture, output) = capture_geometry(&config, cancellation)?;
+    let effects = config.effects_config();
     let audio = (config.format == ExportFormat::Mp4
         && (config.enable_microphone || config.enable_system_audio))
         .then(|| {
@@ -111,26 +119,23 @@ pub(super) fn native_config(
             audio
         });
     Ok(NativeRecordingConfig {
-        webcam: config.webcam.clone(),
         audio_mode: config.audio_mode,
+        audio_bitrate_kbps: config.audio_bitrate_kbps,
         capture,
         output,
-        output_path: config.output_path,
         fps: config.output_fps,
         format: config.format,
         loop_animated_images: config.loop_animated_images,
-        video: snow_recording_model::VideoEncodeConfig {
-            quality: config.quality,
-            speed: config.preset,
-        },
+        video: config.video_encoding(),
         codec: config.codec,
-        execution: if config.prefer_hardware_encoder && config.format == ExportFormat::Mp4 {
-            ExportExecutionMode::HardwarePreferred
-        } else {
-            ExportExecutionMode::SoftwareOnly
-        },
+        playback_source: config.playback_source,
+        animation_source: config.animation_source,
+        execution: config.format.encoder_mode(config.prefer_hardware_encoder),
+        output_path: config.output_path,
+        webcam: config.webcam,
         audio,
         effects: NativeEffectsConfig {
+            mouse_effects_fps: config.mouse_effects_fps,
             keyboard_filter: config.keyboard_filter,
             clicks: effects.mouse_click_rgba[3] != 0,
             trail: effects.mouse_trail_rgba[3] != 0,
@@ -138,6 +143,7 @@ pub(super) fn native_config(
             trail_rgba: effects.mouse_trail_rgba,
             trail_duration_ms: effects.mouse_trail_duration_ms,
             keyboard: effects.keyboard,
+            reserve_playback_time: config.reserve_playback_time,
             show_keyboard: effects.show_keyboard,
             record_mouse_clicks: effects.record_mouse_clicks,
             record_mouse_scrolling: effects.record_mouse_scrolling,
@@ -150,12 +156,9 @@ pub(super) fn native_config(
         },
     })
 }
-enum Command {
-    Pause(Instant),
-    Resume(Instant),
-    Finish(Instant),
-}
+use crate::direct::ControlCommand as Command;
 pub struct DirectSession {
+    capture_viewport: crate::capture_viewport::CaptureViewportState,
     config: Option<DirectRecordingConfig>,
     commands: Option<crossbeam_channel::Sender<Command>>,
     worker: Option<JoinHandle<Result<NativeRecordingReport>>>,
@@ -164,7 +167,7 @@ pub struct DirectSession {
     audio_control: AudioControlHandle,
     exclusion_control: snow_macos::desktop::ExclusionControl,
     stop_requested: std::sync::atomic::AtomicBool,
-    stop_boundary: Arc<std::sync::Mutex<Option<Instant>>>,
+    stop_boundary: Arc<OnceLock<Instant>>,
     control_clock: Arc<std::sync::Mutex<Option<RecordingClock>>>,
 }
 impl DirectSession {
@@ -172,11 +175,13 @@ impl DirectSession {
         config
             .validate()
             .map_err(ScreenRecorderError::InvalidConfig)?;
-        capture_config(&config)?;
-        if config.capture_fps > 240 || config.output_fps > 240 {
-            return Err(ScreenRecorderError::InvalidConfig(
-                "macOS recording requires 1..240 fps".into(),
-            ));
+        if config.format != ExportFormat::M4a {
+            capture_config(&config)?;
+            if config.capture_fps > 240 || config.output_fps > 240 {
+                return Err(ScreenRecorderError::InvalidConfig(
+                    "macOS recording requires 1..240 fps".into(),
+                ));
+            }
         }
         let audio_control = AudioControlHandle::new();
         audio_control.set_gain_db(
@@ -188,6 +193,7 @@ impl DirectSession {
             config.microphone_gain_db,
         )?;
         Ok(Self {
+            capture_viewport: Default::default(),
             config: Some(config),
             commands: None,
             worker: None,
@@ -196,7 +202,7 @@ impl DirectSession {
             audio_control,
             exclusion_control: Default::default(),
             stop_requested: std::sync::atomic::AtomicBool::new(false),
-            stop_boundary: Arc::new(std::sync::Mutex::new(None)),
+            stop_boundary: Default::default(),
             control_clock: Arc::new(std::sync::Mutex::new(None)),
         })
     }
@@ -204,6 +210,24 @@ impl DirectSession {
         let config = self.config.take().ok_or_else(|| {
             ScreenRecorderError::InvalidConfig("recording already started".into())
         })?;
+        if config.format == ExportFormat::M4a {
+            let (commands, worker) = crate::direct::audio_only::AudioWorker {
+                controls: self.audio_control.clone(),
+                state: self.state.clone(),
+                control_clock: self.control_clock.clone(),
+                stop_boundary: self.stop_boundary.clone(),
+                cancellation: self.cancellation.clone(),
+            }
+            .start(config, |encoder| NativeRecordingReport {
+                encoder,
+                geometry_changes: 0,
+                interruptions: 0,
+                cpu_readbacks: 0,
+            })?;
+            self.commands = Some(commands);
+            self.worker = Some(worker);
+            return Ok(());
+        }
         let (tx, rx) = crossbeam_channel::bounded(64);
         let (ready_tx, ready_rx) = mpsc::sync_channel(1);
         let state = self.state.clone();
@@ -212,15 +236,18 @@ impl DirectSession {
         let exclusion_control = self.exclusion_control.clone();
         let stop_boundary = Arc::clone(&self.stop_boundary);
         let control_clock = Arc::clone(&self.control_clock);
+        let capture_viewport = self.capture_viewport.clone();
         let worker = std::thread::Builder::new()
             .name("snow-macos-recording".into())
             .spawn(move || {
                 snow_core::qos::apply_current_thread();
                 let result = (|| {
-                    let mut recording = NativeRecordingSession::start_with_controls(
-                        native_config(config, cancellation)?,
-                        audio_control.clone(),
-                    )?;
+                    let mut config = native_config(config, cancellation)?;
+                    if let Some(audio) = &mut config.audio {
+                        audio.recording_stop = Some(stop_boundary.clone());
+                    }
+                    let mut recording =
+                        NativeRecordingSession::start_with_controls(config, audio_control.clone())?;
                     recording.capture.set_exclusion_control(exclusion_control);
                     recording.set_stop_boundary(Arc::clone(&stop_boundary));
                     *control_clock.lock().unwrap_or_else(|e| e.into_inner()) =
@@ -228,9 +255,9 @@ impl DirectSession {
                     state.store(1, Ordering::Release);
                     let _ = ready_tx.send(());
                     loop {
-                        if let Some(at) = *stop_boundary.lock().unwrap_or_else(|e| e.into_inner()) {
+                        if let Some(at) = stop_boundary.get().copied() {
                             recording.freeze_source(at);
-                            return recording.finish();
+                            return recording.finish_at(at);
                         }
                         let command = if recording.paused {
                             match rx.recv_timeout(Duration::from_millis(20)) {
@@ -249,17 +276,25 @@ impl DirectSession {
                             Some(Command::Pause(at)) => {
                                 recording.pause_capture_at(at);
                             }
-                            Some(Command::Resume(_)) => {
-                                recording.resume_capture();
+                            Some(Command::Resume(at)) => {
+                                recording.resume_capture(at);
                             }
-                            Some(Command::Finish(at)) => {
+                            Some(Command::Stop(at)) => {
                                 recording.freeze_source(at);
-                                return recording.finish();
+                                return recording.finish_at(at);
                             }
+                            Some(_) => return Err(ScreenRecorderError::ExportCanceled),
                             None => {}
                         }
-                        if let Err(error) = recording.step(Duration::from_millis(20)) {
-                            return Err(recording.preserve_failure(error));
+                        match recording.step(Duration::from_millis(20)) {
+                            Ok(true) => {
+                                capture_viewport.publish(
+                                    recording.accepted_transform,
+                                    recording.accepted_follow_sample,
+                                );
+                            }
+                            Ok(false) => {}
+                            Err(error) => return Err(recording.preserve_failure(error)),
                         }
                     }
                 })();
@@ -296,6 +331,14 @@ impl DirectSession {
             .try_send(command)
             .map_err(|_| ScreenRecorderError::Encode("recording worker stopped".into()))
     }
+    pub fn capture_viewport(&self) -> Option<crate::CaptureViewport> {
+        self.capture_viewport.snapshot()
+    }
+
+    pub fn follow_snapshot(&self) -> Option<crate::FollowSnapshot> {
+        self.capture_viewport.follow_snapshot()
+    }
+
     pub fn audio_control(&self) -> AudioControlHandle {
         self.audio_control.clone()
     }
@@ -348,8 +391,7 @@ impl DirectSession {
             }
         }
         self.send(command)?;
-        self.state.store(to, Ordering::Release);
-        Ok(())
+        crate::direct::commit_transition(&self.state, from, to)
     }
     pub fn state(&self) -> RecordingState {
         match self.state.load(Ordering::Acquire) {
@@ -375,8 +417,8 @@ impl DirectSession {
             if let Some(clock) = control.as_ref() {
                 clock.controller().mark_pause(at);
             }
-            *self.stop_boundary.lock().unwrap_or_else(|e| e.into_inner()) = Some(at);
-            let _ = self.send(Command::Finish(at));
+            let _ = self.stop_boundary.set(at);
+            let _ = self.send(Command::Stop(at));
         }
         Ok(())
     }
@@ -403,6 +445,8 @@ impl Drop for DirectSession {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use snow_media::follow_mouse::FollowMouseOptions;
+
     fn output_dimensions(config: &DirectRecordingConfig, native: PixelSize) -> Result<PixelSize> {
         super::output_dimensions(
             native,
@@ -414,17 +458,25 @@ mod tests {
     fn config() -> DirectRecordingConfig {
         DirectRecordingConfig {
             keyboard_filter: Default::default(),
+            playback_source: false,
+            reserve_playback_time: false,
+            animation_source: false,
             webcam: None,
             audio_mode: Default::default(),
+            audio_bitrate_kbps: 160,
             system_audio_gain_db: 0,
             microphone_gain_db: 0,
             loop_animated_images: true,
+            follow_mouse: false,
+            follow_mouse_optimize_full_screen: false,
+            follow_mouse_options: FollowMouseOptions::default(),
             region: crate::RecordingRegion::new(-321, -99, 641, 359),
             capture_backend: crate::CaptureBackendKind::Auto,
             output_path: "test.mp4".into(),
             format: ExportFormat::Mp4,
             capture_fps: 60,
             output_fps: 30,
+            mouse_effects_fps: 60,
             maximum_width: None,
             maximum_height: None,
             codec: VideoCodec::H264,
@@ -448,6 +500,13 @@ mod tests {
         }
     }
     #[test]
+    fn application_capture_uses_sdr_for_both_mp4_codecs() {
+        for codec in [VideoCodec::H264, VideoCodec::H265] {
+            let capture = capture_config(&DirectRecordingConfig { codec, ..config() }).unwrap();
+            assert_eq!(capture.dynamic_range, DynamicRange::Sdr);
+        }
+    }
+    #[test]
     fn logical_region_is_never_aligned_or_scaled() {
         let config = config();
         let capture = capture_config(&config).unwrap();
@@ -462,6 +521,30 @@ mod tests {
         assert_eq!(capture.excluded_windows, [123]);
         assert_eq!(capture.excluded_processes, [456]);
         assert_eq!(capture.fps, 60);
+    }
+    #[test]
+    fn follow_mouse_preserves_options_nominal_point_region_and_native_exclusions() {
+        let mut config = config();
+        config.follow_mouse = true;
+        config.follow_mouse_options = FollowMouseOptions {
+            smooth_movement: true,
+            reduce_jitter: false,
+        };
+        let capture = capture_config(&config).unwrap();
+        assert!(capture.follow_mouse);
+        assert_eq!(capture.follow_mouse_options, config.follow_mouse_options);
+        assert_eq!(capture.excluded_windows, [123]);
+        assert_eq!(capture.excluded_processes, [456]);
+        assert_eq!(
+            capture.target,
+            DesktopTarget::Region(DesktopRect {
+                space: DesktopSpace::Points,
+                x: -321.0,
+                y: -99.0,
+                width: 641.0,
+                height: 359.0,
+            })
+        );
     }
     #[test]
     fn output_uses_native_resolution_then_quality_and_codec_alignment() {

@@ -7,7 +7,20 @@
 #include <QSize>
 #include <QString>
 
+#include <chrono>
+
 namespace snow_shot::presentation::recording {
+inline constexpr int kRecordingResizeHitWidth = 6;
+
+struct ScreenRecordingAreaFrameMetrics {
+    qreal borderWidth;
+    qreal paddingWidth;
+
+    [[nodiscard]] QRectF expandedRect(const QRectF& selectionRect) const;
+};
+
+[[nodiscard]] ScreenRecordingAreaFrameMetrics screenRecordingAreaFrameMetrics(qreal physicalScale);
+
 struct ScreenRecordingAreaFrameGeometry {
     QRect windowGeometry;
     QRectF frameRect;
@@ -24,7 +37,23 @@ struct ScreenRecordingAreaBorderGeometry {
     QRectF right;
 };
 
-inline constexpr int screenRecordingPhysicalFrameInset = 3;
+// Geometry uses physical desktop pixels on Windows and desktop points on macOS.
+class ScreenRecordingFollowGuideMotion {
+  public:
+    ScreenRecordingFollowGuideMotion(const QPointF& displayedOrigin, bool smoothMovement);
+    void setCrop(const QRectF& crop, const QRectF& displayBounds, qreal physicalScale);
+    void advance(std::chrono::duration<qreal> elapsed);
+    [[nodiscard]] bool isMoving() const;
+    [[nodiscard]] QRectF viewport() const {
+        return m_viewport;
+    }
+
+  private:
+    QRectF m_viewport;
+    QRectF m_interior;
+    QPointF m_target;
+    bool m_smoothMovement;
+};
 
 [[nodiscard]] int screenRecordingMinimumExtent(qreal physicalScale = 1.0);
 [[nodiscard]] QRect screenRecordingNormalizedRegion(const QRect& region, const QRect& bounds,
@@ -42,14 +71,18 @@ struct ScreenRecordingObservedGeometry {
 // The native client rectangle already uses virtual-desktop physical pixels.
 [[nodiscard]] ScreenRecordingObservedGeometry
 screenRecordingObservedGeometry(const QRect& physicalClientRect, qreal physicalScale,
-                                const QMargins& physicalInsets = QMargins(3, 3, 3, 3));
+                                const QMargins& physicalInsets);
 
 [[nodiscard]] ScreenRecordingAreaFrameGeometry
 screenRecordingAreaFrameGeometry(const QRectF& logicalRegion, qreal physicalScale);
 
+// Reserve the resize hit area in every mode and keep the backing size independent of position.
+[[nodiscard]] ScreenRecordingAreaFrameGeometry
+screenRecordingAreaWindowGeometry(const QRectF& logicalRegion, qreal physicalScale);
+
 [[nodiscard]] ScreenRecordingAreaBorderGeometry
-screenRecordingAreaBorderGeometry(const QRectF& frameRect, const QRectF& selectionRect,
-                                  qreal paddingWidth);
+screenRecordingAreaBorderGeometry(QRectF frameRect, QRectF selectionRect, qreal paddingWidth,
+                                  qreal physicalScale);
 
 [[nodiscard]] QRect screenRecordingCompatibleCaptureRegion(const QRect& selectedRecordingRegion,
                                                            const QRect& physicalBounds);

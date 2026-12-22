@@ -4,6 +4,10 @@
     <context>
         <name>AboutPageWidget</name>
         <message>
+            <source>%1 / %2 MB</source>
+            <translation>%1 / %2 MB</translation>
+        </message>
+        <message>
             <source>%1 logo</source>
             <translation>%1 标志</translation>
         </message>
@@ -12,12 +16,8 @@
             <translation>%1 · %2</translation>
         </message>
         <message>
-            <source>%1 · Make expression clearer</source>
-            <translation>%1 · 让表达更清晰</translation>
-        </message>
-        <message>
-            <source>, excellent work</source>
-            <translation>，出色工作</translation>
+            <source>%1%</source>
+            <translation>%1%</translation>
         </message>
         <message>
             <source>About %1</source>
@@ -32,30 +32,20 @@
             <translation>此副本无法使用自动更新</translation>
         </message>
         <message>
-            <source>Built for daily work, and growing with the community</source>
-            <translation>为日常工作打造，也在社区中持续成长</translation>
+            <source>Cancel</source>
+            <translation>取消</translation>
         </message>
         <message>
             <source>Cancel download</source>
             <translation>取消下载</translation>
         </message>
         <message>
-            <source>Capture, annotate, recognize text, and record your screen,
-so every moment on screen can be expressed clearly and shared easily</source>
-            <translation>截图、标注、文本识别和屏幕录制，
-让屏幕上的每一刻都能清晰表达、轻松分享</translation>
-        </message>
-        <message>
             <source>Changelog</source>
             <translation>更新日志</translation>
         </message>
         <message>
-            <source>Check for a newer version of %1</source>
-            <translation>检查 %1 是否有新版本</translation>
-        </message>
-        <message>
-            <source>Check for a newer version of Snow Shot</source>
-            <translation>检查是否有新版 Snow Shot</translation>
+            <source>Check</source>
+            <translation>检查</translation>
         </message>
         <message>
             <source>Check for updates</source>
@@ -86,28 +76,20 @@ so every moment on screen can be expressed clearly and shared easily</source>
             <translation>无法打开链接。请在浏览器中打开 %1</translation>
         </message>
         <message>
-            <source>Current version</source>
-            <translation>当前版本</translation>
-        </message>
-        <message>
             <source>Current version: %1</source>
             <translation>当前版本：%1</translation>
         </message>
         <message>
-            <source>Discover more features and ways to use it</source>
-            <translation>发现更多功能与使用方式</translation>
+            <source>Details</source>
+            <translation>详情</translation>
         </message>
         <message>
             <source>Discussion and support · group no. %1</source>
             <translation>交流与答疑 · 群号 %1</translation>
         </message>
         <message>
-            <source>Download from GitHub</source>
-            <translation>从 GitHub 下载</translation>
-        </message>
-        <message>
-            <source>Download from Gitee</source>
-            <translation>从 Gitee 下载</translation>
+            <source>Download</source>
+            <translation>下载</translation>
         </message>
         <message>
             <source>Download update</source>
@@ -122,24 +104,16 @@ so every moment on screen can be expressed clearly and shared easily</source>
             <translation>正在下载更新…</translation>
         </message>
         <message>
-            <source>Easy annotation</source>
-            <translation>轻松标注</translation>
+            <source>Downloading…</source>
+            <translation>正在下载…</translation>
         </message>
         <message>
-            <source>Elegant screenshots</source>
-            <translation>优雅截图</translation>
-        </message>
-        <message>
-            <source>Feedback and suggestions</source>
-            <translation>反馈与建议</translation>
+            <source>Feedback</source>
+            <translation>意见反馈</translation>
         </message>
         <message>
             <source>Free and open-source software. Distributed without any warranty</source>
             <translation>自由开源软件，不提供任何担保</translation>
-        </message>
-        <message>
-            <source>Free · open source</source>
-            <translation>自由 · 开源</translation>
         </message>
         <message>
             <source>GNU General Public License v3.0 or later</source>
@@ -150,12 +124,8 @@ so every moment on screen can be expressed clearly and shared easily</source>
             <translation>GitHub</translation>
         </message>
         <message>
-            <source>Make every moment clear</source>
-            <translation>每一刻，都能清晰表达</translation>
-        </message>
-        <message>
-            <source>Make the next experience better</source>
-            <translation>让下一次体验更好</translation>
+            <source>Microsoft Store</source>
+            <translation>Microsoft Store</translation>
         </message>
         <message>
             <source>Official website</source>
@@ -164,10 +134,6 @@ so every moment on screen can be expressed clearly and shared easily</source>
         <message>
             <source>Open Microsoft Store</source>
             <translation>打开 Microsoft Store</translation>
-        </message>
-        <message>
-            <source>Pin to screen</source>
-            <translation>固定到屏幕</translation>
         </message>
         <message>
             <source>Preparing to restart and update…</source>
@@ -182,56 +148,40 @@ so every moment on screen can be expressed clearly and shared easily</source>
             <translation>隐私政策</translation>
         </message>
         <message>
-            <source>QQ group 3</source>
-            <translation>QQ 交流群 3</translation>
+            <source>QQ group 4</source>
+            <translation>QQ 交流群 4</translation>
         </message>
         <message>
             <source>Ready to install %1</source>
             <translation>已准备好安装 %1</translation>
         </message>
         <message>
+            <source>Restart</source>
+            <translation>重启</translation>
+        </message>
+        <message>
             <source>Restart and update</source>
             <translation>重启并更新</translation>
-        </message>
-        <message>
-            <source>Screen recording</source>
-            <translation>屏幕录制</translation>
-        </message>
-        <message>
-            <source>Screenshot capture</source>
-            <translation>截图捕捉</translation>
-        </message>
-        <message>
-            <source>Screenshot history</source>
-            <translation>截图历史</translation>
-        </message>
-        <message>
-            <source>Screenshot selection, annotation tools, and recognized text</source>
-            <translation>截图选区、标注工具与识别文字</translation>
-        </message>
-        <message>
-            <source>Snow Shot</source>
-            <translation>Snow Shot</translation>
         </message>
         <message>
             <source>Snow Shot logo</source>
             <translation>Snow Shot 标志</translation>
         </message>
         <message>
-            <source>Snow Shot · make expression clearer</source>
-            <translation>Snow Shot · 让表达更清晰</translation>
-        </message>
-        <message>
-            <source>Text recognition</source>
-            <translation>文本识别</translation>
-        </message>
-        <message>
-            <source>Turn pixels into usable text</source>
-            <translation>把画面变成可用文字</translation>
+            <source>Software updates</source>
+            <translation>软件更新</translation>
         </message>
         <message>
             <source>Unavailable</source>
             <translation>不可用</translation>
+        </message>
+        <message>
+            <source>Update %1 is ready. It will install after you quit and be available on your next launch</source>
+            <translation>更新 %1 已就绪。退出应用程序后将进行安装，下次启动时即可使用</translation>
+        </message>
+        <message>
+            <source>Update %1 will install when you quit</source>
+            <translation>更新 %1 将在退出应用时安装</translation>
         </message>
         <message>
             <source>Update available: %1</source>
@@ -242,24 +192,32 @@ so every moment on screen can be expressed clearly and shared easily</source>
             <translation>更新下载进度</translation>
         </message>
         <message>
-            <source>Update failed: %1</source>
-            <translation>更新失败：%1</translation>
+            <source>Update failed</source>
+            <translation>更新失败</translation>
         </message>
         <message>
             <source>Updates are managed by Microsoft Store</source>
             <translation>更新由 Microsoft Store 管理</translation>
         </message>
         <message>
+            <source>User agreement</source>
+            <translation>用户协议</translation>
+        </message>
+        <message>
             <source>Verifying update…</source>
             <translation>正在验证更新…</translation>
         </message>
         <message>
-            <source>View the source and improve it together</source>
-            <translation>查看源码，一起改进</translation>
+            <source>Version</source>
+            <translation>版本</translation>
+        </message>
+        <message>
+            <source>View update details</source>
+            <translation>查看更新详情</translation>
         </message>
         <message>
             <source>You are up to date</source>
-            <translation>当前已是最新版本</translation>
+            <translation>已是最新版本</translation>
         </message>
     </context>
     <context>
@@ -308,6 +266,10 @@ so every moment on screen can be expressed clearly and shared easily</source>
             <translation>不透明度：%1%</translation>
         </message>
         <message>
+            <source>Release to resume capture</source>
+            <translation>停止拖动后恢复捕获</translation>
+        </message>
+        <message>
             <source>Rendering preview</source>
             <translation>正在渲染预览</translation>
         </message>
@@ -319,6 +281,10 @@ so every moment on screen can be expressed clearly and shared easily</source>
             <source>Scale: %1%</source>
             <translation>缩放：%1%</translation>
         </message>
+        <message>
+            <source>Thinking…</source>
+            <translation>思考中…</translation>
+        </message>
     </context>
     <context>
         <name>ConfirmationSkipButton</name>
@@ -329,6 +295,10 @@ so every moment on screen can be expressed clearly and shared easily</source>
     </context>
     <context>
         <name>DiagnosticsService</name>
+        <message>
+            <source>A diagnostics file could not be read</source>
+            <translation>无法读取诊断文件</translation>
+        </message>
         <message>
             <source>A log file could not be read</source>
             <translation>无法读取日志文件</translation>
@@ -366,6 +336,14 @@ so every moment on screen can be expressed clearly and shared easily</source>
             <translation>无法初始化本地崩溃数据库</translation>
         </message>
         <message>
+            <source>The log archive could not be saved</source>
+            <translation>无法保存日志压缩包</translation>
+        </message>
+        <message>
+            <source>The log archive directory could not be created</source>
+            <translation>无法创建日志压缩包目录</translation>
+        </message>
+        <message>
             <source>The log directory is not writable</source>
             <translation>无法写入日志目录</translation>
         </message>
@@ -384,6 +362,10 @@ so every moment on screen can be expressed clearly and shared easily</source>
         <message>
             <source>The preferred log directory is unavailable; a fallback is in use</source>
             <translation>首选日志目录不可用，正在使用备用目录</translation>
+        </message>
+        <message>
+            <source>There is not enough space for a log archive</source>
+            <translation>没有足够的空间保存日志压缩包</translation>
         </message>
         <message>
             <source>There is not enough space for a log snapshot</source>
@@ -420,6 +402,14 @@ so every moment on screen can be expressed clearly and shared easily</source>
             <translation>自定义工具栏</translation>
         </message>
         <message>
+            <source>Edit selected images</source>
+            <translation>编辑选中的图像</translation>
+        </message>
+        <message>
+            <source>Full-screen canvas</source>
+            <translation>全屏画布</translation>
+        </message>
+        <message>
             <source>Hide during screenshots</source>
             <translation>截图时隐藏</translation>
         </message>
@@ -448,8 +438,20 @@ so every moment on screen can be expressed clearly and shared easily</source>
             <translation>截图</translation>
         </message>
         <message>
+            <source>Screenshot history</source>
+            <translation>截图历史</translation>
+        </message>
+        <message>
             <source>Show toolbar</source>
             <translation>显示工具栏</translation>
+        </message>
+        <message>
+            <source>Split selected images</source>
+            <translation>分割选中的图像</translation>
+        </message>
+        <message>
+            <source>Stitch selected images</source>
+            <translation>拼接选中的图像</translation>
         </message>
         <message>
             <source>Toolbar mode</source>
@@ -504,24 +506,20 @@ so every moment on screen can be expressed clearly and shared easily</source>
             <translation>%1 不能用作标注快捷键，请尝试其他按键</translation>
         </message>
         <message>
-            <source>%1 is already assigned to another annotation tool, try another key</source>
-            <translation>%1 已分配给另一个标注工具，请尝试其他按键</translation>
+            <source>%1 is already assigned</source>
+            <translation>%1 已被占用</translation>
         </message>
         <message>
-            <source>%1 is already assigned to another pinned window action, try another key</source>
-            <translation>%1 已分配给其他固定到屏幕窗口操作，请尝试其他快捷键</translation>
+            <source>%1 is assigned to %2</source>
+            <translation>%1 已被“%2”占用</translation>
         </message>
         <message>
-            <source>%1 is already assigned to another recording action, try another key</source>
-            <translation>%1 已分配给其他屏幕录制操作，请尝试其他按键</translation>
+            <source>Add shortcut</source>
+            <translation>添加快捷键</translation>
         </message>
         <message>
-            <source>%1 is already assigned to another shortcut, try another key</source>
-            <translation>%1 已分配给其他快捷键，请尝试其他按键</translation>
-        </message>
-        <message>
-            <source>Add key configuration</source>
-            <translation>添加按键配置</translation>
+            <source>Could not remove this binding</source>
+            <translation>无法解除此绑定</translation>
         </message>
         <message>
             <source>Global shortcuts are not supported on this platform</source>
@@ -552,8 +550,16 @@ so every moment on screen can be expressed clearly and shared easily</source>
             <translation>无效的截图快捷键</translation>
         </message>
         <message>
-            <source>Please press a key</source>
-            <translation>请按下按键</translation>
+            <source>Press a letter or digit</source>
+            <translation>请按下一个字母或数字</translation>
+        </message>
+        <message>
+            <source>Press a shortcut</source>
+            <translation>请按下快捷键</translation>
+        </message>
+        <message>
+            <source>This context menu access key is already assigned</source>
+            <translation>此右键菜单访问键已被占用</translation>
         </message>
         <message>
             <source>This key cannot be registered as a global shortcut, try another key</source>
@@ -576,20 +582,12 @@ so every moment on screen can be expressed clearly and shared easily</source>
             <translation>此按键不能用作标注快捷键，请尝试其他按键</translation>
         </message>
         <message>
-            <source>This key is already assigned to another annotation tool, try another key</source>
-            <translation>此按键已分配给另一个标注工具，请尝试其他按键</translation>
+            <source>This shortcut is already assigned</source>
+            <translation>此快捷键已被占用</translation>
         </message>
         <message>
-            <source>This key is already assigned to another pinned window action, try another key</source>
-            <translation>此快捷键已分配给其他固定到屏幕窗口操作，请尝试其他快捷键</translation>
-        </message>
-        <message>
-            <source>This key is already assigned to another recording action, try another key</source>
-            <translation>此按键已分配给其他屏幕录制操作，请尝试其他按键</translation>
-        </message>
-        <message>
-            <source>This key is already assigned to another shortcut, try another key</source>
-            <translation>此按键已分配给其他快捷键，请尝试其他按键</translation>
+            <source>Unbind</source>
+            <translation>解除绑定</translation>
         </message>
         <message>
             <source>Unsupported key</source>
@@ -626,6 +624,10 @@ so every moment on screen can be expressed clearly and shared easily</source>
     <context>
         <name>ShortcutDisplayService</name>
         <message>
+            <source>%1 (unavailable)</source>
+            <translation>%1（不可用）</translation>
+        </message>
+        <message>
             <source>Enter</source>
             <translation>Enter</translation>
         </message>
@@ -647,6 +649,14 @@ so every moment on screen can be expressed clearly and shared easily</source>
     </context>
     <context>
         <name>SnowShotApiClient</name>
+        <message>
+            <source>Document recognition request timed out</source>
+            <translation>文档识别请求超时</translation>
+        </message>
+        <message>
+            <source>Document recognition response is too large</source>
+            <translation>文档识别结果过大</translation>
+        </message>
         <message>
             <source>Image conversion failed</source>
             <translation>图像转换失败</translation>
@@ -682,6 +692,10 @@ so every moment on screen can be expressed clearly and shared easily</source>
         <message>
             <source>Invalid LaTeX recognition response</source>
             <translation>无效的 LaTeX 识别响应</translation>
+        </message>
+        <message>
+            <source>Invalid document recognition response</source>
+            <translation>文档识别结果无效</translation>
         </message>
         <message>
             <source>Invalid model stream response</source>
@@ -720,6 +734,18 @@ so every moment on screen can be expressed clearly and shared easily</source>
             <translation>没有可用的翻译服务</translation>
         </message>
         <message>
+            <source>Paid calls are paused because your account has an outstanding balance. Settle the balance in Account to continue</source>
+            <translation>账号有欠款，付费调用已暂停。请前往「账号」结清欠款后继续</translation>
+        </message>
+        <message>
+            <source>Sign in to your Snow Shot account to use Expert Model</source>
+            <translation>请登录 Snow Shot 账号以使用专家模型</translation>
+        </message>
+        <message>
+            <source>Sign in to your Snow Shot account to use this service</source>
+            <translation>请登录 Snow Shot 账号后使用此服务</translation>
+        </message>
+        <message>
             <source>Table recognition failed</source>
             <translation>表格识别失败</translation>
         </message>
@@ -734,6 +760,10 @@ so every moment on screen can be expressed clearly and shared easily</source>
         <message>
             <source>Table recognition returned no table</source>
             <translation>表格识别未返回表格</translation>
+        </message>
+        <message>
+            <source>The document image could not be encoded</source>
+            <translation>无法编码文档图像</translation>
         </message>
         <message>
             <source>The image could not be prepared for conversion</source>
@@ -752,6 +782,10 @@ so every moment on screen can be expressed clearly and shared easily</source>
             <translation>图像过大，无法识别。请选择较小的区域</translation>
         </message>
         <message>
+            <source>The image is too large. Select a smaller area.</source>
+            <translation>图像过大，请选择较小的区域。</translation>
+        </message>
+        <message>
             <source>The model response is too large</source>
             <translation>模型响应过大</translation>
         </message>
@@ -768,12 +802,20 @@ so every moment on screen can be expressed clearly and shared easily</source>
             <translation>模型服务已更改。请重试以加载其模型</translation>
         </message>
         <message>
+            <source>The service has reached its usage limit. Try again later</source>
+            <translation>服务已达到用量上限，请稍后重试</translation>
+        </message>
+        <message>
             <source>The text is too large to translate</source>
             <translation>文本过长，无法翻译</translation>
         </message>
         <message>
             <source>The translation response is too large</source>
             <translation>翻译响应过大</translation>
+        </message>
+        <message>
+            <source>This request requires payment. Check your balance in Account</source>
+            <translation>此请求需要付费，请前往「账号」查看余额</translation>
         </message>
         <message>
             <source>This service does not support the selected language combination</source>
@@ -798,6 +840,26 @@ so every moment on screen can be expressed clearly and shared easily</source>
         <message>
             <source>Translation stream ended unexpectedly</source>
             <translation>翻译流意外结束</translation>
+        </message>
+        <message>
+            <source>Your Snow Shot session is no longer valid. Sign in again</source>
+            <translation>Snow Shot 登录已失效，请重新登录</translation>
+        </message>
+        <message>
+            <source>Your available credits cannot cover this request. Purchase credits in Account</source>
+            <translation>可用余额不足以支付本次请求，请前往「账号」充值</translation>
+        </message>
+        <message>
+            <source>Your credits are reserved by other calls that are still running. Wait for them to finish and try again</source>
+            <translation>余额已被其他进行中的调用预留，请等待这些调用结束后重试</translation>
+        </message>
+        <message>
+            <source>Your credits cannot cover this Expert Model request. Purchase credits from Account to continue</source>
+            <translation>点数不足，无法使用专家模型完成此请求。请前往账户页面购买点数后继续</translation>
+        </message>
+        <message>
+            <source>Your daily free allowance is exhausted. Try again after it resets</source>
+            <translation>今日免费额度已用尽，请在额度重置后重试</translation>
         </message>
     </context>
     <context>
@@ -845,10 +907,6 @@ so every moment on screen can be expressed clearly and shared easily</source>
             <translation>%1 %2 已发布。请打开“关于”查看更新选项</translation>
         </message>
         <message>
-            <source>%1 will close and restart to install the update. Continue?</source>
-            <translation>%1 将关闭并重新启动以安装更新。是否继续？</translation>
-        </message>
-        <message>
             <source>An update is ready. Open About to restart and update %1</source>
             <translation>更新已就绪。请打开“关于”重新启动并更新 %1</translation>
         </message>
@@ -857,20 +915,8 @@ so every moment on screen can be expressed clearly and shared easily</source>
             <translation>更新已准备就绪。请打开“关于”页面，重启并更新 Snow Shot</translation>
         </message>
         <message>
-            <source>Cancel</source>
-            <translation>取消</translation>
-        </message>
-        <message>
-            <source>Could not open the selected file: %1</source>
-            <translation>无法打开所选文件：%1</translation>
-        </message>
-        <message>
             <source>Could not pin selected files to screen</source>
             <translation>无法将选中的文件固定到屏幕</translation>
-        </message>
-        <message>
-            <source>Feature unavailable</source>
-            <translation>功能暂不可用</translation>
         </message>
         <message>
             <source>Finish capturing, recording, exporting, recognizing text, or updating before changing storage</source>
@@ -881,10 +927,6 @@ so every moment on screen can be expressed clearly and shared easily</source>
             <translation>请先完成截图、屏幕录制或导出，再进行更新</translation>
         </message>
         <message>
-            <source>Restart and update</source>
-            <translation>重启并更新</translation>
-        </message>
-        <message>
             <source>Restart failed</source>
             <translation>重启失败</translation>
         </message>
@@ -893,16 +935,23 @@ so every moment on screen can be expressed clearly and shared easily</source>
             <translation>Snow Shot %1 已推出。打开“关于”查看更新选项</translation>
         </message>
         <message>
-            <source>Snow Shot will close and restart to install the update. Continue?</source>
-            <translation>Snow Shot 将关闭并重启以安装更新。是否继续？</translation>
-        </message>
-        <message>
             <source>The selected file path is invalid</source>
             <translation>所选文件的路径无效</translation>
         </message>
         <message>
             <source>Your settings could not be saved. Please retry before updating</source>
             <translation>无法保存设置。请重试保存后再更新</translation>
+        </message>
+    </context>
+    <context>
+        <name>snow_shot::presentation::RadialMenuPopup</name>
+        <message>
+            <source>Cancel</source>
+            <translation>取消</translation>
+        </message>
+        <message>
+            <source>Wheel menu</source>
+            <translation>轮盘菜单</translation>
         </message>
     </context>
     <context>

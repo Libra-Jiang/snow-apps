@@ -9,6 +9,7 @@
 #include <QByteArray>
 #include <QDateTime>
 #include <QImage>
+#include <QMap>
 #include <QRect>
 #include "snow_shot/image/screenshotregiongeometry.h"
 #include <QRectF>
@@ -55,10 +56,18 @@ enum class PinnedWindowCreationSource {
 };
 enum class PinnedWindowCloseIntent { Preserve, Hide, Close, Destroy };
 
+// Persisted and reserved group members without a presented window when Close was invoked.
+enum class UnpresentedPinState { Hidden, AwaitingPresentation };
+using UnpresentedPins = QMap<QString, UnpresentedPinState>;
+
 enum class PinnedTextType { RecognitionResults, TranslationResults };
+enum class PinnedTransparentLayerMode { ClickThrough, KeepTransparent, Checkerboard };
 
 // These limits govern ignored records only.
-using PinnedWindowPolicy = CaptureHistoryPolicy;
+struct PinnedWindowPolicy : HistoryRetentionLimits {
+    bool enabled = true;
+    friend bool operator==(const PinnedWindowPolicy&, const PinnedWindowPolicy&) = default;
+};
 
 struct PinnedWindowRecord final {
     PinnedSourceIdentity sourceIdentity;
@@ -71,12 +80,15 @@ struct PinnedWindowRecord final {
     QString id;
     QString groupId = QStringLiteral("default");
     PinnedWindowSourceKind sourceKind = PinnedWindowSourceKind::ImageData;
+    // Selection masks and effects are baked into the image. Drawings stay in canvasSession.
     QImage image;
     std::shared_ptr<const ScreenshotAnimationSource> animationSource;
     int animationSpeedPercent = 100;
     bool animationPlaying = true;
     QString originalFilePath;
     QString originalFileName;
+    // A pending imported file can be written or restored without its decoded raster.
+    QByteArray originalFileBytes{};
     QString originalHtml;
     QString originalText;
     PinnedTextFormat textFormat = PinnedTextFormat::PlainText;
@@ -117,10 +129,10 @@ struct PinnedWindowRecord final {
     bool alwaysOnTop = true;
     bool showBorder = true;
     bool showShadow = false;
+    std::optional<PinnedTransparentLayerMode> transparentLayerMode;
     std::optional<PinnedBorderAppearance> borderAppearance;
     std::optional<bool> checkerboardEnabled;
     QRect preThumbnailNativeGeometry;
-    QByteArray resultStyle;
     QByteArray canvasSession;
     QByteArray recognitionResults;
     QByteArray textAnnotations;

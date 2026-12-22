@@ -311,6 +311,66 @@ void repeatedRequestReceiptsDoNotRepeatDispatch() {
     }
 }
 
+void refusedIntentIsNotDispatchedOrRemembered() {
+    single_instance::SingleInstanceCoordinator primary;
+    require(primary.acquireOrForward({QStringLiteral("snow-shot-test")}).outcome ==
+                single_instance::SingleInstanceOutcome::Primary,
+            "admission fixture owns storage");
+    bool allow = false;
+    int admissions = 0;
+    int received = 0;
+    primary.setLaunchRequestAdmission([&](const QStringList&) {
+        ++admissions;
+        return allow;
+    });
+    QObject::connect(&primary, &single_instance::SingleInstanceCoordinator::launchRequestReceived,
+                     [&] { ++received; });
+    const auto send = [&](const QString& id) {
+        QLocalSocket socket;
+        socket.connectToServer(launchServer(primary)->serverName(), QIODevice::ReadWrite);
+        require(socket.waitForConnected(1000), "admission client connects");
+        const auto request = requestFrame(id, 2);
+        require(socket.write(request) == request.size(), "admission client writes");
+        require(waitUntil(
+                    [&] {
+                        if (socket.bytesAvailable() < static_cast<qint64>(sizeof(quint32)))
+                            return false;
+                        const auto header = socket.peek(sizeof(quint32));
+                        return socket.bytesAvailable() >=
+                               static_cast<qint64>(sizeof(quint32)) +
+                                   qFromBigEndian<quint32>(header.constData());
+                    },
+                    1000),
+                "admission returns a receipt");
+        const auto response = socket.readAll();
+        require(response.size() > static_cast<qsizetype>(sizeof(quint32)), "receipt is framed");
+        return QJsonDocument::fromJson(response.mid(sizeof(quint32)))
+            .object()
+            .value(QStringLiteral("accepted"))
+            .toBool();
+    };
+    require(!send(QStringLiteral("capacity-request")) && received == 0,
+            "refused intent receives a negative receipt without dispatch");
+    allow = true;
+    require(send(QStringLiteral("capacity-request")) && received == 1,
+            "a refused ID is eligible for later admission");
+    allow = false;
+    require(send(QStringLiteral("capacity-request")) && received == 1 && admissions == 2,
+            "an accepted retry keeps its receipt even after admission closes");
+    int queued = 0;
+    primary.setLaunchRequestHandler([&](const QStringList&) { ++queued; });
+    require(queued == 1, "only accepted intent survives for deferred dispatch");
+
+    QProcess secondary;
+    secondary.start(QCoreApplication::applicationFilePath(),
+                    {QStringLiteral("--single-instance-refused-forward")});
+    require(secondary.waitForStarted(3000) &&
+                waitUntil([&] { return secondary.state() == QProcess::NotRunning; }, 5000) &&
+                secondary.exitStatus() == QProcess::NormalExit && secondary.exitCode() == 0 &&
+                admissions == 3 && received == 1,
+            "a modern negative receipt fails once without retry or legacy downgrade");
+}
+
 void legacyClientCanForwardToModernPrimary() {
     single_instance::SingleInstanceCoordinator primary;
     require(primary.acquireOrForward({QStringLiteral("snow-shot-test")}).outcome ==
@@ -512,6 +572,43 @@ void customTimeoutWaitsForColdPrimaryReadiness() {
             "configured shell forwarding window survives delayed cold-primary readiness");
 }
 
+void forwardingWaitsForReservedPrimary() {
+    auto reservation = single_instance::SingleInstanceCoordinator::reservePrimaryLock();
+    require(reservation && reservation.startup && reservation.startup->isLocked(),
+            "reserve primary ownership and mark startup before listening");
+    single_instance::SingleInstanceCoordinator primary(std::move(reservation));
+    require(primary.findChildren<QLocalServer*>().isEmpty(), "reserved primary has no endpoints");
+
+    QTemporaryDir directory;
+    require(directory.isValid(), "create reserved-primary fixture directory");
+    const QString ready = directory.filePath(QStringLiteral("ready"));
+    const QString begin = directory.filePath(QStringLiteral("begin"));
+    QProcess secondary;
+    secondary.start(
+        QCoreApplication::applicationFilePath(),
+        {QStringLiteral("--single-instance-custom-timeout"), QStringLiteral("1500"), ready, begin});
+    require(secondary.waitForStarted(3000) &&
+                waitUntil([&] { return QFileInfo::exists(ready); }, 3000),
+            "secondary is ready to forward with the ordinary timeout");
+    writeReadyFile(begin);
+    require(!secondary.waitForFinished(1800),
+            "the secondary keeps waiting past the ordinary timeout while startup is marked");
+
+    int requests = 0;
+    primary.setLaunchRequestHandler([&](const QStringList& arguments) {
+        require(arguments == QStringList{QStringLiteral("snow-shot-test")},
+                "the primary receives the original launch arguments");
+        ++requests;
+    });
+    require(primary.acquireOrForward({}).outcome == single_instance::SingleInstanceOutcome::Primary,
+            "the reserved primary can publish its endpoints");
+    primary.finishPrimaryStartup();
+    require(waitUntil([&] { return secondary.state() == QProcess::NotRunning; }, 3000) &&
+                secondary.exitStatus() == QProcess::NormalExit &&
+                secondary.exitCode() == EXIT_SUCCESS && requests == 1,
+            "the secondary's launch is acknowledged and dispatched once after startup");
+}
+
 #ifdef Q_OS_WIN
 class DelayedAcceptServer final : public QLocalServer {
   protected:
@@ -635,7 +732,21 @@ void pipeRejectsAnonymousClients() {
 int main(int argc, char** argv) {
     QCoreApplication::setOrganizationName(QStringLiteral("SnowShotTests"));
     QCoreApplication::setApplicationName(QStringLiteral("single-instance-coordinator"));
+    single_instance::SingleInstanceCoordinator::PrimaryReservation reservation;
+    if (argc == 3 && QByteArray(argv[1]) == "--single-instance-stale-owner") {
+        reservation = single_instance::SingleInstanceCoordinator::reservePrimaryLock();
+        require(reservation && reservation.ownership->isLocked(),
+                "reserve primary startup before creating the application and its IPC servers");
+    }
     QCoreApplication application(argc, argv);
+    if (application.arguments().value(1) == QStringLiteral("--single-instance-refused-forward")) {
+        single_instance::SingleInstanceCoordinator secondary;
+        const auto result = secondary.acquireOrForward({QStringLiteral("snow-shot-test")});
+        return result.outcome == single_instance::SingleInstanceOutcome::Failed &&
+                       !result.error.isEmpty()
+                   ? EXIT_SUCCESS
+                   : EXIT_FAILURE;
+    }
     if (application.arguments().value(1) == QStringLiteral("--single-instance-large-forward") ||
         application.arguments().value(1) ==
             QStringLiteral("--single-instance-large-modern-forward")) {
@@ -712,7 +823,7 @@ int main(int argc, char** argv) {
     }
     if (application.arguments().size() == 3 &&
         application.arguments().at(1) == QStringLiteral("--single-instance-stale-owner")) {
-        single_instance::SingleInstanceCoordinator owner;
+        single_instance::SingleInstanceCoordinator owner(std::move(reservation));
         const auto result = owner.acquireOrForward(application.arguments());
         require(result.outcome == single_instance::SingleInstanceOutcome::Primary,
                 "child could not acquire stale-owner fixture");
@@ -743,11 +854,13 @@ int main(int argc, char** argv) {
     liveUnreachableOwnerIsNotBypassed();
     stoppingPrimaryRetainsLockAndAllowsRetry();
     repeatedRequestReceiptsDoNotRepeatDispatch();
+    refusedIntentIsNotDispatchedOrRemembered();
     legacyClientCanForwardToModernPrimary();
     modernEndpointRequiresVersionAndReceiptId();
     largeModernRequestIsFullyWritten();
     disappearingReceiptEndpointDoesNotDowngrade();
     invalidReceiptsDoNotDowngrade();
     customTimeoutWaitsForColdPrimaryReadiness();
+    forwardingWaitsForReservedPrimary();
     return 0;
 }

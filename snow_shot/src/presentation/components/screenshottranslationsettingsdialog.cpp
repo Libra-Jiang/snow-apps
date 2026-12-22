@@ -1,4 +1,5 @@
 #include "snow_shot/presentation/components/screenshottranslationsettingsdialog.h"
+#include "snow_shot/presentation/components/modalwindow.h"
 #include "snow_shot/presentation/components/formfields.h"
 #include "snow_shot/presentation/components/translationserviceoptions.h"
 
@@ -19,6 +20,7 @@
 #include <QEvent>
 #include <QScopedValueRollback>
 #include <memory>
+#include <optional>
 #include <QVBoxLayout>
 
 namespace snow_shot::presentation {
@@ -41,7 +43,8 @@ struct TranslationSettingsDraft {
     bool targetEdited = false;
     bool secondaryTargetEdited = false;
     bool confidenceThresholdEdited = false;
-    bool modelEdited = false;
+    bool originalImageEdited = false;
+    std::optional<QString> model;
 };
 QString text(const char* source) {
     return QCoreApplication::translate("ScreenshotTranslationSettingsDialog", source);
@@ -50,19 +53,12 @@ QString text(const char* source) {
 
 adqt::widgets::AdModal*
 createScreenshotTranslationSettingsDialog(translation::TranslationService& service, QWidget* owner,
-                                          QObject* parent,
-                                          std::function<void(bool)> displayModeChanged) {
+                                          QObject* parent, Qt::WindowModality modality) {
     using namespace adqt::widgets;
     const QPointer<translation::TranslationService> liveService(&service);
-    auto* modal = new AdModal(parent);
+    auto* modal = modal_window::create(parent, owner, {.windowModality = modality});
     modal->setObjectName(QStringLiteral("screenshotTranslationSettingsModal"));
-    modal->setOwnerWindow(owner);
-    modal->setMode(AdModal::Mode::Window);
-    modal->setWindowModality(Qt::ApplicationModal);
-    modal->setCentered(true);
     modal->setPreferredWidth(440);
-    modal->setMaskVisible(false);
-    modal->setCloseOnMaskClick(false);
     modal->setClosePolicy(AdModal::ClosePolicy::Manual);
     modal->setStandardButtons(AdModal::StandardButtons(AdModal::StandardButton::Ok) |
                               AdModal::StandardButton::Cancel);
@@ -140,7 +136,8 @@ createScreenshotTranslationSettingsDialog(translation::TranslationService& servi
             QT_TRANSLATE_NOOP("ScreenshotTranslationSettingsDialog",
                               "Language detection confidence threshold"),
             QT_TRANSLATE_NOOP("ScreenshotTranslationSettingsDialog", "Translation service"),
-            QT_TRANSLATE_NOOP("ScreenshotTranslationSettingsDialog", "Original image translation")};
+            QT_TRANSLATE_NOOP("ScreenshotTranslationSettingsDialog",
+                              "Show translation on the original image by default")};
         fields::FormField* const fieldControllers[] = {
             sourceField.field,          targetField.field,
             secondaryTargetField.field, confidenceThresholdField.field,
@@ -196,10 +193,7 @@ createScreenshotTranslationSettingsDialog(translation::TranslationService& servi
     const auto sync = [=, &service] {
         const QScopedValueRollback guard(draft->applying, true);
         const auto options = translationServiceOptions(service.models());
-        QString selected =
-            draft->modelEdited ? models->currentValue().toString() : service.preferences().modelId;
-        if (selected.isEmpty())
-            selected = service.preferences().modelId;
+        const QString selected = draft->model.value_or(service.preferences().modelId);
         const int index = translation::translationModelIndex(service.models(), selected);
         modelsField.field->synchronize([&] {
             models->setOptions(options);
@@ -246,9 +240,13 @@ createScreenshotTranslationSettingsDialog(translation::TranslationService& servi
         if (!draft->applying)
             draft->confidenceThresholdEdited = true;
     });
-    QObject::connect(models, &AdSelect::currentValueChanged, modal, [draft] {
+    QObject::connect(models, &AdSelect::currentValueChanged, modal, [draft](const QVariant& value) {
         if (!draft->applying)
-            draft->modelEdited = true;
+            draft->model = value.toString();
+    });
+    QObject::connect(imageField.field, &fields::FormField::valueEdited, modal, [draft] {
+        if (!draft->applying)
+            draft->originalImageEdited = true;
     });
     body->retranslate = [retranslate, sync] {
         retranslate();
@@ -277,13 +275,25 @@ createScreenshotTranslationSettingsDialog(translation::TranslationService& servi
         }
         if (!models->isEnabled())
             return;
-        if (!liveService->savePreferences(
-                {source->currentValue().toString(), target->currentValue().toString(),
-                 models->currentValue().toString(), secondaryTarget->currentValue().toString(),
-                 static_cast<int>(confidenceThreshold->value())}))
+        translation::TranslationPreferenceChanges changes;
+        if (draft->sourceEdited)
+            changes.sourceLanguage = source->currentValue().toString();
+        if (draft->targetEdited)
+            changes.targetLanguage = target->currentValue().toString();
+        if (draft->secondaryTargetEdited)
+            changes.secondaryTargetLanguage = secondaryTarget->currentValue().toString();
+        if (draft->confidenceThresholdEdited)
+            changes.languageDetectionConfidenceThreshold =
+                static_cast<int>(confidenceThreshold->value());
+        if (draft->model) {
+            const QString selectedModel = models->currentValue().toString();
+            changes.modelId = selectedModel.isEmpty() ? *draft->model : selectedModel;
+        }
+        if (!liveService->savePreferenceChanges(changes))
             return;
         const storage::ScreenshotTranslationSettings settings;
-        const bool changed = settings.originalImageTranslationEnabled() != image->isChecked();
+        const bool changed = draft->originalImageEdited &&
+                             settings.originalImageTranslationEnabled() != image->isChecked();
         if (changed && !settings.setOriginalImageTranslationEnabled(image->isChecked())) {
             error->setText(
                 QCoreApplication::translate("snow_shot::translation::TranslationService",
@@ -291,10 +301,6 @@ createScreenshotTranslationSettingsDialog(translation::TranslationService& servi
                                             "previous selections were restored"));
             error->show();
             return;
-        }
-        if (changed && displayModeChanged) {
-            displayModeChanged(true);
-            displayModeChanged(false);
         }
         for (auto* field : {sourceField.field, targetField.field, secondaryTargetField.field,
                             confidenceThresholdField.field, modelsField.field, imageField.field})
