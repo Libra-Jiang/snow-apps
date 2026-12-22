@@ -424,6 +424,10 @@ void preferredDisplayOwnsTheRevealGroupKeyboardFocus() {
             const QSet<QObject*> timersBefore = registeredTimerOwners();
             fixture.coordinator.showOverlayWindows(fixture.displays, mode);
             require(preferred.isVisible(), "the preferred display must reveal immediately");
+            if (mode == ScreenshotOverlayShowMode::CapturedImage) {
+                require(preferred.focusWidget() == preferred.canvas(),
+                        "normal captured reveal must focus the preferred canvas before dispatch");
+            }
             if (mode != ScreenshotOverlayShowMode::PreparedPreview) {
                 require(other.isHidden(), "other captured displays must retain deferred reveal");
             }
@@ -582,12 +586,18 @@ void supersededGroupActivationCannotFocusTheReopenedDisplay() {
             registeredTimerOwners() - timersBefore - oldActivationTimers;
         // Deliver the old preferred overlay's queued work before the new owner's activation.
         QCoreApplication::sendPostedEvents(&fixture.secondary, QEvent::MetaCall);
-        if (mode == ScreenshotOverlayShowMode::CapturedImageFramePaced) {
+        if (!oldActivationTimers.isEmpty()) {
             QPointer<QObject> oldActivationTimer(*oldActivationTimers.constBegin());
             deliverActivationTimer(oldActivationTimer);
         }
-        require(fixture.primary.focusWidget() == &primaryFocusOwner &&
-                    fixture.secondary.focusWidget() == &secondaryFocusOwner,
+        const QWidget* expectedPrimaryFocus = mode == ScreenshotOverlayShowMode::CapturedImage
+                                                  ? fixture.primary.canvas()
+                                                  : &primaryFocusOwner;
+        const QWidget* expectedSecondaryFocus = mode == ScreenshotOverlayShowMode::CapturedImage
+                                                    ? fixture.secondary.canvas()
+                                                    : &secondaryFocusOwner;
+        require(fixture.primary.focusWidget() == expectedPrimaryFocus &&
+                    fixture.secondary.focusWidget() == expectedSecondaryFocus,
                 "a canceled group's activation must not focus either reopened presentation");
 
         dispatchOverlayRevealCallbacks(fixture);
@@ -599,7 +609,7 @@ void supersededGroupActivationCannotFocusTheReopenedDisplay() {
         }
         require(fixture.primary.isVisible() && fixture.secondary.isVisible() &&
                     fixture.primary.focusWidget() == fixture.primary.canvas() &&
-                    fixture.secondary.focusWidget() == &secondaryFocusOwner,
+                    fixture.secondary.focusWidget() == expectedSecondaryFocus,
                 "the reopened group must activate only its new preferred display");
     }
 }

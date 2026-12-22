@@ -396,6 +396,11 @@ struct ScreenshotOverlayShortcutController::Impl {
                     return inputHandler.canvasColorSamplingActive();
                 };
             }
+            if (actionId == QStringLiteral("cancel_screenshot")) {
+                binding.canActivateOutsideScope = [this](const auto&) {
+                    return !interaction.inactive() && actions.localShortcutInputAllowed();
+                };
+            }
             binding.activate = [this, actionId](const auto& context) {
                 if (actionId != QStringLiteral("cancel_screenshot") && !inputHandler.acceptInput())
                     return false;

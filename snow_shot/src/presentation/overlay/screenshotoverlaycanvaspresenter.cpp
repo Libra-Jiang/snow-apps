@@ -17,6 +17,7 @@
 #include <QScreen>
 #include <QTimer>
 #include <QVector>
+#include <QWindow>
 
 #include <algorithm>
 #include <cmath>
@@ -132,13 +133,25 @@ void raiseOverlayWindow(ScreenshotOverlayWindow& overlay) {
     overlay.raise();
 }
 
-void activateAndFocusOverlayWindow(ScreenshotOverlayWindow& overlay, quint64 generation) {
-    if (!overlay.isPresentationCurrent(generation) || !overlay.isVisible()) {
-        return;
+bool overlayOwnsKeyboardFocus(const ScreenshotOverlayWindow& overlay) {
+    if (!overlay.isActiveWindow()) {
+        return false;
     }
-    overlay.activateWindow();
+    const SnowCanvasWidget* canvas = overlay.canvas();
+    return canvas == nullptr || canvas->hasFocus();
+}
+
+bool activateAndFocusOverlayWindow(ScreenshotOverlayWindow& overlay, quint64 generation) {
     if (!overlay.isPresentationCurrent(generation) || !overlay.isVisible()) {
-        return;
+        return false;
+    }
+    overlay.raise();
+    overlay.activateWindow();
+    if (QWindow* handle = overlay.windowHandle()) {
+        handle->requestActivate();
+    }
+    if (!overlay.isPresentationCurrent(generation) || !overlay.isVisible()) {
+        return false;
     }
 
     if (overlay.canvas() != nullptr) {
@@ -147,20 +160,37 @@ void activateAndFocusOverlayWindow(ScreenshotOverlayWindow& overlay, quint64 gen
     if (overlay.isPresentationCurrent(generation) && overlay.isVisible()) {
         overlay.commitInitialSelectionCursor();
     }
+    return overlayOwnsKeyboardFocus(overlay);
 }
 
-void scheduleOverlayActivation(ScreenshotOverlayWindow* overlay, quint64 generation) {
+constexpr int kOverlayActivationAttempts = 3;
+constexpr int kOverlayActivationRetryDelayMs = 16;
+
+void scheduleOverlayActivation(ScreenshotOverlayWindow* overlay, quint64 generation,
+                               int attemptsRemaining = kOverlayActivationAttempts) {
     if (overlay == nullptr) {
         return;
     }
 
-    QTimer::singleShot(0, overlay, [overlay, generation]() {
+    QTimer::singleShot(0, overlay, [overlay, generation, attemptsRemaining]() {
         if (!overlay->isPresentationCurrent(generation) || !overlay->isVisible()) {
             return;
         }
 
-        activateAndFocusOverlayWindow(*overlay, generation);
+        const bool focused = activateAndFocusOverlayWindow(*overlay, generation);
         if (!overlay->isPresentationCurrent(generation) || !overlay->isVisible()) {
+            return;
+        }
+        if (!focused && attemptsRemaining > 1 &&
+            QGuiApplication::platformName() == QStringLiteral("cocoa")) {
+            QTimer::singleShot(
+                kOverlayActivationRetryDelayMs, overlay,
+                [overlay, generation, attemptsRemaining]() {
+                    if (!overlay->isPresentationCurrent(generation) || !overlay->isVisible()) {
+                        return;
+                    }
+                    scheduleOverlayActivation(overlay, generation, attemptsRemaining - 1);
+                });
             return;
         }
         QTimer::singleShot(0, overlay, [overlay, generation]() {
@@ -278,6 +308,7 @@ void showCapturedImageOverlays(const QVector<ActiveOverlayEntry>& entries, qsize
                 if (framePaced) {
                     scheduleFramePacedOverlayActivation(entry.overlay, entry.generation);
                 } else {
+                    activateAndFocusOverlayWindow(*entry.overlay, entry.generation);
                     scheduleOverlayActivation(entry.overlay, entry.generation);
                 }
             }

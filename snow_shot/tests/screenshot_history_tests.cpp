@@ -4399,6 +4399,61 @@ void screenshotTextEditingTakesPriorityOverCancelShortcut() {
     require(settings.setAllShortcutsAtomic(original), "restore screenshot cancellation shortcuts");
 }
 
+void preselectionCancelAcceptsEscapeFromAnotherWindow() {
+    const storage::ScreenshotShortcutSettings shortcutSettings;
+    const auto originalShortcuts = shortcutSettings.allShortcuts();
+    auto configured = originalShortcuts;
+    configured.insert(QStringLiteral("cancel_screenshot"), {QStringLiteral("Esc")});
+    require(shortcutSettings.setAllShortcutsAtomic(configured),
+            "configure Escape as the screenshot cancellation shortcut");
+    const auto restoreShortcuts = qScopeGuard([&] {
+        require(shortcutSettings.setAllShortcutsAtomic(originalShortcuts),
+                "restore screenshot cancellation shortcuts");
+    });
+
+    ScreenshotCaptureState captureState;
+    ScreenshotDisplaySession displays;
+    ScreenshotGeometryMapper geometry;
+    ScreenshotSelectionModel selection;
+    ScreenshotIntelligentSelectionModel intelligent;
+    ScreenshotInteractionState interaction;
+    interaction.beginCapture();
+    interaction.enterOverlayVisible(true);
+    QWidget overlayScope;
+    QWidget unrelatedWindow;
+    snow_shot::presentation::WindowShortcutManager manager;
+    manager.addScopeWindow(&overlayScope);
+
+    bool inputAllowed = true;
+    int cancellations = 0;
+    ScreenshotOverlayInputActions actions;
+    actions.localShortcutInputAllowed = [&] { return inputAllowed; };
+    actions.cancelCaptureViaShortcut = [&] {
+        ++cancellations;
+        return true;
+    };
+    ScreenshotOverlayInputHandler handler(
+        {captureState, interaction, selection, intelligent, geometry, displays, actions});
+    ScreenshotOverlayShortcutController controller(manager, handler, interaction, intelligent,
+                                                   actions);
+
+    require(dispatchShortcut(unrelatedWindow, Qt::Key_Escape),
+            "preselection Escape must be reserved from another SnowShot window");
+    require(dispatchShortcutRelease(unrelatedWindow, Qt::Key_Escape) && cancellations == 1,
+            "preselection Escape must cancel after release outside the overlay scope");
+
+    inputAllowed = false;
+    require(!dispatchShortcut(unrelatedWindow, Qt::Key_Escape) && cancellations == 1,
+            "outside-scope cancellation must respect local input eligibility");
+    static_cast<void>(dispatchShortcutRelease(unrelatedWindow, Qt::Key_Escape));
+    inputAllowed = true;
+
+    interaction.reset();
+    require(!dispatchShortcut(unrelatedWindow, Qt::Key_Escape) && cancellations == 1,
+            "inactive capture must not claim Escape outside its overlay scope");
+    static_cast<void>(dispatchShortcutRelease(unrelatedWindow, Qt::Key_Escape));
+}
+
 void configuredScreenshotShortcutsControlMoveAndCursorNavigation() {
     ScreenshotCaptureState captureState;
     ScreenshotDisplaySession displays;
@@ -8808,6 +8863,7 @@ int main(int argc, char** argv) {
         heldCursorMovementShortcutsCombineDirections();
         cursorMovementShortcutsAreIndependentOfActiveTool();
         screenshotTextEditingTakesPriorityOverCancelShortcut();
+        preselectionCancelAcceptsEscapeFromAnotherWindow();
         configuredScreenshotShortcutsControlMoveAndCursorNavigation();
         pinWindowShortcutUsesConfiguredBindings();
         selectionStagesActivateEveryToolbarShortcut();

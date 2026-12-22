@@ -63,7 +63,8 @@ class WindowShortcutManager final : public QObject {
         // interrupted, without performing physical-release-only actions.
         std::function<void()> cancel;
         // Modal interactions may receive keys through a transient tool window
-        // that is not part of the owner's normal shortcut scope.
+        // that is not part of the owner's normal shortcut scope. Release and tap
+        // bindings must still satisfy this predicate when their key is released.
         std::function<bool(const ActivationContext&)> canActivateOutsideScope;
     };
 

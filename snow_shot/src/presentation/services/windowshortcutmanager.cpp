@@ -101,6 +101,7 @@ struct WindowShortcutManager::Impl {
     struct PendingActivation {
         BindingHandle handle = 0;
         QPointer<QWidget> scope;
+        bool outsideScope = false;
         Binding::ActivationTrigger trigger = Binding::ActivationTrigger::Release;
     };
 
@@ -479,7 +480,7 @@ void WindowShortcutManager::addScopeWindow(QWidget* window) {
     }
     const auto connection = connect(root, &QObject::destroyed, this, [this]() {
         for (auto& pending : m_impl->m_releaseActivations) {
-            if (!pending.scope) {
+            if (!pending.outsideScope && !pending.scope) {
                 pending.handle = 0;
             }
         }
@@ -809,18 +810,31 @@ bool WindowShortcutManager::eventFilter(QObject* watched, QEvent* event) {
                 return true;
             }
             auto* registered = m_impl->findBinding(activation.handle);
-            if (registered == nullptr || registered->owner == nullptr || !activation.scope ||
-                !activation.scope->isVisible() || m_impl->inputSuspended() ||
-                m_impl->scopeInputBlocked(activation.scope) || scopeWindow == nullptr ||
-                m_impl->scopeInputBlocked(scopeWindow)) {
+            if (registered == nullptr || registered->owner == nullptr || m_impl->inputSuspended()) {
                 return true;
             }
+            if (!activation.outsideScope &&
+                (!activation.scope || !activation.scope->isVisible() ||
+                 m_impl->scopeInputBlocked(activation.scope) || scopeWindow == nullptr ||
+                 m_impl->scopeInputBlocked(scopeWindow))) {
+                return true;
+            }
+            if (scopeWindow != nullptr && m_impl->scopeInputBlocked(scopeWindow))
+                return true;
             const QPointer<WindowShortcutManager> guard(this);
             const QPointer<QObject> owner = registered->owner;
-            const auto eligible = registered->binding.canActivate;
-            const auto activate = registered->binding.activate;
             const ActivationContext context{watched, QApplication::focusWidget(), keyEvent,
                                             activation.scope};
+            if (activation.outsideScope) {
+                const auto outside = registered->binding.canActivateOutsideScope;
+                if (!outside || !outside(context) || !guard || !owner)
+                    return true;
+                registered = m_impl->findBinding(activation.handle);
+                if (registered == nullptr || registered->owner != owner)
+                    return true;
+            }
+            const auto eligible = registered->binding.canActivate;
+            const auto activate = registered->binding.activate;
             if ((!eligible || eligible(context)) && guard && owner &&
                 m_impl->findBinding(activation.handle)) {
                 static_cast<void>(activate(context));
@@ -927,7 +941,8 @@ bool WindowShortcutManager::eventFilter(QObject* watched, QEvent* event) {
             m_impl->noteKeyPress(keyToken);
         const auto trigger = registered->binding.activationTrigger;
         if (trigger != Binding::ActivationTrigger::Press) {
-            m_impl->m_releaseActivations.insert(keyToken, {handle, scopeWindow, trigger});
+            m_impl->m_releaseActivations.insert(
+                keyToken, {handle, scopeWindow, scopeWindow == nullptr, trigger});
             releaseOwners.insert(keyToken, this);
             event->accept();
             return true;

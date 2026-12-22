@@ -1883,6 +1883,48 @@ void releaseActivationOwnsTheWholeSequence() {
             "release activation cannot also implement a held control");
 }
 
+void deferredActivationsCanExplicitlyUseOutsideScope() {
+    for (const auto trigger : {WindowShortcutManager::Binding::ActivationTrigger::Release,
+                               WindowShortcutManager::Binding::ActivationTrigger::Tap}) {
+        auto scope = std::make_unique<QWidget>();
+        QWidget outside;
+        QObject owner;
+        WindowShortcutManager manager;
+        manager.addScopeWindow(scope.get());
+        bool allowed = true;
+        int activations = 0;
+        const Qt::Key key = trigger == WindowShortcutManager::Binding::ActivationTrigger::Release
+                                ? Qt::Key_Escape
+                                : Qt::Key_T;
+        auto item = binding(QStringLiteral("outside-deferred"), key, 100, [&] {
+            ++activations;
+            return true;
+        });
+        item.activationTrigger = trigger;
+        item.canActivateOutsideScope = [&allowed](const auto&) { return allowed; };
+        require(manager.addBinding(&owner, std::move(item)) != 0,
+                "outside-scope deferred binding must register");
+        require(sendKey(&outside, QEvent::KeyPress, key) && activations == 0,
+                "outside-scope deferred binding must reserve its press");
+        scope.reset();
+        require(sendKey(&outside, QEvent::KeyRelease, key) && activations == 1,
+                "outside-scope deferred binding must survive unrelated scope destruction");
+
+        allowed = false;
+        static_cast<void>(sendKey(&outside, QEvent::KeyPress, key));
+        require(activations == 1, "ineligible outside-scope deferred binding must not activate");
+        static_cast<void>(sendKey(&outside, QEvent::KeyRelease, key));
+        require(activations == 1, "ineligible deferred activation must stay canceled");
+
+        allowed = true;
+        require(sendKey(&outside, QEvent::KeyPress, key), "re-enable outside-scope activation");
+        const auto suspension = manager.suspendInput();
+        manager.resumeInput(suspension);
+        static_cast<void>(sendKey(&outside, QEvent::KeyRelease, key));
+        require(activations == 1, "suspension must cancel an outside-scope deferred activation");
+    }
+}
+
 void interruptedReleaseActivationNeverClosesLater() {
     for (int scenario = 0; scenario != 6; ++scenario) {
         QWidget window;
@@ -2334,6 +2376,7 @@ int main(int argc, char** argv) {
     standaloneControlHoldIsOptInAndReleases();
     canceledCloseDoesNotStealAnotherManagersFreshPress();
     releaseActivationOwnsTheWholeSequence();
+    deferredActivationsCanExplicitlyUseOutsideScope();
     interruptedReleaseActivationNeverClosesLater();
     releaseActivationSurvivesToolbarFocusAndManagerDestruction();
     contextualCancellationDoesNotEscalateDuringTheSameHold();
